@@ -112,8 +112,13 @@ fn build_option(
     year_labels["fontWeight"] = json!("bold");
     year_labels["color"] = json!(theme::ON_SURFACE);
     let year_starts = year_boundaries(window_start, window_end);
-    let slider_years = year_overlay(&year_starts, window_start, window_end);
-    year_labels["customValues"] = json!(year_starts.clone());
+    let segments = year_segments(window_start, window_end);
+    let year_moments = year_moments(&segments);
+    let slider_years = year_overlay(&segments, &year_moments, window_start, window_end);
+    year_labels["customValues"] = json!(year_moments
+        .iter()
+        .map(|(_, time)| time * 1000)
+        .collect::<Vec<_>>());
     let x_axes = json!([
         { "type" : "time", "min" : window_start * 1000, "max" : window_end * 1000,
         "axisLabel" : date_labels, "axisLine" : { "lineStyle" : { "color" :
@@ -131,9 +136,8 @@ fn build_option(
         "yAxis" : { "type" : "value", "scale" : true, "axisLabel" : theme::axis_label(),
         "splitLine" : { "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, }, },
         "dataZoom" : [{ "type" : "inside", "xAxisIndex" : [0, 1], "start" : 0, "end" :
-        100, }, { "type" : "slider", "xAxisIndex" : [0, 1], "left" : 90, "right" : 24,
-        "start" : 0, "end" : 100, "height" : 24, "showDetail" : true,
-        "labelFormatter" : "@slider-date", "handleLabel" : { "show" : true, },
+        100, }, { "type" : "slider", "xAxisIndex" : [0, 1], "left" : 8, "right" : 8,
+        "start" : 0, "end" : 100, "height" : 24, "showDetail" : false,
         "borderColor" : "transparent", "backgroundColor" : theme::SURFACE_CONTAINER,
         "fillerColor" : theme::alpha("primary", 0.15), "handleStyle" : { "color" :
         theme::PRIMARY, }, "moveHandleStyle" : { "color" : theme::PRIMARY, }, "textStyle"
@@ -142,40 +146,71 @@ fn build_option(
         0.2), }, }, },], "series" : series, }
     )
 }
-/// Year labels and dividers over the slider track.
+/// Year dividers and labels over the slider track.
 ///
-/// The group follows the slider's fixed horizontal insets so percentages map
-/// onto the same track. The overlay is silent, leaving every pointer and drag
-/// interaction to the native dataZoom slider beneath it.
-fn year_overlay(year_starts: &[i64], window_start: i64, window_end: i64) -> Value {
-    let start_ms = window_start * 1000;
-    let span_ms = (window_end - window_start).saturating_mul(1000).max(1) as f64;
-    let children: Vec<Value> = year_starts
+/// A label sits at the middle of each visible year, not at the boundary, so the
+/// years spread across the track instead of piling up at one edge. Spans wider
+/// than sixteen years thin the labels while keeping every divider. The overlay
+/// is silent, leaving all pointer and drag interaction to the slider beneath.
+fn year_overlay(
+    segments: &[(i64, i64, i64)],
+    moments: &[(i64, i64)],
+    window_start: i64,
+    window_end: i64,
+) -> Vec<Value> {
+    if window_end <= window_start {
+        return Vec::new();
+    }
+    let span = (window_end - window_start).max(1) as f64;
+    let position = |time: i64| format!("{:.4}%", (time - window_start) as f64 / span * 100.0);
+    let mut graphic = Vec::new();
+    for (year, _, _) in segments {
+        let boundary = epoch_seconds(*year, 1, 1, 0, 0, 0);
+        if boundary > window_start && boundary < window_end {
+            graphic.push(json!(
+                { "type" : "line", "left" : position(boundary), "bottom" : 0,
+                "silent" : true, "shape" : { "x1" : 0, "y1" : 0, "x2" : 0, "y2" : 24, },
+                "style" : { "stroke" : theme::OUTLINE_VARIANT, "lineWidth" : 1, }, }
+            ));
+        }
+    }
+    for (year, time) in moments {
+        graphic.push(json!(
+            { "type" : "text", "left" : position(*time), "bottom" : 2, "silent" : true,
+            "style" : { "text" : year.to_string(), "fill" : theme::ON_SURFACE_VARIANT,
+            "fontFamily" : theme::FONT_NUMERIC, "fontSize" : 11, "align" : "center", }, }
+        ));
+    }
+    graphic
+}
+/// Visible calendar-year segments as `(year, first second, last second)`.
+fn year_segments(window_start: i64, window_end: i64) -> Vec<(i64, i64, i64)> {
+    if window_end < window_start {
+        return Vec::new();
+    }
+    let first_year = civil_from_days(window_start.div_euclid(SECONDS_PER_DAY)).0;
+    let last_year = civil_from_days(window_end.div_euclid(SECONDS_PER_DAY)).0;
+    let mut segments = Vec::new();
+    for year in first_year..=last_year {
+        let year_start = epoch_seconds(year, 1, 1, 0, 0, 0).max(window_start);
+        let year_end = epoch_seconds(year + 1, 1, 1, 0, 0, 0)
+            .saturating_sub(1)
+            .min(window_end);
+        if year_start <= year_end {
+            segments.push((year, year_start, year_end));
+        }
+    }
+    segments
+}
+/// One midpoint per displayed year. Wider spans keep at most sixteen labels.
+fn year_moments(segments: &[(i64, i64, i64)]) -> Vec<(i64, i64)> {
+    let stride = segments.len().div_ceil(16).max(1);
+    segments
         .iter()
-        .filter(|year_start| **year_start > start_ms && **year_start < window_end * 1000)
-        .flat_map(|year_start| {
-            let percent = (*year_start - start_ms) as f64 / span_ms * 100.0;
-            let left = format!("{percent:.4}%");
-            let year = civil_from_days(year_start.div_euclid(86_400_000)).0;
-            [
-                json!(
-                    { "type" : "line", "left" : left, "bottom" : 0, "silent" : true,
-                    "shape" : { "x1" : 0, "y1" : 0, "x2" : 0, "y2" : 24, }, "style" : {
-                    "stroke" : theme::OUTLINE_VARIANT, "lineWidth" : 1, }, }
-                ),
-                json!(
-                    { "type" : "text", "left" : left, "bottom" : 2, "silent" : true,
-                    "style" : { "text" : year.to_string(), "fill" :
-                    theme::ON_SURFACE_VARIANT, "fontFamily" : theme::FONT_NUMERIC,
-                    "fontSize" : 11, "align" : "center", }, }
-                ),
-            ]
-        })
-        .collect();
-    json!(
-        { "type" : "group", "left" : 90, "right" : 24, "bottom" : 0, "height" : 24,
-        "z" : 10, "silent" : true, "children" : children, }
-    )
+        .enumerate()
+        .filter(|(index, _)| index % stride == 0)
+        .map(|(_, (year, start, end))| (*year, (start + end) / 2))
+        .collect()
 }
 /// Epoch-millisecond values of every UTC new year inside the visible window.
 ///
@@ -309,18 +344,30 @@ mod tests {
                 epoch_seconds(2025, 1, 1, 0, 0, 0) * 1000,
             ]),
         );
-        assert_eq!(
+        let Some(year_labels) = year_axis["axisLabel"]["customValues"].as_array() else {
+            panic!("year labels");
+        };
+        assert_eq!(year_labels.len(), 3);
+        assert_ne!(
             year_axis["axisLabel"]["customValues"],
             year_axis["axisTick"]["customValues"],
         );
-        let graphic = &option["graphic"];
-        assert_eq!(graphic["type"], "group");
-        let children = graphic["children"].as_array().map_or(0, Vec::len);
-        assert_eq!(children, 4);
-        assert_eq!(graphic["children"][1]["style"]["text"], "2024");
-        assert_eq!(graphic["children"][3]["style"]["text"], "2025");
-        assert_eq!(option["dataZoom"][1]["left"], 90);
-        assert_eq!(option["dataZoom"][1]["right"], 24);
+        let Some(graphic) = option["graphic"].as_array() else {
+            panic!("graphic");
+        };
+        assert_eq!(graphic.len(), 5);
+        let labels: Vec<&Value> = graphic
+            .iter()
+            .filter(|entry| entry["type"] == "text")
+            .collect();
+        assert_eq!(labels.len(), 3);
+        assert_eq!(labels[0]["style"]["text"], "2023");
+        assert_eq!(labels[1]["style"]["text"], "2024");
+        assert_eq!(labels[2]["style"]["text"], "2025");
+        assert_ne!(labels[0]["left"], labels[1]["left"]);
+        assert_ne!(labels[1]["left"], labels[2]["left"]);
+        assert_eq!(option["dataZoom"][1]["left"], 8);
+        assert_eq!(option["dataZoom"][1]["right"], 8);
     }
     #[test]
     fn zoom_controls_cover_inside_and_slider_at_full_span() {
@@ -333,9 +380,8 @@ mod tests {
         }
         assert_eq!(data_zoom[0]["type"], "inside");
         assert_eq!(data_zoom[1]["type"], "slider");
-        assert_eq!(data_zoom[1]["showDetail"], true);
-        assert_eq!(data_zoom[1]["handleLabel"]["show"], true);
-        assert_eq!(data_zoom[1]["labelFormatter"], "@slider-date");
+        assert_eq!(data_zoom[1]["showDetail"], false);
+        assert!(data_zoom[1].get("handleLabel").is_none());
     }
     #[test]
     fn tooltip_uses_the_activity_formatter_in_rich_text() {

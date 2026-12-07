@@ -224,23 +224,6 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
     }},
   }};
 
-  // Slider handle labels are static templates otherwise, but the requested
-  // date form drops the time and keeps the year: the handle values are UTC
-  // epoch milliseconds like the axis itself.
-  const MONTHS = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-  ];
-  const DATE_LABEL_FORMATTERS = {{
-    "@slider-date": (value) => {{
-      const date = new Date(Number(value));
-      if (!Number.isFinite(date.getTime())) {{
-        return "";
-      }}
-      return `${{date.getUTCDate()}} ${{MONTHS[date.getUTCMonth()]}} ${{date.getUTCFullYear()}}`;
-    }},
-  }};
-
   const resolveValueFormatters = (node) => {{
     if (Array.isArray(node)) {{
       return node.map(resolveValueFormatters);
@@ -261,12 +244,6 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
           TOOLTIP_FORMATTERS[value]
         ) {{
           resolved[key] = TOOLTIP_FORMATTERS[value];
-        }} else if (
-          key === "labelFormatter" &&
-          typeof value === "string" &&
-          DATE_LABEL_FORMATTERS[value]
-        ) {{
-          resolved[key] = DATE_LABEL_FORMATTERS[value];
         }} else {{
           resolved[key] = resolveValueFormatters(value);
         }}
@@ -633,14 +610,6 @@ mod tests {
         assert!(script.contains("number.toFixed(2)"));
         assert!(script.contains("const resolveValueFormatters = (node) => {"));
         assert!(script.contains(r#"key === "valueFormatter""#));
-    }
-    #[test]
-    fn render_script_resolves_declarative_slider_date_labels() {
-        let script = render_script("echarts-7", "Price trend", "{}");
-        assert!(script.contains(r#""@slider-date": (value) => {"#));
-        assert!(script.contains("getUTCDate"));
-        assert!(script.contains("getUTCFullYear"));
-        assert!(script.contains(r#"key === "labelFormatter""#));
     }
     #[test]
     fn render_script_reapplies_options_when_the_theme_changes() {
