@@ -80,7 +80,9 @@ impl FlowQuery {
         !self.exchange_ids.is_empty()
     }
 }
-/// One selectable catalog value of the filter bar.
+/// One selectable catalog value of the filter bar. Providers are only returned
+/// when they have a confirmed transaction on one of their addresses or a
+/// ledger row in one of their accounts.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct FlowFilterOption {
     pub id: i64,

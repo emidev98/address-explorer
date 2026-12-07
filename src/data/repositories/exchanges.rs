@@ -114,8 +114,9 @@ pub struct ExchangeTransactionWrite {
     pub is_manually_edited: bool,
     pub is_intentional_duplicate: bool,
 }
-/// Read one page of exchange accounts. Global KPIs are computed from
-/// [`list_kpi_transactions`] by the application service.
+/// Read one page of exchange accounts that have at least one ledger row.
+/// Global KPIs are computed from [`list_kpi_transactions`] by the application
+/// service.
 pub fn list_accounts(
     database: &Database,
     limit: u32,
@@ -154,6 +155,7 @@ pub fn list_accounts(
          LEFT JOIN exchanges_types p ON p.id = a.provider_id
          LEFT JOIN exchange_transactions t ON t.exchange_id = a.id
          GROUP BY a.id
+         HAVING COUNT(t.id) > 0
          ORDER BY {order}
          LIMIT ?1 OFFSET ?2",
     );
@@ -179,9 +181,14 @@ pub fn list_accounts(
     for row in rows {
         items.push(row.map_err(|error| DatabaseError::new(error.to_string()))?);
     }
-    let total = connection.query_row("SELECT COUNT(*) FROM exchange_accounts", [], |row| {
-        row.get::<_, i64>(0)
-    })? as u64;
+    let total = connection.query_row(
+        "SELECT COUNT(*) FROM exchange_accounts a
+         WHERE EXISTS (
+             SELECT 1 FROM exchange_transactions t WHERE t.exchange_id = a.id
+         )",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? as u64;
     Ok(TablePage { items, total })
 }
 pub fn get_account(database: &Database, id: i64) -> Result<Option<ExchangeAccount>, DatabaseError> {
@@ -1286,6 +1293,44 @@ mod tests {
         assert_eq!(page.items[0].tx_count, 4);
         assert_eq!(page.items[0].onchain_matched_count, 1);
         assert_eq!(page.items[0].onchain_total_count, 2);
+    }
+    #[test]
+    fn account_list_excludes_accounts_without_ledger_rows() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let empty = create_account(&database, "Empty", None).unwrap(); // allow-unwrap: test setup.
+        let first = create_account(&database, "First", None).unwrap(); // allow-unwrap: test setup.
+        insert_imported_transactions(
+            &database,
+            first.id,
+            &[ledger_write(1_000_000, ExchangeTxType::Buy, None)],
+            1,
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let second = create_account(&database, "Second", None).unwrap(); // allow-unwrap: test setup.
+        insert_imported_transactions(
+            &database,
+            second.id,
+            &[ledger_write(2_000_000, ExchangeTxType::Buy, None)],
+            1,
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let sort = Some((ExchangeAccountSortColumn::TxCount, SortDirection::Desc));
+        let page = list_accounts(&database, 1, 0, sort).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(page.total, 2);
+        assert_eq!(page.items.len(), 1);
+        assert_eq!(page.items[0].name, "Second");
+        let next = list_accounts(&database, 1, 1, sort).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(next.total, 2);
+        assert_eq!(next.items.len(), 1);
+        assert_eq!(next.items[0].name, "First");
+        assert!(page
+            .items
+            .iter()
+            .chain(&next.items)
+            .all(|row| row.id != empty.id));
+        let beyond = list_accounts(&database, 1, 2, sort).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(beyond.total, 2);
+        assert!(beyond.items.is_empty());
     }
     #[test]
     fn kpi_projection_returns_ledger_fields_for_all_or_one_account() {
