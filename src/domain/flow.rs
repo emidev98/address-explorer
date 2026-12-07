@@ -101,6 +101,9 @@ pub struct FlowAddressOption {
     pub wallet_name: Option<String>,
     pub wallet_color: Option<String>,
     pub balance_sats: i64,
+    /// Confirmed on-chain transactions for wallet and unclassified addresses;
+    /// the provider's ledger deposits and withdrawals for exchange-scoped
+    /// addresses.
     pub confirmed_tx_count: i64,
     pub tx_index_rate_limited: bool,
 }
@@ -149,6 +152,8 @@ pub struct FlowAddressOwner {
     /// Spendable balance in satoshis: the exchange ledger anchor for exchange
     /// addresses, the on-chain funded-minus-spent amount otherwise.
     pub balance_sats: i64,
+    /// Confirmed on-chain transactions for wallet and unclassified addresses;
+    /// the provider's ledger deposits and withdrawals for exchange addresses.
     pub confirmed_tx_count: i64,
     pub tx_index_rate_limited: bool,
 }

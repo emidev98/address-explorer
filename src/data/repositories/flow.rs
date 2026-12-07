@@ -15,6 +15,19 @@ use crate::domain::flow::{
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Connection};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+/// Transaction count of one address in the filter bar and owner metadata.
+///
+/// Exchange-scoped addresses carry every ledger deposit and withdrawal of
+/// their provider, aggregated across the provider's accounts. Wallet and
+/// unclassified addresses keep their own confirmed on-chain count.
+const CONFIRMED_TX_COUNT: &str = "CASE WHEN a.exchange_id IS NOT NULL
+    THEN (SELECT COUNT(*)
+          FROM exchange_transactions t
+          JOIN exchange_accounts acc ON acc.id = t.exchange_id
+          WHERE acc.provider_id = a.exchange_id
+            AND t.tx_type IN ('deposit', 'withdrawal'))
+    ELSE (SELECT COUNT(*) FROM transactions t
+          WHERE t.address = a.address AND t.confirmed = 1) END";
 /// Sortable columns of the aggregated flows table. The key allowlist is owned
 /// here even though the rows are derived from the graph rather than a SQL
 /// table; the service applies the comparator.
@@ -150,21 +163,23 @@ fn exchange_options(connection: &Connection) -> Result<Vec<FlowFilterOption>, Da
     });
     Ok(values)
 }
+/// Read every address with the count its filter option exposes. Exchange
+/// addresses use the provider's ledger count so an exchange with ledger
+/// activity stays selectable without mirrored on-chain rows.
 fn address_options(connection: &Connection) -> Result<Vec<FlowAddressOption>, DatabaseError> {
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare(&format!(
         "SELECT a.address, a.description, a.exchange_id, e.name, e.brand_color,
                 a.wallet_id, w.name, w.brand_color,
                 CASE WHEN a.exchange_id IS NOT NULL
                     THEN a.exchange_balance_sats
                     ELSE a.chain_funded_txo_sum - a.chain_spent_txo_sum END,
-                (SELECT COUNT(*) FROM transactions t
-                 WHERE t.address = a.address AND t.confirmed = 1),
+                {CONFIRMED_TX_COUNT},
                 a.tx_index_rate_limited
          FROM addresses a
          LEFT JOIN exchanges_types e ON e.id = a.exchange_id
          LEFT JOIN wallets_types w ON w.id = a.wallet_id
          ORDER BY a.address",
-    )?;
+    ))?;
     let rows = statement.query_map([], |row| {
         Ok(FlowAddressOption {
             address: row.get(0)?,
@@ -212,14 +227,13 @@ fn load_focus_owners(
     connection: &Connection,
     query: &FlowQuery,
 ) -> Result<BTreeMap<String, FlowAddressOwner>, DatabaseError> {
-    let mut sql = String::from(
+    let mut sql = format!(
         "SELECT a.address, a.description, a.exchange_id, e.name, e.brand_color,
                 a.wallet_id, w.name, w.brand_color,
                 CASE WHEN a.exchange_id IS NOT NULL
                     THEN a.exchange_balance_sats
                     ELSE a.chain_funded_txo_sum - a.chain_spent_txo_sum END,
-                (SELECT COUNT(*) FROM transactions t
-                 WHERE t.address = a.address AND t.confirmed = 1),
+                {CONFIRMED_TX_COUNT},
                 a.tx_index_rate_limited
          FROM addresses a
          LEFT JOIN exchanges_types e ON e.id = a.exchange_id
@@ -276,8 +290,7 @@ fn load_owners(
                     CASE WHEN a.exchange_id IS NOT NULL
                         THEN a.exchange_balance_sats
                         ELSE a.chain_funded_txo_sum - a.chain_spent_txo_sum END,
-                    (SELECT COUNT(*) FROM transactions t
-                     WHERE t.address = a.address AND t.confirmed = 1),
+                    {CONFIRMED_TX_COUNT},
                     a.tx_index_rate_limited
              FROM addresses a
              LEFT JOIN exchanges_types e ON e.id = a.exchange_id
@@ -834,8 +847,79 @@ mod tests {
         let options = filter_options(&database).unwrap();
         assert_eq!(options.exchanges[0].id, 2);
         assert_eq!(options.exchanges[0].account_count, 2);
-        assert_eq!(options.addresses[0].address, "wallet-a");
+        assert_eq!(options.addresses[0].address, "binance-c");
         assert_eq!(options.addresses[0].confirmed_tx_count, 2);
+        assert_eq!(options.addresses[1].address, "wallet-a");
+        assert_eq!(options.addresses[1].confirmed_tx_count, 2);
+    }
+    #[test]
+    fn exchange_address_options_count_provider_ledger_deposits_and_withdrawals() {
+        let database = fixture();
+        {
+            let connection = database
+                .connection()
+                .unwrap_or_else(|error| panic!("{error}"));
+            connection
+                .execute(
+                    "INSERT INTO exchange_accounts (
+                        id, name, provider_id, created_at, last_modified_at
+                     ) VALUES (2, 'Other', 2, 0, 0)",
+                    [],
+                )
+                .unwrap_or_else(|error| panic!("{error}"));
+            for (account, tx_type, fingerprint, timestamp) in [
+                (1, "buy", "buy-ignored", 230),
+                (2, "deposit", "other-deposit", 240),
+            ] {
+                connection
+                    .execute(
+                        "INSERT INTO exchange_transactions (
+                            exchange_id, fingerprint, timestamp, tx_type, amount_sats,
+                            currency, raw_data, match_state, created_at, updated_at
+                         ) VALUES (?1, ?2, ?3, ?4, 100, 'BTC', '{}', 'unmatched', 0, 0)",
+                        rusqlite::params![account, fingerprint, timestamp, tx_type],
+                    )
+                    .unwrap_or_else(|error| panic!("{error}"));
+            }
+        }
+        // Provider 1 has one mirrored on-chain row but two ledger operations;
+        // the wallet keeps its own confirmed on-chain count.
+        let options = filter_options(&database).unwrap_or_else(|error| panic!("{error}"));
+        let exchange = options
+            .addresses
+            .iter()
+            .find(|option| option.address == "binance-c")
+            .unwrap_or_else(|| panic!("missing exchange option"));
+        assert_eq!(exchange.confirmed_tx_count, 2);
+        let wallet = options
+            .addresses
+            .iter()
+            .find(|option| option.address == "wallet-a")
+            .unwrap_or_else(|| panic!("missing wallet option"));
+        assert_eq!(wallet.confirmed_tx_count, 1);
+
+        // A provider address with no on-chain rows still carries the
+        // provider's ledger count and stays selectable.
+        insert_address(&database, "binance-ledger-only", Some(1), None, None, 0);
+        let options = filter_options(&database).unwrap_or_else(|error| panic!("{error}"));
+        let sibling = options
+            .addresses
+            .iter()
+            .find(|option| option.address == "binance-ledger-only")
+            .unwrap_or_else(|| panic!("missing ledger-only option"));
+        assert_eq!(sibling.confirmed_tx_count, 2);
+
+        let filter = FlowQuery {
+            addresses: vec!["binance-c".to_string(), "wallet-a".to_string()],
+            ..FlowQuery::default()
+        };
+        let connection = database
+            .connection()
+            .unwrap_or_else(|error| panic!("{error}"));
+        let owners =
+            load_focus_owners(&connection, &filter).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(owners["binance-c"].confirmed_tx_count, 2);
+        assert_eq!(owners["wallet-a"].confirmed_tx_count, 1);
     }
     #[test]
     fn address_filter_loads_only_touching_transactions_and_their_context() {
