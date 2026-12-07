@@ -130,13 +130,14 @@ fn build_option(
         "scale" : true, "axisLabel" : theme::axis_label(), "splitLine" : { "lineStyle" :
         { "color" : theme::OUTLINE_VARIANT, }, }, }, "dataZoom" : [{ "type" : "inside",
         "xAxisIndex" : [0, 1], "start" : 0, "end" : 100, }, { "type" : "slider",
-        "xAxisIndex" : [0, 1], "start" : 0, "end" : 100, "height" : 24, "borderColor" :
-        "transparent", "backgroundColor" : theme::SURFACE_CONTAINER, "fillerColor" :
-        theme::alpha("primary", 0.15), "handleStyle" : { "color" : theme::PRIMARY, },
-        "moveHandleStyle" : { "color" : theme::PRIMARY, }, "textStyle" :
-        theme::axis_label(), "dataBackground" : { "lineStyle" : { "color" :
-        theme::OUTLINE_VARIANT, }, "areaStyle" : { "color" : theme::alpha("primary",
-        0.2), }, }, },], "series" : series, }
+        "xAxisIndex" : [0, 1], "start" : 0, "end" : 100, "height" : 24,
+        "showDetail" : true, "labelFormatter" : "@slider-date", "handleLabel" : {
+        "show" : true, }, "borderColor" : "transparent", "backgroundColor" :
+        theme::SURFACE_CONTAINER, "fillerColor" : theme::alpha("primary", 0.15),
+        "handleStyle" : { "color" : theme::PRIMARY, }, "moveHandleStyle" : { "color" :
+        theme::PRIMARY, }, "textStyle" : theme::axis_label(), "dataBackground" : {
+        "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, "areaStyle" : { "color" :
+        theme::alpha("primary", 0.2), }, }, },], "series" : series, }
     )
 }
 /// Epoch-millisecond values of every UTC new year inside the visible window.
@@ -287,6 +288,9 @@ mod tests {
         }
         assert_eq!(data_zoom[0]["type"], "inside");
         assert_eq!(data_zoom[1]["type"], "slider");
+        assert_eq!(data_zoom[1]["showDetail"], true);
+        assert_eq!(data_zoom[1]["handleLabel"]["show"], true);
+        assert_eq!(data_zoom[1]["labelFormatter"], "@slider-date");
     }
     #[test]
     fn tooltip_uses_the_activity_formatter_in_rich_text() {
