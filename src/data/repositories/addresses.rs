@@ -2,7 +2,9 @@
 use super::exchanges as exchange_repository;
 use super::placeholders;
 use crate::data::{Database, DatabaseError};
-use crate::domain::address::{AddressScopeFilter, StoredAddress};
+use crate::domain::address::{
+    AddressActivityDetail, AddressActivityPoint, AddressScopeFilter, StoredAddress,
+};
 use crate::domain::table::SortDirection;
 use rusqlite::{params, params_from_iter, OptionalExtension, TransactionBehavior};
 /// Sortable columns of the addresses overview table: the fixed allowlist
@@ -111,6 +113,124 @@ fn scope_fragment(scope: AddressScopeFilter) -> &'static str {
         AddressScopeFilter::Wallets => "a.wallet_id IS NOT NULL",
         AddressScopeFilter::Exchanges => "a.exchange_id IS NOT NULL",
     }
+}
+/// The `WHERE` fragment of the activity queries: the listed addresses of the
+/// scope. Exchange addresses without a ledger balance are never listed, so
+/// their stored transactions do not contribute markers either.
+fn activity_scope_fragment(scope: AddressScopeFilter) -> &'static str {
+    match scope {
+        AddressScopeFilter::All => "(a.exchange_id IS NULL OR a.exchange_balance_sats <> 0)",
+        AddressScopeFilter::Wallets => "a.wallet_id IS NOT NULL",
+        AddressScopeFilter::Exchanges => {
+            "(a.exchange_id IS NOT NULL AND a.exchange_balance_sats <> 0)"
+        }
+    }
+}
+/// Providers that have at least one listed exchange address. Exchange
+/// purchases belong to a provider, not to one address, so they join through
+/// this set. It follows the same non-zero balance rule as the overview.
+const LISTED_EXCHANGE_PROVIDERS: &str = "SELECT a.exchange_id FROM addresses a
+     WHERE a.exchange_id IS NOT NULL AND a.exchange_balance_sats <> 0";
+/// Oldest and newest matching activity event, in epoch seconds.
+///
+/// Confirmed on-chain transactions of the scoped addresses always count.
+/// Exchange purchases count unless the scope is wallets-only. The returned
+/// range anchors the chart window; the listing applies the same filters.
+pub fn activity_time_range(
+    database: &Database,
+    scope: AddressScopeFilter,
+) -> Result<Option<(i64, i64)>, DatabaseError> {
+    let where_scope = activity_scope_fragment(scope);
+    let mut sql = format!(
+        "SELECT MIN(time), MAX(time) FROM (
+             SELECT t.block_time AS time
+             FROM transactions t
+             JOIN addresses a ON a.address = t.address
+             WHERE t.confirmed = 1 AND t.block_time IS NOT NULL
+               AND ({where_scope})",
+    );
+    if scope != AddressScopeFilter::Wallets {
+        sql.push_str(&format!(
+            " UNION ALL
+              SELECT t.timestamp AS time
+              FROM exchange_transactions t
+              JOIN exchange_accounts acc ON acc.id = t.exchange_id
+              WHERE t.tx_type = 'buy'
+                AND acc.provider_id IN ({LISTED_EXCHANGE_PROVIDERS})",
+        ));
+    }
+    sql.push(')');
+    let connection = database.connection()?;
+    let (first, last) = connection.query_row(&sql, [], |row| {
+        Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, Option<i64>>(1)?))
+    })?;
+    Ok(first.zip(last))
+}
+/// Matching activity events within the inclusive `[from_time, to_time]`
+/// window, oldest first.
+///
+/// On-chain transactions are deduplicated by `txid`, because one transaction
+/// can be stored under several addresses. A description is preferred over
+/// the address for its label. Exchange purchases are the provider's buy
+/// ledger rows and carry the amount in satoshis.
+pub fn list_activity(
+    database: &Database,
+    scope: AddressScopeFilter,
+    from_time: i64,
+    to_time: i64,
+) -> Result<Vec<AddressActivityPoint>, DatabaseError> {
+    let where_scope = activity_scope_fragment(scope);
+    let mut sql = format!(
+        "SELECT time, detail_kind, address, description, provider, amount_sats FROM (
+             SELECT MIN(t.block_time) AS time, 'onchain' AS detail_kind,
+                    a.address, a.description,
+                    NULL AS provider, NULL AS amount_sats
+             FROM transactions t
+             JOIN addresses a ON a.address = t.address
+             WHERE t.confirmed = 1 AND t.block_time IS NOT NULL
+               AND t.block_time >= ?1 AND t.block_time <= ?2
+               AND ({where_scope})
+             GROUP BY t.txid",
+    );
+    if scope != AddressScopeFilter::Wallets {
+        sql.push_str(&format!(
+            " UNION ALL
+              SELECT t.timestamp, 'purchase', NULL, NULL,
+                     COALESCE(p.name, acc.name), t.amount_sats
+              FROM exchange_transactions t
+              JOIN exchange_accounts acc ON acc.id = t.exchange_id
+              LEFT JOIN exchanges_types p ON p.id = acc.provider_id
+              WHERE t.tx_type = 'buy'
+                AND t.timestamp >= ?1 AND t.timestamp <= ?2
+                AND acc.provider_id IN ({LISTED_EXCHANGE_PROVIDERS})",
+        ));
+    }
+    sql.push_str(") ORDER BY time, detail_kind");
+    let connection = database.connection()?;
+    let mut statement = connection.prepare(&sql)?;
+    let rows = statement.query_map(params![from_time, to_time], |row| {
+        let time: i64 = row.get(0)?;
+        let kind: String = row.get(1)?;
+        let detail = if kind == "purchase" {
+            AddressActivityDetail::ExchangePurchase {
+                provider: row
+                    .get::<_, Option<String>>(4)?
+                    .unwrap_or_else(|| "Exchange".to_string()),
+                amount_sats: row.get::<_, Option<i64>>(5)?.unwrap_or(0),
+            }
+        } else {
+            AddressActivityDetail::OnChain {
+                address: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                description: row.get(3)?,
+            }
+        };
+        Ok(AddressActivityPoint { time, detail })
+    })?;
+    let mut points = Vec::new();
+    for row in rows {
+        points.push(row.map_err(|error| DatabaseError::new(error.to_string()))?);
+    }
+    Ok(points)
 }
 /// Read the addresses overview rows matching `filter`, sorted in the
 /// backend. The confirmed-transaction statistics come from a grouped
@@ -616,6 +736,59 @@ mod tests {
             )
             .unwrap();
     }
+    fn exchange_account(database: &Database, id: i64) {
+        database
+            .connection()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .execute(
+                "INSERT INTO exchange_accounts (
+                    id, name, provider_id, created_at, last_modified_at
+                 ) VALUES (?1, 'Main', 1, 0, 0)",
+                [id],
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    fn ledger_buy(database: &Database, exchange_id: i64, timestamp: i64) {
+        database
+            .connection()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .execute(
+                "INSERT INTO exchange_transactions (
+                    exchange_id, fingerprint, timestamp, tx_type, amount_sats,
+                    currency, raw_data, match_state, created_at, updated_at
+                 ) VALUES (?1, ?2, ?3, 'buy', 10_000, 'BTC', '{}', 'unmatched', 0, 0)",
+                params![exchange_id, format!("buy-{timestamp}"), timestamp],
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+    }
+    fn activity_database() -> Database {
+        let database = Database::open_in_memory().unwrap_or_else(|error| panic!("{error}"));
+        overview_address(&database, "bc1qwallet", 100, Some("Savings"), None, Some(1));
+        overview_address(&database, "bc1qexchange", 100, None, Some(1), None);
+        overview_address(&database, "bc1qzeroexchange", 0, None, Some(1), None);
+        database
+            .connection()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .execute(
+                "UPDATE addresses SET exchange_balance_sats = 100 WHERE address = 'bc1qexchange'",
+                [],
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        exchange_account(&database, 1);
+        confirmed_tx(&database, "bc1qwallet", "tx-wallet", 50);
+        confirmed_tx(&database, "bc1qwallet", "tx-shared", 100);
+        confirmed_tx(&database, "bc1qexchange", "tx-shared", 100);
+        confirmed_tx(&database, "bc1qexchange", "tx-exchange", 200);
+        confirmed_tx(&database, "bc1qzeroexchange", "tx-zero", 75);
+        ledger_buy(&database, 1, 300);
+        database
+    }
+    fn onchain_count(points: &[AddressActivityPoint]) -> usize {
+        points
+            .iter()
+            .filter(|point| matches!(point.detail, AddressActivityDetail::OnChain { .. }))
+            .count()
+    }
     fn count(database: &Database, table: &str) -> i64 {
         database
             .connection()
@@ -624,6 +797,79 @@ mod tests {
                 row.get(0)
             })
             .unwrap()
+    }
+    #[test]
+    fn activity_range_and_listing_follow_the_scope_and_dedupe_txids() {
+        let database = activity_database();
+        assert_eq!(
+            activity_time_range(&database, AddressScopeFilter::All).unwrap_or(None),
+            Some((50, 300)),
+        );
+        assert_eq!(
+            activity_time_range(&database, AddressScopeFilter::Wallets).unwrap_or(None),
+            Some((50, 100)),
+        );
+        assert_eq!(
+            activity_time_range(&database, AddressScopeFilter::Exchanges).unwrap_or(None),
+            Some((100, 300)),
+        );
+
+        let all = list_activity(&database, AddressScopeFilter::All, 0, 1_000).unwrap_or_default();
+        assert_eq!(onchain_count(&all), 3);
+        assert_eq!(all.len(), 4);
+        assert!(!all.iter().any(|point| point.time == 75));
+        let Some(last) = all.last() else {
+            panic!("last activity");
+        };
+        assert_eq!(last.time, 300);
+        assert!(matches!(
+            &last.detail,
+            AddressActivityDetail::ExchangePurchase { provider, amount_sats }
+                if provider == "Binance" && *amount_sats == 10_000
+        ));
+
+        let wallets =
+            list_activity(&database, AddressScopeFilter::Wallets, 0, 1_000).unwrap_or_default();
+        assert_eq!(wallets.len(), 2);
+        assert!(wallets
+            .iter()
+            .all(|point| matches!(point.detail, AddressActivityDetail::OnChain { .. })));
+
+        let exchanges =
+            list_activity(&database, AddressScopeFilter::Exchanges, 0, 1_000).unwrap_or_default();
+        assert_eq!(exchanges.len(), 3);
+        assert_eq!(onchain_count(&exchanges), 2);
+        assert!(exchanges.iter().all(|point| point.time >= 100));
+
+        let bounded =
+            list_activity(&database, AddressScopeFilter::All, 150, 250).unwrap_or_default();
+        assert_eq!(bounded.len(), 1);
+        assert_eq!(bounded[0].time, 200);
+        assert!(matches!(
+            &bounded[0].detail,
+            AddressActivityDetail::OnChain { address, description: None }
+                if address == "bc1qexchange"
+        ));
+        assert!(matches!(
+            &wallets[1].detail,
+            AddressActivityDetail::OnChain { description: Some(value), .. }
+                if value == "Savings"
+        ));
+
+        database
+            .connection()
+            .unwrap_or_else(|error| panic!("{error}"))
+            .execute(
+                "INSERT INTO transactions (
+                    txid, address, version, locktime, size, weight, fee,
+                    confirmed, block_time
+                 ) VALUES ('tx-pending', 'bc1qwallet', 2, 0, 100, 400, 1000, 0, 400)",
+                [],
+            )
+            .unwrap_or_else(|error| panic!("{error}"));
+        let pending =
+            list_activity(&database, AddressScopeFilter::Wallets, 400, 500).unwrap_or_default();
+        assert!(pending.is_empty());
     }
     #[test]
     fn sort_keys_parse_from_the_client_facing_allowlist() {
@@ -704,7 +950,7 @@ mod tests {
     }
     #[test]
     fn overview_rows_and_totals_follow_the_scope_filter() {
-        let database = Database::open_in_memory().unwrap();
+        let database = Database::open_in_memory().unwrap_or_else(|error| panic!("{error}"));
         overview_address(&database, "bc1qwallet", 100, None, None, Some(1));
         overview_address(&database, "bc1qexchange", 200, None, Some(1), None);
         overview_address(&database, "bc1qplain", 300, None, None, None);
@@ -775,7 +1021,7 @@ mod tests {
     }
     #[test]
     fn exchange_scope_counts_ledger_deposits_and_withdrawals() {
-        let database = Database::open_in_memory().unwrap();
+        let database = Database::open_in_memory().unwrap_or_else(|error| panic!("{error}"));
         overview_address(&database, "bc1qwallet", 100, None, None, Some(1));
         overview_address(&database, "bc1qexchange", 200, None, Some(1), None);
         confirmed_tx(&database, "bc1qwallet", "tx-w1", 1_600_000_000);
@@ -808,7 +1054,7 @@ mod tests {
     }
     #[test]
     fn overview_address_count_skips_exchange_addresses_without_a_ledger_balance() {
-        let database = Database::open_in_memory().unwrap();
+        let database = Database::open_in_memory().unwrap_or_else(|error| panic!("{error}"));
         overview_address(&database, "bc1qwallet", 100, None, None, Some(1));
         overview_address(&database, "bc1qplain", 300, None, None, None);
         overview_address(&database, "bc1qexchangezero", 200, None, Some(1), None);
@@ -832,7 +1078,7 @@ mod tests {
     }
     #[test]
     fn exchange_scoped_addresses_sort_as_zero_balance() {
-        let database = Database::open_in_memory().unwrap();
+        let database = Database::open_in_memory().unwrap_or_else(|error| panic!("{error}"));
         overview_address(&database, "bc1qwallet", 100, None, None, Some(1));
         overview_address(&database, "bc1qexchange", 9_000, None, Some(1), None);
         overview_address(&database, "bc1qplain", 300, None, None, None);
@@ -844,7 +1090,7 @@ mod tests {
     }
     #[test]
     fn stored_exchange_ledger_balance_is_used_by_overview_sort_and_totals() {
-        let database = Database::open_in_memory().unwrap();
+        let database = Database::open_in_memory().unwrap_or_else(|error| panic!("{error}"));
         overview_address(&database, "bc1qwallet", 100, None, None, Some(1));
         overview_address(&database, "bc1qexchange", 9_000, None, Some(1), None);
         database
