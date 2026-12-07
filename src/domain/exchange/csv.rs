@@ -147,12 +147,49 @@ fn has_headers(headers: &[String], required: &[&str]) -> bool {
         .iter()
         .all(|required| headers.iter().any(|header| header == required))
 }
-/// Detect a built-in parser from its required headers.
-pub fn detect_parser(headers: &[String]) -> Option<ParserKind> {
+const REVOLUT_LEGACY_HEADERS: &[&str] = &["Type", "Started Date", "Completed Date", "Currency"];
+/// Columns of the current Revolut statement, also used by the generic trade
+/// fallback because the two layouts are identical.
+const REVOLUT_STATEMENT_HEADERS: &[&str] = &[
+    "Symbol", "Type", "Quantity", "Price", "Value", "Fees", "Date",
+];
+/// Row types that only the current Revolut statement uses, as opposed to a
+/// generic trade export with the same columns.
+const REVOLUT_STATEMENT_TYPES: &[&str] = &[
+    "send",
+    "receive",
+    "stake",
+    "unstake",
+    "learn reward",
+    "staking reward",
+    "payment",
+    "buy - revolut x",
+    "sell - revolut x",
+];
+fn is_revolut_statement_row(row: &BTreeMap<String, String>) -> bool {
+    value(row, "Type").is_some_and(|raw| {
+        REVOLUT_STATEMENT_TYPES.contains(&raw.trim().to_ascii_lowercase().as_str())
+    })
+}
+/// Detect a built-in parser from its headers and rows. The current Revolut
+/// statement shares its columns with the generic trade format, so the rows
+/// decide between them.
+pub fn detect_parser(headers: &[String], rows: &[BTreeMap<String, String>]) -> Option<ParserKind> {
+    if has_headers(headers, REVOLUT_LEGACY_HEADERS) {
+        return Some(ParserKind::Revolut);
+    }
+    if has_headers(headers, REVOLUT_STATEMENT_HEADERS)
+        && (headers
+            .iter()
+            .any(|header| header == "Currency" || header == "State")
+            || rows.iter().any(is_revolut_statement_row))
+    {
+        return Some(ParserKind::Revolut);
+    }
     ParserKind::ALL.into_iter().find(|parser| {
         let required: &[&str] = match parser {
             ParserKind::CryptoCom => &["Timestamp (UTC)", "Transaction Kind", "Currency"],
-            ParserKind::Revolut => &["Type", "Started Date", "Completed Date", "Currency"],
+            ParserKind::Revolut => REVOLUT_LEGACY_HEADERS,
             ParserKind::Binance => &["UTC_Time", "Account", "Operation", "Coin", "Change"],
             ParserKind::Kraken => &[
                 "txid", "refid", "time", "type", "aclass", "asset", "amount", "fee",
@@ -167,9 +204,7 @@ pub fn detect_parser(headers: &[String]) -> Option<ParserKind> {
             ParserKind::Okx => &["Bill ID", "Time", "Type", "Currency", "Amount"],
             ParserKind::Bitget => &["Time", "Currency", "Type", "Amount", "TransactionId"],
             ParserKind::Bybit => &["Date(UTC)", "Type", "Asset", "Amount", "Transaction ID"],
-            ParserKind::GenericTrade => &[
-                "Symbol", "Type", "Quantity", "Price", "Value", "Fees", "Date",
-            ],
+            ParserKind::GenericTrade => REVOLUT_STATEMENT_HEADERS,
         };
         has_headers(headers, required)
     })
@@ -179,7 +214,7 @@ pub fn parse_rows(kind: ParserKind, rows: &[BTreeMap<String, String>]) -> Vec<Pa
     rows.iter()
         .filter_map(|row| match kind {
             ParserKind::CryptoCom => parse_crypto_com(row),
-            ParserKind::Revolut => parse_revolut(row),
+            ParserKind::Revolut => parse_revolut_row(row),
             ParserKind::Binance => parse_binance(row),
             ParserKind::Kraken => parse_kraken(row),
             ParserKind::Coinbase => parse_coinbase(row),
@@ -456,7 +491,17 @@ fn parse_crypto_com(row: &BTreeMap<String, String>) -> Option<ParsedExchangeTx> 
         raw_data: row.clone(),
     })
 }
-fn parse_revolut(row: &BTreeMap<String, String>) -> Option<ParsedExchangeTx> {
+fn parse_revolut_row(row: &BTreeMap<String, String>) -> Option<ParsedExchangeTx> {
+    if row.contains_key("Started Date")
+        || row.contains_key("Completed Date")
+        || row.contains_key("Amount")
+    {
+        parse_revolut_legacy(row)
+    } else {
+        parse_revolut_statement(row)
+    }
+}
+fn parse_revolut_legacy(row: &BTreeMap<String, String>) -> Option<ParsedExchangeTx> {
     if let Some(state) = value(row, "State") {
         if !state.eq_ignore_ascii_case("COMPLETED") {
             return None;
@@ -503,6 +548,79 @@ fn parse_revolut(row: &BTreeMap<String, String>) -> Option<ParsedExchangeTx> {
         description: value(row, "Description"),
         raw_data: row.clone(),
     })
+}
+fn parse_revolut_statement(row: &BTreeMap<String, String>) -> Option<ParsedExchangeTx> {
+    if let Some(state) = value(row, "State") {
+        if !state.eq_ignore_ascii_case("COMPLETED") {
+            return None;
+        }
+    }
+    let timestamp = revolut_statement_timestamp(value(row, "Date")?.as_str())?;
+    let (currency, pair_currency) = revolut_statement_symbol(value(row, "Symbol")?.as_str());
+    if currency.is_empty() {
+        return None;
+    }
+    let fallback_currency = value(row, "Currency")
+        .map(|value| value.to_ascii_uppercase())
+        .or(pair_currency);
+    let type_raw = value(row, "Type").unwrap_or_default();
+    let (tx_type, sign) = revolut_statement_type(&type_raw);
+    let quantity = parse_number(value(row, "Quantity")?.as_str())?.abs();
+    let amount = normalize_amount(quantity * sign, &currency);
+    let value_money = parse_money(value(row, "Value").unwrap_or_default().as_str());
+    let fee_money = parse_money(value(row, "Fees").unwrap_or_default().as_str());
+    let fiat_currency = value_money.1.or_else(|| fallback_currency.clone());
+    Some(ParsedExchangeTx {
+        fingerprint: build_fingerprint(timestamp, amount, &currency, tx_type, None),
+        timestamp,
+        tx_type,
+        amount,
+        currency,
+        fiat_amount: value_money.0.map(f64::abs),
+        fiat_currency,
+        fee: fee_money.0.map(f64::abs),
+        fee_currency: fee_money.1.or(fallback_currency),
+        tx_hash: None,
+        description: Some(type_raw).filter(|value| !value.is_empty()),
+        raw_data: row.clone(),
+    })
+}
+fn revolut_statement_type(raw: &str) -> (ExchangeTxType, f64) {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "buy" | "buy - revolut x" => (ExchangeTxType::Buy, 1.0),
+        "sell" | "sell - revolut x" | "payment" => (ExchangeTxType::Sell, -1.0),
+        "send" => (ExchangeTxType::Withdrawal, -1.0),
+        "receive" => (ExchangeTxType::Deposit, 1.0),
+        "learn reward" | "staking reward" => (ExchangeTxType::Reward, 1.0),
+        "stake" => (ExchangeTxType::Deposit, 1.0),
+        "unstake" => (ExchangeTxType::Withdrawal, -1.0),
+        _ => (ExchangeTxType::Unknown, 1.0),
+    }
+}
+/// Split an asset or `BASE-QUOTE` pair into the asset and its quote currency.
+fn revolut_statement_symbol(raw: &str) -> (String, Option<String>) {
+    let uppercase = raw.trim().to_ascii_uppercase();
+    let mut parts = uppercase
+        .split(['-', '/'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string);
+    let currency = parts.next().unwrap_or_default();
+    (currency, parts.next())
+}
+fn revolut_statement_timestamp(raw: &str) -> Option<i64> {
+    let normalized = pad_single_digit_day(raw).replace("Sept", "Sep");
+    for format in [
+        "%b %d, %Y, %I:%M:%S %p",
+        "%b %d, %Y, %H:%M:%S",
+        "%d %b %Y, %H:%M:%S",
+        "%d %b %Y, %I:%M:%S %p",
+    ] {
+        if let Ok(value) = NaiveDateTime::parse_from_str(&normalized, format) {
+            return Some(value.and_utc().timestamp());
+        }
+    }
+    parse_timestamp_with_optional_format(raw, None)
 }
 fn parse_binance(row: &BTreeMap<String, String>) -> Option<ParsedExchangeTx> {
     let timestamp = row_timestamp(row, "UTC_Time")?;
@@ -870,6 +988,9 @@ fn parse_money(raw: &str) -> (Option<f64>, Option<String>) {
         ("₿", "BTC"),
         ("BTC", "BTC"),
         ("XBT", "XBT"),
+        ("EUR", "EUR"),
+        ("GBP", "GBP"),
+        ("USD", "USD"),
         ("€", "EUR"),
         ("A$", "AUD"),
         ("CA$", "CAD"),
@@ -961,9 +1082,180 @@ mod tests {
             ),
         ];
         for (kind, header) in cases {
-            assert_eq!(detect_parser(&header), Some(kind));
+            assert_eq!(detect_parser(&header, &[]), Some(kind));
         }
-        assert_eq!(detect_parser(&headers(&["Unknown"])), None);
+        assert_eq!(detect_parser(&headers(&["Unknown"]), &[]), None);
+    }
+    fn revolut_statement_row(tx_type: &str, quantity: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            ("Date".to_string(), "Jan 3, 2025, 6:18:28 PM".to_string()),
+            ("Symbol".to_string(), "BTC".to_string()),
+            ("Type".to_string(), tx_type.to_string()),
+            ("Quantity".to_string(), quantity.to_string()),
+            ("Price".to_string(), "£30,000.00".to_string()),
+            ("Value".to_string(), "£300.00".to_string()),
+            ("Fees".to_string(), "£2.50".to_string()),
+        ])
+    }
+    #[test]
+    fn revolut_statement_detection_uses_rows_and_extra_columns() {
+        let statement = headers(&[
+            "Symbol", "Type", "Quantity", "Price", "Value", "Fees", "Date",
+        ]);
+        assert_eq!(
+            detect_parser(&statement, &[revolut_statement_row("Send", "0.01")]),
+            Some(ParserKind::Revolut),
+        );
+        assert_eq!(
+            detect_parser(&statement, &[revolut_statement_row("Buy", "0.01")]),
+            Some(ParserKind::GenericTrade),
+        );
+        let with_state = headers(&[
+            "Symbol", "Type", "Quantity", "Price", "Value", "Fees", "Date", "State",
+        ]);
+        assert_eq!(
+            detect_parser(&with_state, &[revolut_statement_row("Buy", "0.01")]),
+            Some(ParserKind::Revolut),
+        );
+        let with_currency = headers(&[
+            "Symbol", "Type", "Quantity", "Price", "Value", "Fees", "Date", "Currency",
+        ]);
+        assert_eq!(
+            detect_parser(&with_currency, &[]),
+            Some(ParserKind::Revolut)
+        );
+    }
+    #[test]
+    fn revolut_legacy_rows_use_the_legacy_parser() {
+        let row = BTreeMap::from([
+            ("Type".to_string(), "EXCHANGE".to_string()),
+            (
+                "Started Date".to_string(),
+                "2024-01-02 03:04:05".to_string(),
+            ),
+            (
+                "Completed Date".to_string(),
+                "2024-01-02 03:04:05".to_string(),
+            ),
+            ("Amount".to_string(), "0.1".to_string()),
+            ("Currency".to_string(), "BTC".to_string()),
+            ("State".to_string(), "COMPLETED".to_string()),
+            ("Fiat amount (inc. fees)".to_string(), "3000".to_string()),
+            ("Base currency".to_string(), "EUR".to_string()),
+            ("Fee".to_string(), "2.5".to_string()),
+        ]);
+        let parsed = parse_rows(ParserKind::Revolut, &[row]).remove(0);
+        assert_eq!(parsed.tx_type, ExchangeTxType::Buy);
+        assert_eq!(parsed.amount, 10_000_000.0);
+        assert_eq!(parsed.fiat_currency.as_deref(), Some("EUR"));
+    }
+    #[test]
+    fn revolut_statement_maps_every_type_and_sign() {
+        let cases = [
+            ("Buy", ExchangeTxType::Buy, 1.0),
+            ("Buy - Revolut X", ExchangeTxType::Buy, 1.0),
+            ("Sell", ExchangeTxType::Sell, -1.0),
+            ("Sell - Revolut X", ExchangeTxType::Sell, -1.0),
+            ("Payment", ExchangeTxType::Sell, -1.0),
+            ("Send", ExchangeTxType::Withdrawal, -1.0),
+            ("Receive", ExchangeTxType::Deposit, 1.0),
+            ("Learn reward", ExchangeTxType::Reward, 1.0),
+            ("Staking reward", ExchangeTxType::Reward, 1.0),
+            ("Stake", ExchangeTxType::Deposit, 1.0),
+            ("Unstake", ExchangeTxType::Withdrawal, -1.0),
+            ("Other", ExchangeTxType::Unknown, 1.0),
+        ];
+        for (raw, expected, sign) in cases {
+            let parsed =
+                parse_rows(ParserKind::Revolut, &[revolut_statement_row(raw, "0.01")]).remove(0);
+            assert_eq!(parsed.tx_type, expected, "{raw}");
+            assert_eq!(parsed.amount, 1_000_000.0 * sign, "{raw}");
+        }
+    }
+    #[test]
+    fn revolut_statement_skips_rows_that_are_not_completed() {
+        let mut row = revolut_statement_row("Send", "0.01");
+        row.insert("State".to_string(), "PENDING".to_string());
+        assert!(parse_rows(ParserKind::Revolut, &[row.clone()]).is_empty());
+        row.insert("State".to_string(), "COMPLETED".to_string());
+        assert_eq!(parse_rows(ParserKind::Revolut, &[row]).len(), 1);
+    }
+    #[test]
+    fn revolut_statement_parses_its_date_spellings() {
+        let cases = [
+            (
+                "Jan 3, 2025, 6:18:28 PM",
+                NaiveDate::from_ymd_opt(2025, 1, 3)
+                    .and_then(|date| date.and_hms_opt(18, 18, 28))
+                    .map(|value| value.and_utc().timestamp()),
+            ),
+            (
+                "3 Jan 2025, 18:18:28",
+                NaiveDate::from_ymd_opt(2025, 1, 3)
+                    .and_then(|date| date.and_hms_opt(18, 18, 28))
+                    .map(|value| value.and_utc().timestamp()),
+            ),
+            (
+                "Sept 3, 2025, 6:18:28 PM",
+                NaiveDate::from_ymd_opt(2025, 9, 3)
+                    .and_then(|date| date.and_hms_opt(18, 18, 28))
+                    .map(|value| value.and_utc().timestamp()),
+            ),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(revolut_statement_timestamp(raw), expected, "{raw}");
+        }
+    }
+    #[test]
+    fn revolut_statement_parses_iso_money_codes() {
+        assert_eq!(
+            parse_money("GBP 15.50"),
+            (Some(15.5), Some("GBP".to_string()))
+        );
+        assert_eq!(parse_money("€15.50"), (Some(15.5), Some("EUR".to_string())));
+        assert_eq!(parse_money("$15.50"), (Some(15.5), Some("USD".to_string())));
+    }
+    #[test]
+    fn revolut_statement_uses_the_quote_currency_of_a_pair() {
+        let mut row = revolut_statement_row("Send", "0.005");
+        row.insert("Symbol".to_string(), "BTC-GBP".to_string());
+        let parsed = parse_rows(ParserKind::Revolut, &[row]).remove(0);
+        assert_eq!(parsed.currency, "BTC");
+        assert_eq!(parsed.amount, -500_000.0);
+        assert_eq!(parsed.fiat_currency.as_deref(), Some("GBP"));
+        assert_eq!(parsed.fee_currency.as_deref(), Some("GBP"));
+    }
+    #[test]
+    fn revolut_statement_allows_empty_price_value_and_fees() {
+        let mut row = revolut_statement_row("Stake", "0.001");
+        row.remove("Price");
+        row.remove("Value");
+        row.remove("Fees");
+        let parsed = parse_rows(ParserKind::Revolut, &[row]).remove(0);
+        assert_eq!(parsed.tx_type, ExchangeTxType::Deposit);
+        assert_eq!(parsed.amount, 100_000.0);
+        assert_eq!(parsed.fiat_amount, None);
+        assert_eq!(parsed.fee, None);
+    }
+    #[test]
+    fn revolut_statement_fingerprints_are_stable_and_distinct() {
+        let first = parse_rows(
+            ParserKind::Revolut,
+            &[revolut_statement_row("Send", "0.01")],
+        )
+        .remove(0);
+        let same = parse_rows(
+            ParserKind::Revolut,
+            &[revolut_statement_row("Send", "0.01")],
+        )
+        .remove(0);
+        let different = parse_rows(
+            ParserKind::Revolut,
+            &[revolut_statement_row("Send", "0.02")],
+        )
+        .remove(0);
+        assert_eq!(first.fingerprint, same.fingerprint);
+        assert_ne!(first.fingerprint, different.fingerprint);
     }
     #[test]
     fn binance_signed_change_and_operation_are_mapped() {
