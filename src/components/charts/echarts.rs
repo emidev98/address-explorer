@@ -184,6 +184,22 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
     }},
   }};
 
+  // Axis labels may name a formatter too (for example the chart's short date
+  // labels); the host swaps the marker before ECharts receives the option.
+  const AXIS_FORMATTERS = {{
+    "@short-date": (value) => {{
+      const date = new Date(Number(value));
+      if (Number.isNaN(date.getTime())) {{
+        return String(value);
+      }}
+      const months = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+      ];
+      return `${{date.getUTCDate()}} ${{months[date.getUTCMonth()]}}`;
+    }},
+  }};
+
   // Tooltip formatters are declarative markers too: the chart component puts
   // preformatted plain text on each data item, and this host swaps the marker
   // for a formatter that reads it back. No value is interpolated into source
@@ -238,6 +254,12 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
           VALUE_FORMATTERS[value]
         ) {{
           resolved[key] = VALUE_FORMATTERS[value];
+        }} else if (
+          key === "formatter" &&
+          typeof value === "string" &&
+          AXIS_FORMATTERS[value]
+        ) {{
+          resolved[key] = AXIS_FORMATTERS[value];
         }} else if (
           key === "formatter" &&
           typeof value === "string" &&
@@ -610,6 +632,13 @@ mod tests {
         assert!(script.contains("number.toFixed(2)"));
         assert!(script.contains("const resolveValueFormatters = (node) => {"));
         assert!(script.contains(r#"key === "valueFormatter""#));
+    }
+    #[test]
+    fn render_script_resolves_declarative_axis_formatters() {
+        let script = render_script("echarts-7", "Price trend", "{}");
+        assert!(script.contains(r#""@short-date": (value) => {"#));
+        assert!(script.contains("date.getUTCDate()"));
+        assert!(script.contains("AXIS_FORMATTERS[value]"));
     }
     #[test]
     fn render_script_reapplies_options_when_the_theme_changes() {

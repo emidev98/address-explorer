@@ -10,7 +10,7 @@ use super::echarts::EChartsZoomHost;
 use super::theme;
 use crate::components::format::{format_address, format_btc};
 use crate::domain::address::{AddressActivityDetail, AddressActivityPoint};
-use crate::domain::civil_time::format_datetime;
+use crate::domain::civil_time::{civil_from_days, epoch_seconds, format_datetime, SECONDS_PER_DAY};
 use crate::domain::price::Price;
 use dioxus::prelude::*;
 use serde_json::{json, Value};
@@ -63,11 +63,14 @@ fn build_option(
     tooltip["formatter"] = json!("@activity-tooltip");
     tooltip["renderMode"] = json!("richText");
     tooltip["valueFormatter"] = json!(theme::TOOLTIP_TWO_DECIMALS);
+    let mut x_axis_label = theme::axis_label();
+    x_axis_label["formatter"] = json!("@short-date");
+    x_axis_label["hideOverlap"] = json!(true);
     let mut series = vec![json!(
         { "name" : symbol, "type" : "line", "showSymbol" : false, "sampling" : "lttb",
         "lineStyle" : { "color" : theme::PRIMARY, "width" : 2, }, "itemStyle" : {
         "color" : theme::PRIMARY, }, "areaStyle" : { "color" : theme::alpha("primary",
-        0.15), }, "data" : data, }
+        0.15), }, "markLine" : year_mark_line(window_start, window_end), "data" : data, }
     )];
     let onchain = marker_series(
         "On-chain transaction",
@@ -105,7 +108,7 @@ fn build_option(
         { "animation" : false, "aria" : { "enabled" : true, }, "textStyle" :
         theme::text_style(), "grid" : { "left" : 90, "right" : 24, "top" : 24, "bottom" :
         72, }, "tooltip" : tooltip, "xAxis" : { "type" : "time", "min" : window_start *
-        1000, "max" : window_end * 1000, "axisLabel" : theme::axis_label(), "axisLine" :
+        1000, "max" : window_end * 1000, "axisLabel" : x_axis_label, "axisLine" :
         { "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, }, }, "yAxis" : { "type" :
         "value", "scale" : true, "axisLabel" : theme::axis_label(), "splitLine" : {
         "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, }, }, "dataZoom" : [{ "type"
@@ -117,6 +120,48 @@ fn build_option(
         theme::axis_label(), "dataBackground" : { "lineStyle" : { "color" :
         theme::OUTLINE_VARIANT, }, "areaStyle" : { "color" : theme::alpha("primary",
         0.2), }, }, },], "series" : series, }
+    )
+}
+/// Year-start vertical dividers of the window, as `(year, epoch seconds)`.
+///
+/// The first tick is only included when the window itself starts on January
+/// 1; otherwise the first divider is the next year boundary. A boundary at
+/// the exact window end is outside the visible span and is skipped.
+fn year_boundaries(window_start: i64, window_end: i64) -> Vec<(i64, i64)> {
+    if window_end <= window_start {
+        return Vec::new();
+    }
+    let (start_year, _, _) = civil_from_days(window_start.div_euclid(SECONDS_PER_DAY));
+    let start_of_year = epoch_seconds(start_year, 1, 1, 0, 0, 0);
+    let mut boundaries = Vec::new();
+    if window_start == start_of_year {
+        boundaries.push((start_year, window_start));
+    }
+    let mut year = start_year;
+    loop {
+        year += 1;
+        let boundary = epoch_seconds(year, 1, 1, 0, 0, 0);
+        if boundary >= window_end {
+            break;
+        }
+        boundaries.push((year, boundary));
+    }
+    boundaries
+}
+/// Mark lines of the year starts: a dashed vertical divider and the year at
+/// its top. The label is independent of the axis tick positions, so a year
+/// change is always visible even when the ticks skip January 1.
+fn year_mark_line(window_start: i64, window_end: i64) -> Value {
+    let data: Vec<Value> = year_boundaries(window_start, window_end)
+        .into_iter()
+        .map(|(year, time)| json!({ "xAxis" : time * 1000, "name" : year.to_string(), }))
+        .collect();
+    json!(
+        { "silent" : true, "symbol" : "none", "animation" : false, "lineStyle" : {
+        "color" : theme::alpha("primary", 0.35), "type" : "dashed", "width" : 1, },
+        "label" : { "show" : true, "formatter" : "{b}", "position" : "insideEndTop",
+        "color" : theme::ON_SURFACE_VARIANT, "fontFamily" : theme::FONT_NUMERIC,
+        "fontSize" : 11, }, "data" : data, }
     )
 }
 /// Build one scatter series for markers of a single kind.
@@ -211,6 +256,31 @@ mod tests {
         let option = build_option(&[point(100, 1.5)], &[], 100, 900, "EUR");
         assert_eq!(option["xAxis"]["min"], 100_000);
         assert_eq!(option["xAxis"]["max"], 900_000);
+    }
+    #[test]
+    fn axis_labels_use_readable_dates_and_years_get_a_divider() {
+        let start = epoch_seconds(2024, 1, 1, 0, 0, 0);
+        let end = epoch_seconds(2025, 3, 2, 0, 0, 0);
+        let option = build_option(&[point(start, 1.5)], &[], start, end, "USD");
+        assert_eq!(option["xAxis"]["axisLabel"]["formatter"], "@short-date");
+        assert_eq!(option["xAxis"]["axisLabel"]["hideOverlap"], true);
+        let Some(marks) = option["series"][0]["markLine"]["data"].as_array() else {
+            panic!("year marks");
+        };
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0]["name"], "2024");
+        assert_eq!(marks[0]["xAxis"], start * 1000);
+        assert_eq!(marks[1]["name"], "2025");
+        assert_eq!(marks[1]["xAxis"], epoch_seconds(2025, 1, 1, 0, 0, 0) * 1000,);
+    }
+    #[test]
+    fn year_boundaries_skip_the_window_end_and_handle_an_exact_start() {
+        let start = epoch_seconds(2024, 1, 1, 0, 0, 0);
+        let end = epoch_seconds(2026, 1, 1, 0, 0, 0);
+        assert_eq!(
+            year_boundaries(start, end),
+            [(2024, start), (2025, epoch_seconds(2025, 1, 1, 0, 0, 0))],
+        );
     }
     #[test]
     fn zoom_controls_cover_inside_and_slider_at_full_span() {
