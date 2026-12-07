@@ -184,20 +184,34 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
     }},
   }};
 
-  // Axis labels may name a formatter too (for example the chart's short date
-  // labels); the host swaps the marker before ECharts receives the option.
-  const AXIS_FORMATTERS = {{
-    "@short-date": (value) => {{
-      const date = new Date(Number(value));
-      if (Number.isNaN(date.getTime())) {{
-        return String(value);
-      }}
-      const months = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
-        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-      ];
-      return `${{date.getUTCDate()}} ${{months[date.getUTCMonth()]}}`;
-    }},
+  // Axis labels are formatted in UTC: the application stores epoch seconds
+  // and every other date surface is UTC. Month ticks stay compact, while the
+  // first tick after a year change gets a short wider dash above the year.
+  const AXIS_MONTHS = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+  ];
+  const AXIS_LABEL_FORMATTERS = {{
+    "@date-axis-label": (() => {{
+      let previousYear = null;
+      return (value, index) => {{
+        if (index === 0) {{
+          previousYear = null;
+        }}
+        const numeric = Number(value);
+        const date = Number.isFinite(numeric) ? new Date(numeric) : new Date(value);
+        if (!Number.isFinite(date.getTime())) {{
+          return String(value);
+        }}
+        const year = date.getUTCFullYear();
+        if (previousYear !== null && previousYear !== year) {{
+          previousYear = year;
+          return `{{tick|}}\n{{year|${{year}}}}`;
+        }}
+        previousYear = year;
+        return `{{day|${{date.getUTCDate()}}}} {{month|${{AXIS_MONTHS[date.getUTCMonth()]}}}}`;
+      }};
+    }})(),
   }};
 
   // Tooltip formatters are declarative markers too: the chart component puts
@@ -257,9 +271,9 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
         }} else if (
           key === "formatter" &&
           typeof value === "string" &&
-          AXIS_FORMATTERS[value]
+          AXIS_LABEL_FORMATTERS[value]
         ) {{
-          resolved[key] = AXIS_FORMATTERS[value];
+          resolved[key] = AXIS_LABEL_FORMATTERS[value];
         }} else if (
           key === "formatter" &&
           typeof value === "string" &&
@@ -619,6 +633,14 @@ mod tests {
         assert!(script.contains("document.fonts.ready.then"));
     }
     #[test]
+    fn render_script_resolves_declarative_axis_label_formatters() {
+        let script = render_script("echarts-7", "Address activity", "{}");
+        assert!(script.contains(r#""@date-axis-label": (() =>"#));
+        assert!(script.contains("{tick|}"));
+        assert!(script.contains("date.getUTCMonth()"));
+        assert!(script.contains("AXIS_LABEL_FORMATTERS[value]"));
+    }
+    #[test]
     fn render_script_resolves_declarative_tooltip_formatters() {
         let script = render_script("echarts-7", "Funds flow", "{}");
         assert!(script.contains(r#""@flow-tooltip": (params) =>"#));
@@ -632,13 +654,6 @@ mod tests {
         assert!(script.contains("number.toFixed(2)"));
         assert!(script.contains("const resolveValueFormatters = (node) => {"));
         assert!(script.contains(r#"key === "valueFormatter""#));
-    }
-    #[test]
-    fn render_script_resolves_declarative_axis_formatters() {
-        let script = render_script("echarts-7", "Price trend", "{}");
-        assert!(script.contains(r#""@short-date": (value) => {"#));
-        assert!(script.contains("date.getUTCDate()"));
-        assert!(script.contains("AXIS_FORMATTERS[value]"));
     }
     #[test]
     fn render_script_reapplies_options_when_the_theme_changes() {
