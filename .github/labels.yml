@@ -29,6 +29,10 @@
   color: "5319e7"
   description: Permits a Cargo.toml or Cargo.lock change.
 
+- name: dependencies
+  color: "0366d6"
+  description: Dependency updates proposed by Dependabot.
+
 - name: size-xl-approved
   color: "8b0000"
   description: Permits a pull request above 800 reviewable lines. Should be rare.
