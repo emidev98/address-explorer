@@ -78,14 +78,15 @@ fn build_option(
     let x_axis_label = if date_axis_labels {
         json!(
             { "color" : theme::ON_SURFACE_VARIANT, "fontFamily" : theme::FONT_NUMERIC,
-            "fontSize" : 11, "hideOverlap" : true, "lineHeight" : 16, "formatter" :
-            "@date-axis-label", "rich" : { "tick" : { "width" : 14, "height" : 2,
-            "backgroundColor" : theme::ON_SURFACE_VARIANT, "align" : "center", },
-            "year" : { "color" : theme::ON_SURFACE, "fontFamily" : theme::FONT_NUMERIC,
-            "fontSize" : 11, "fontWeight" : "bold", "align" : "center", }, "day" : {
-            "color" : theme::ON_SURFACE_VARIANT, "fontFamily" : theme::FONT_NUMERIC,
-            "fontSize" : 11, }, "month" : { "color" : theme::ON_SURFACE_VARIANT,
-            "fontFamily" : theme::FONT_NUMERIC, "fontSize" : 11, }, }, }
+            "fontSize" : 11, "hideOverlap" : true, "lineHeight" : 16, "showMinLabel" :
+            true, "showMaxLabel" : true, "formatter" : "@date-axis-label", "rich" : {
+            "tick" : { "width" : 14, "height" : 2, "backgroundColor" :
+            theme::ON_SURFACE_VARIANT, "align" : "center", }, "year" : { "color" :
+            theme::ON_SURFACE, "fontFamily" : theme::FONT_NUMERIC, "fontSize" : 11,
+            "fontWeight" : "bold", "align" : "center", }, "day" : { "color" :
+            theme::ON_SURFACE_VARIANT, "fontFamily" : theme::FONT_NUMERIC, "fontSize" :
+            11, }, "month" : { "color" : theme::ON_SURFACE_VARIANT, "fontFamily" :
+            theme::FONT_NUMERIC, "fontSize" : 11, }, }, }
         )
     } else {
         theme::axis_label()
@@ -253,6 +254,8 @@ mod tests {
             option["xAxis"]["axisLabel"]["formatter"],
             "@date-axis-label"
         );
+        assert_eq!(option["xAxis"]["axisLabel"]["showMinLabel"], true);
+        assert_eq!(option["xAxis"]["axisLabel"]["showMaxLabel"], true);
         assert_eq!(option["xAxis"]["axisLabel"]["rich"]["tick"]["width"], 14);
         assert_eq!(
             option["xAxis"]["axisLabel"]["rich"]["year"]["fontWeight"],
