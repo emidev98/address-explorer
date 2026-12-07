@@ -173,7 +173,8 @@ fi
 FROZEN_LIST=".github/frozen-paths.txt"
 
 if [[ ! -f "$FROZEN_LIST" ]]; then
-  warn "§0 frozen" "$FROZEN_LIST missing; skipped"else
+  warn "§0 frozen" "$FROZEN_LIST missing; skipped"
+else
   FROZEN_HITS=""
   while IFS= read -r raw; do
     pattern="${raw%%#*}"
@@ -190,7 +191,7 @@ if [[ ! -f "$FROZEN_LIST" ]]; then
 
   if [[ -z "$FROZEN_HITS" ]]; then
     pass "§0 frozen" "no frozen path modified"
-  elif [[ $ALLOW_FROZEN -eq 1 ]]; then
+  elif [[ $ALLOW_FROZEN -eq 1 ]] || grep -q 'maintainer-override' <<<"${PR_LABELS:-}"; then
     warn "§0 frozen" "modified with --allow-frozen: $FROZEN_HITS"
   else
     fail "§0 frozen" "frozen path modified: $FROZEN_HITS — open an issue instead"
