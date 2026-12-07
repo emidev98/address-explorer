@@ -112,6 +112,7 @@ fn build_option(
     year_labels["fontWeight"] = json!("bold");
     year_labels["color"] = json!(theme::ON_SURFACE);
     let year_starts = year_boundaries(window_start, window_end);
+    let slider_years = year_overlay(&year_starts, window_start, window_end);
     year_labels["customValues"] = json!(year_starts.clone());
     let x_axes = json!([
         { "type" : "time", "min" : window_start * 1000, "max" : window_end * 1000,
@@ -126,18 +127,54 @@ fn build_option(
     json!(
         { "animation" : false, "aria" : { "enabled" : true, }, "textStyle" :
         theme::text_style(), "grid" : { "left" : 90, "right" : 24, "top" : 24, "bottom" :
-        104, }, "tooltip" : tooltip, "xAxis" : x_axes, "yAxis" : { "type" : "value",
-        "scale" : true, "axisLabel" : theme::axis_label(), "splitLine" : { "lineStyle" :
-        { "color" : theme::OUTLINE_VARIANT, }, }, }, "dataZoom" : [{ "type" : "inside",
-        "xAxisIndex" : [0, 1], "start" : 0, "end" : 100, }, { "type" : "slider",
-        "xAxisIndex" : [0, 1], "start" : 0, "end" : 100, "height" : 24,
-        "showDetail" : true, "labelFormatter" : "@slider-date", "handleLabel" : {
-        "show" : true, }, "borderColor" : "transparent", "backgroundColor" :
-        theme::SURFACE_CONTAINER, "fillerColor" : theme::alpha("primary", 0.15),
-        "handleStyle" : { "color" : theme::PRIMARY, }, "moveHandleStyle" : { "color" :
-        theme::PRIMARY, }, "textStyle" : theme::axis_label(), "dataBackground" : {
-        "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, "areaStyle" : { "color" :
-        theme::alpha("primary", 0.2), }, }, },], "series" : series, }
+        104, }, "graphic" : slider_years, "tooltip" : tooltip, "xAxis" : x_axes,
+        "yAxis" : { "type" : "value", "scale" : true, "axisLabel" : theme::axis_label(),
+        "splitLine" : { "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, }, },
+        "dataZoom" : [{ "type" : "inside", "xAxisIndex" : [0, 1], "start" : 0, "end" :
+        100, }, { "type" : "slider", "xAxisIndex" : [0, 1], "left" : 90, "right" : 24,
+        "start" : 0, "end" : 100, "height" : 24, "showDetail" : true,
+        "labelFormatter" : "@slider-date", "handleLabel" : { "show" : true, },
+        "borderColor" : "transparent", "backgroundColor" : theme::SURFACE_CONTAINER,
+        "fillerColor" : theme::alpha("primary", 0.15), "handleStyle" : { "color" :
+        theme::PRIMARY, }, "moveHandleStyle" : { "color" : theme::PRIMARY, }, "textStyle"
+        : theme::axis_label(), "dataBackground" : { "lineStyle" : { "color" :
+        theme::OUTLINE_VARIANT, }, "areaStyle" : { "color" : theme::alpha("primary",
+        0.2), }, }, },], "series" : series, }
+    )
+}
+/// Year labels and dividers over the slider track.
+///
+/// The group follows the slider's fixed horizontal insets so percentages map
+/// onto the same track. The overlay is silent, leaving every pointer and drag
+/// interaction to the native dataZoom slider beneath it.
+fn year_overlay(year_starts: &[i64], window_start: i64, window_end: i64) -> Value {
+    let start_ms = window_start * 1000;
+    let span_ms = (window_end - window_start).saturating_mul(1000).max(1) as f64;
+    let children: Vec<Value> = year_starts
+        .iter()
+        .filter(|year_start| **year_start > start_ms && **year_start < window_end * 1000)
+        .flat_map(|year_start| {
+            let percent = (*year_start - start_ms) as f64 / span_ms * 100.0;
+            let left = format!("{percent:.4}%");
+            let year = civil_from_days(year_start.div_euclid(86_400_000)).0;
+            [
+                json!(
+                    { "type" : "line", "left" : left, "bottom" : 0, "silent" : true,
+                    "shape" : { "x1" : 0, "y1" : 0, "x2" : 0, "y2" : 24, }, "style" : {
+                    "stroke" : theme::OUTLINE_VARIANT, "lineWidth" : 1, }, }
+                ),
+                json!(
+                    { "type" : "text", "left" : left, "bottom" : 2, "silent" : true,
+                    "style" : { "text" : year.to_string(), "fill" :
+                    theme::ON_SURFACE_VARIANT, "fontFamily" : theme::FONT_NUMERIC,
+                    "fontSize" : 11, "align" : "center", }, }
+                ),
+            ]
+        })
+        .collect();
+    json!(
+        { "type" : "group", "left" : 90, "right" : 24, "bottom" : 0, "height" : 24,
+        "z" : 10, "silent" : true, "children" : children, }
     )
 }
 /// Epoch-millisecond values of every UTC new year inside the visible window.
@@ -276,6 +313,14 @@ mod tests {
             year_axis["axisLabel"]["customValues"],
             year_axis["axisTick"]["customValues"],
         );
+        let graphic = &option["graphic"];
+        assert_eq!(graphic["type"], "group");
+        let children = graphic["children"].as_array().map_or(0, Vec::len);
+        assert_eq!(children, 4);
+        assert_eq!(graphic["children"][1]["style"]["text"], "2024");
+        assert_eq!(graphic["children"][3]["style"]["text"], "2025");
+        assert_eq!(option["dataZoom"][1]["left"], 90);
+        assert_eq!(option["dataZoom"][1]["right"], 24);
     }
     #[test]
     fn zoom_controls_cover_inside_and_slider_at_full_span() {
