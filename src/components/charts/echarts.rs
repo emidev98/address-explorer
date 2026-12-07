@@ -203,6 +203,25 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
         ? String(params.value)
         : "";
     }},
+    "@activity-tooltip": (params) => {{
+      const list = Array.isArray(params) ? params : [params];
+      return list
+        .map((param) => {{
+          const data = param && param.data;
+          if (data && typeof data.tooltipText === "string") {{
+            return data.tooltipText;
+          }}
+          const raw = Array.isArray(data)
+            ? data[data.length - 1]
+            : param && param.value;
+          const number = Number(raw);
+          const formatted = Number.isFinite(number)
+            ? number.toFixed(2)
+            : String(raw);
+          return `${{param.seriesName}}: ${{formatted}}`;
+        }})
+        .join("\\n");
+    }},
   }};
 
   const resolveValueFormatters = (node) => {{

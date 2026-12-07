@@ -130,11 +130,42 @@ impl AddressScopeFilter {
         }
     }
 }
+/// One event of the addresses activity chart: a stored confirmed on-chain
+/// transaction or an imported exchange purchase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AddressActivityDetail {
+    /// Confirmed transaction indexed for a listed address. The address is
+    /// always present; its description is the display label when set.
+    OnChain {
+        address: String,
+        description: Option<String>,
+    },
+    /// Buy row of the provider's imported ledger.
+    ExchangePurchase { provider: String, amount_sats: i64 },
+}
+/// One dated point of the activity chart.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressActivityPoint {
+    /// UTC block time or ledger timestamp, in epoch seconds.
+    pub time: i64,
+    pub detail: AddressActivityDetail,
+}
+/// Activity data of the swapped chart: the window around the matching events
+/// and the events themselves. The line prices of the window are fetched by
+/// the screen from the stored price history.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressActivity {
+    /// Inclusive window start, 30 days before the earliest matching event.
+    pub window_start: i64,
+    /// Inclusive window end, one day after the latest matching event or now.
+    pub window_end: i64,
+    /// Matching events ordered by time.
+    pub points: Vec<AddressActivityPoint>,
+}
 /// Query of the addresses overview endpoint: the shared table contract
-/// (pagination and sorting) plus the scope filter. Sorting and pagination
-/// follow the shared table contract. The overview still returns every
-/// matching row for the KPI cards and the holdings chart, and carries the
-/// requested table page separately.
+/// (pagination and sorting), the scope filter, and whether the swapped chart
+/// activity is requested.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AddressOverviewQuery {
@@ -143,6 +174,9 @@ pub struct AddressOverviewQuery {
     pub table: TableQuery,
     /// Scope filter of the rows.
     pub scope: AddressScopeFilter,
+    /// Include the activity chart window and its scope-filtered points. The
+    /// screen sets this only while the swapped chart is visible.
+    pub include_activity: bool,
 }
 /// One row of the addresses overview page.
 ///
@@ -227,6 +261,10 @@ pub struct AddressOverview {
     /// Total spendable balance of those addresses, including exchange ledger
     /// balances, in satoshis.
     pub spendable_balance_sats: i64,
+    /// Activity chart data of the same filtered population, when requested.
+    /// Absent while the holdings treemap is the visible card.
+    #[serde(default)]
+    pub activity: Option<AddressActivity>,
 }
 /// Outcome of the import dialog's create-only save: importing an address
 /// that is already stored is rejected instead of refreshing it (modifying a
@@ -315,6 +353,13 @@ mod tests {
         assert_eq!(query.table.sort_by.as_deref(), Some("balance"));
         assert_eq!(query.table.sort_dir, SortDirection::Asc);
         assert_eq!(query.scope, AddressScopeFilter::Wallets);
+        assert!(!query.include_activity);
+    }
+    #[test]
+    fn activity_is_opt_in_on_the_overview_query() {
+        let query: AddressOverviewQuery =
+            serde_json::from_str(r#"{"include_activity":true}"#).unwrap_or_default();
+        assert!(query.include_activity);
     }
     #[test]
     fn scope_filters_have_singular_empty_state_nouns() {

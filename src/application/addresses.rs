@@ -11,9 +11,11 @@ use crate::clients::mempool::{config::MempoolConfig, Mempool};
 use crate::data::repositories::{addresses as address_repository, catalogs as catalog_repository};
 use crate::data::{Database, DatabaseError};
 use crate::domain::address::{
-    address_type_label, normalize_description, validate_bitcoin_address, AddressImportResult,
-    AddressOverview, AddressOverviewItem, AddressOverviewQuery, AddressScope, StoredAddress,
+    address_type_label, normalize_description, validate_bitcoin_address, AddressActivity,
+    AddressImportResult, AddressOverview, AddressOverviewItem, AddressOverviewQuery, AddressScope,
+    AddressScopeFilter, StoredAddress,
 };
+use crate::domain::civil_time::{self, SECONDS_PER_DAY};
 use crate::domain::table::TablePage;
 /// Largest table page the addresses overview may return.
 const MAX_PAGE_SIZE: u32 = 100;
@@ -106,6 +108,10 @@ impl AddressService {
             .take(page_size as usize)
             .cloned()
             .collect();
+        let activity = query
+            .include_activity
+            .then(|| address_activity(&self.database, query.scope))
+            .transpose()?;
         Ok(AddressOverview {
             items,
             page: TablePage {
@@ -115,6 +121,7 @@ impl AddressService {
             address_count,
             tx_count,
             spendable_balance_sats,
+            activity,
         })
     }
     /// Delete stored addresses; their transactions cascade away with them.
@@ -232,6 +239,50 @@ impl AddressService {
             .ok_or(AddressServiceError::NotStored)
     }
 }
+/// Build the activity chart data of one scope: the window around the matching
+/// events and the events themselves.
+///
+/// Only stored rows are read, so this stays synchronous and offline. The
+/// returned window starts thirty days before the earliest match and ends one
+/// day after the latest, capped at the current time; no match for the scope
+/// opens the current UTC year instead.
+fn address_activity(
+    database: &Database,
+    scope: AddressScopeFilter,
+) -> Result<AddressActivity, AddressServiceError> {
+    let now = civil_time::now_epoch_seconds();
+    let range = address_repository::activity_time_range(database, scope)?;
+    let (window_start, window_end) = activity_window(range, now);
+    let points = address_repository::list_activity(database, scope, window_start, window_end)?;
+    Ok(AddressActivity {
+        window_start,
+        window_end,
+        points,
+    })
+}
+/// Chart window around the matching activity events, bounded at `now`.
+///
+/// An event range expands to thirty days of price context before its first
+/// timestamp and one day after its last. A range that would start in the
+/// future falls back to the current year, like the no-event case.
+fn activity_window(range: Option<(i64, i64)>, now: i64) -> (i64, i64) {
+    const CONTEXT_SECONDS: i64 = 30 * SECONDS_PER_DAY;
+    let Some((first, last)) = range else {
+        return (start_of_year(now), now);
+    };
+    let start = first.saturating_sub(CONTEXT_SECONDS);
+    let end = last.saturating_add(SECONDS_PER_DAY).min(now);
+    if start < end {
+        (start, end)
+    } else {
+        (start_of_year(now), now)
+    }
+}
+/// Start of the UTC year containing `now`.
+fn start_of_year(now: i64) -> i64 {
+    let (year, _, _) = civil_time::civil_from_days(now.div_euclid(SECONDS_PER_DAY));
+    civil_time::epoch_seconds(year, 1, 1, 0, 0, 0)
+}
 /// Validate and canonicalize an address without storing it.
 ///
 /// The import dialog calls this before pasting a clipboard value so invalid
@@ -321,6 +372,7 @@ mod tests {
     use super::*;
     use crate::clients::mempool::bitcoin::types::StatsInfo;
     use crate::domain::address::AddressScopeFilter;
+    use crate::domain::civil_time::epoch_seconds;
     use crate::domain::table::TableQuery;
     #[test]
     fn overview_item_maps_the_repository_row() {
@@ -421,6 +473,7 @@ mod tests {
                 ..TableQuery::default()
             },
             scope: AddressScopeFilter::All,
+            include_activity: false,
         };
         let first = service.addresses_overview(&query).unwrap();
         assert_eq!(first.items.len(), 15);
@@ -434,6 +487,7 @@ mod tests {
                     ..TableQuery::default()
                 },
                 scope: AddressScopeFilter::All,
+                include_activity: false,
             })
             .unwrap();
         assert_eq!(second.page.items.len(), 5);
@@ -452,6 +506,7 @@ mod tests {
                     ..TableQuery::default()
                 },
                 scope: AddressScopeFilter::All,
+                include_activity: false,
             })
             .unwrap();
         assert_eq!(clamped.page.items.len(), 1);
@@ -464,6 +519,7 @@ mod tests {
                     ..TableQuery::default()
                 },
                 scope: AddressScopeFilter::All,
+                include_activity: false,
             })
             .unwrap();
         assert!(past_end.page.items.is_empty());
@@ -518,5 +574,33 @@ mod tests {
     fn deleting_no_addresses_is_rejected() {
         let service = AddressService::connect(Database::open_in_memory().unwrap());
         assert!(service.delete_addresses(&[]).is_err());
+    }
+    const NOW: i64 = epoch_seconds(2026, 12, 7, 12, 0, 0);
+    #[test]
+    fn activity_window_adds_a_month_and_a_day_of_context() {
+        let first = epoch_seconds(2025, 3, 10, 8, 0, 0);
+        let last = epoch_seconds(2025, 6, 20, 9, 0, 0);
+        assert_eq!(
+            activity_window(Some((first, last)), NOW),
+            (first - 30 * SECONDS_PER_DAY, last + SECONDS_PER_DAY,),
+        );
+    }
+    #[test]
+    fn activity_window_clamps_at_now_and_falls_back_to_the_current_year() {
+        let first = epoch_seconds(2026, 12, 1, 0, 0, 0);
+        let last = epoch_seconds(2026, 12, 20, 0, 0, 0);
+        assert_eq!(
+            activity_window(Some((first, last)), NOW),
+            (first - 30 * SECONDS_PER_DAY, NOW),
+        );
+        assert_eq!(
+            activity_window(None, NOW),
+            (epoch_seconds(2026, 1, 1, 0, 0, 0), NOW),
+        );
+        let future = epoch_seconds(2027, 2, 1, 0, 0, 0);
+        assert_eq!(
+            activity_window(Some((future, future)), NOW),
+            (epoch_seconds(2026, 1, 1, 0, 0, 0), NOW),
+        );
     }
 }
