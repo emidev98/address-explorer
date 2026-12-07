@@ -10,7 +10,7 @@ use super::echarts::EChartsZoomHost;
 use super::theme;
 use crate::components::format::{format_address, format_btc};
 use crate::domain::address::{AddressActivityDetail, AddressActivityPoint};
-use crate::domain::civil_time::format_datetime;
+use crate::domain::civil_time::{civil_from_days, epoch_seconds, format_datetime, SECONDS_PER_DAY};
 use crate::domain::price::Price;
 use dioxus::prelude::*;
 use serde_json::{json, Value};
@@ -35,20 +35,9 @@ pub fn PriceTrendChart(
     /// One-shot zoom restore token: bumping it returns the visible window to
     /// the full span even when the option itself does not change.
     reset_zoom: u64,
-    /// Render compact UTC day labels and mark year changes on the axis.
-    #[props(default)]
-    date_axis_labels: bool,
     #[props(default = "Price trend".to_string())] aria_label: String,
 ) -> Element {
-    let option = build_option(
-        &points,
-        &markers,
-        window_start,
-        window_end,
-        &symbol,
-        date_axis_labels,
-    )
-    .to_string();
+    let option = build_option(&points, &markers, window_start, window_end, &symbol).to_string();
     rsx! {
         EChartsZoomHost {
             option,
@@ -65,7 +54,6 @@ fn build_option(
     window_start: i64,
     window_end: i64,
     symbol: &str,
-    date_axis_labels: bool,
 ) -> Value {
     let data: Vec<Value> = points
         .iter()
@@ -75,22 +63,6 @@ fn build_option(
     tooltip["formatter"] = json!("@activity-tooltip");
     tooltip["renderMode"] = json!("richText");
     tooltip["valueFormatter"] = json!(theme::TOOLTIP_TWO_DECIMALS);
-    let x_axis_label = if date_axis_labels {
-        json!(
-            { "color" : theme::ON_SURFACE_VARIANT, "fontFamily" : theme::FONT_NUMERIC,
-            "fontSize" : 11, "hideOverlap" : true, "lineHeight" : 16, "showMinLabel" :
-            true, "showMaxLabel" : true, "formatter" : "@date-axis-label", "rich" : {
-            "tick" : { "width" : 14, "height" : 2, "backgroundColor" :
-            theme::ON_SURFACE_VARIANT, "align" : "center", }, "year" : { "color" :
-            theme::ON_SURFACE, "fontFamily" : theme::FONT_NUMERIC, "fontSize" : 11,
-            "fontWeight" : "bold", "align" : "center", }, "day" : { "color" :
-            theme::ON_SURFACE_VARIANT, "fontFamily" : theme::FONT_NUMERIC, "fontSize" :
-            11, }, "month" : { "color" : theme::ON_SURFACE_VARIANT, "fontFamily" :
-            theme::FONT_NUMERIC, "fontSize" : 11, }, }, }
-        )
-    } else {
-        theme::axis_label()
-    };
     let mut series = vec![json!(
         { "name" : symbol, "type" : "line", "showSymbol" : false, "sampling" : "lttb",
         "lineStyle" : { "color" : theme::PRIMARY, "width" : 2, }, "itemStyle" : {
@@ -129,16 +101,36 @@ fn build_option(
     {
         series.push(purchases);
     }
+    let mut date_labels = theme::axis_label();
+    date_labels["formatter"] = json!("{d} {MMM}");
+    date_labels["showMinLabel"] = json!(true);
+    date_labels["showMaxLabel"] = json!(true);
+    date_labels["hideOverlap"] = json!(true);
+    let mut year_labels = theme::axis_label();
+    year_labels["formatter"] = json!("{yyyy}");
+    year_labels["margin"] = json!(20);
+    year_labels["fontWeight"] = json!("bold");
+    year_labels["color"] = json!(theme::ON_SURFACE);
+    let year_starts = year_boundaries(window_start, window_end);
+    year_labels["customValues"] = json!(year_starts.clone());
+    let x_axes = json!([
+        { "type" : "time", "min" : window_start * 1000, "max" : window_end * 1000,
+        "axisLabel" : date_labels, "axisLine" : { "lineStyle" : { "color" :
+        theme::OUTLINE_VARIANT, }, }, },
+        { "type" : "time", "min" : window_start * 1000, "max" : window_end * 1000,
+        "position" : "bottom", "axisLine" : { "show" : false, }, "splitLine" : { "show" :
+        false, }, "axisPointer" : { "show" : false, }, "axisTick" : { "show" : true,
+        "customValues" : year_starts, "length" : 10, "lineStyle" : { "color" :
+        theme::ON_SURFACE_VARIANT, "width" : 2, }, }, "axisLabel" : year_labels, },
+    ]);
     json!(
         { "animation" : false, "aria" : { "enabled" : true, }, "textStyle" :
         theme::text_style(), "grid" : { "left" : 90, "right" : 24, "top" : 24, "bottom" :
-        72, }, "tooltip" : tooltip, "xAxis" : { "type" : "time", "min" : window_start *
-        1000, "max" : window_end * 1000, "axisLabel" : x_axis_label, "axisLine" :
-        { "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, }, }, "yAxis" : { "type" :
-        "value", "scale" : true, "axisLabel" : theme::axis_label(), "splitLine" : {
-        "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, }, }, "dataZoom" : [{ "type"
-        : "inside", "xAxisIndex" : 0, "start" : 0, "end" : 100, }, { "type" : "slider",
-        "xAxisIndex" : 0, "start" : 0, "end" : 100, "height" : 24, "borderColor" :
+        104, }, "tooltip" : tooltip, "xAxis" : x_axes, "yAxis" : { "type" : "value",
+        "scale" : true, "axisLabel" : theme::axis_label(), "splitLine" : { "lineStyle" :
+        { "color" : theme::OUTLINE_VARIANT, }, }, }, "dataZoom" : [{ "type" : "inside",
+        "xAxisIndex" : [0, 1], "start" : 0, "end" : 100, }, { "type" : "slider",
+        "xAxisIndex" : [0, 1], "start" : 0, "end" : 100, "height" : 24, "borderColor" :
         "transparent", "backgroundColor" : theme::SURFACE_CONTAINER, "fillerColor" :
         theme::alpha("primary", 0.15), "handleStyle" : { "color" : theme::PRIMARY, },
         "moveHandleStyle" : { "color" : theme::PRIMARY, }, "textStyle" :
@@ -146,6 +138,22 @@ fn build_option(
         theme::OUTLINE_VARIANT, }, "areaStyle" : { "color" : theme::alpha("primary",
         0.2), }, }, },], "series" : series, }
     )
+}
+/// Epoch-millisecond values of every UTC new year inside the visible window.
+///
+/// The second X axis uses them as explicit ticks: a two-pixel-wide mark stays
+/// inside the axis band instead of drawing a full-height grid line.
+fn year_boundaries(window_start: i64, window_end: i64) -> Vec<i64> {
+    if window_end < window_start {
+        return Vec::new();
+    }
+    let first_year = civil_from_days(window_start.div_euclid(SECONDS_PER_DAY)).0;
+    let last_year = civil_from_days(window_end.div_euclid(SECONDS_PER_DAY)).0;
+    (first_year..=last_year)
+        .map(|year| epoch_seconds(year, 1, 1, 0, 0, 0))
+        .filter(|start| *start >= window_start && *start <= window_end)
+        .map(|start| start * 1000)
+        .collect()
 }
 /// Build one scatter series for markers of a single kind.
 ///
@@ -229,47 +237,48 @@ mod tests {
     }
     #[test]
     fn data_points_are_epoch_milliseconds_pairs_oldest_first() {
-        let option = build_option(
-            &[point(100, 1.5), point(200, 2.5)],
-            &[],
-            100,
-            200,
-            "USD",
-            false,
-        );
+        let option = build_option(&[point(100, 1.5), point(200, 2.5)], &[], 100, 200, "USD");
         let data = option["series"][0]["data"].as_array().expect("series data");
         assert_eq!(data, &[json!([100_000, 1.5]), json!([200_000, 2.5])]);
         assert_eq!(option["series"][0]["name"], "USD");
     }
     #[test]
     fn axis_spans_the_requested_window_so_zoom_maps_linearly() {
-        let option = build_option(&[point(100, 1.5)], &[], 100, 900, "EUR", false);
-        assert_eq!(option["xAxis"]["min"], 100_000);
-        assert_eq!(option["xAxis"]["max"], 900_000);
+        let option = build_option(&[point(100, 1.5)], &[], 100, 900, "EUR");
+        assert_eq!(option["xAxis"][0]["min"], 100_000);
+        assert_eq!(option["xAxis"][0]["max"], 900_000);
     }
     #[test]
-    fn date_axis_labels_mark_year_changes_on_the_axis() {
-        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD", true);
-        assert_eq!(
-            option["xAxis"]["axisLabel"]["formatter"],
-            "@date-axis-label"
-        );
-        assert_eq!(option["xAxis"]["axisLabel"]["showMinLabel"], true);
-        assert_eq!(option["xAxis"]["axisLabel"]["showMaxLabel"], true);
-        assert_eq!(option["xAxis"]["axisLabel"]["rich"]["tick"]["width"], 14);
-        assert_eq!(
-            option["xAxis"]["axisLabel"]["rich"]["year"]["fontWeight"],
-            "bold"
-        );
+    fn x_axis_uses_day_and_month_labels_with_visible_edges() {
+        let option = build_option(&[point(100, 1.5)], &[], 100, 900, "USD");
+        assert_eq!(option["xAxis"][0]["axisLabel"]["formatter"], "{d} {MMM}");
+        assert_eq!(option["xAxis"][0]["axisLabel"]["showMinLabel"], true);
+        assert_eq!(option["xAxis"][0]["axisLabel"]["showMaxLabel"], true);
     }
     #[test]
-    fn plain_axis_labels_stay_for_the_historical_screen() {
-        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD", false);
-        assert!(option["xAxis"]["axisLabel"].get("formatter").is_none());
+    fn year_boundaries_get_a_wider_axis_only_tick_and_year_label() {
+        let start = epoch_seconds(2023, 11, 1, 0, 0, 0);
+        let end = epoch_seconds(2025, 2, 1, 0, 0, 0);
+        let option = build_option(&[point(start, 1.5)], &[], start, end, "USD");
+        let year_axis = &option["xAxis"][1];
+        assert_eq!(year_axis["axisLabel"]["formatter"], "{yyyy}");
+        assert_eq!(year_axis["axisTick"]["lineStyle"]["width"], 2);
+        assert_eq!(year_axis["splitLine"]["show"], false);
+        assert_eq!(
+            year_axis["axisTick"]["customValues"],
+            json!([
+                epoch_seconds(2024, 1, 1, 0, 0, 0) * 1000,
+                epoch_seconds(2025, 1, 1, 0, 0, 0) * 1000,
+            ]),
+        );
+        assert_eq!(
+            year_axis["axisLabel"]["customValues"],
+            year_axis["axisTick"]["customValues"],
+        );
     }
     #[test]
     fn zoom_controls_cover_inside_and_slider_at_full_span() {
-        let option = build_option(&[], &[], 0, 100, "USD", false);
+        let option = build_option(&[], &[], 0, 100, "USD");
         let data_zoom = option["dataZoom"].as_array().expect("dataZoom");
         assert_eq!(data_zoom.len(), 2);
         for entry in data_zoom {
@@ -281,7 +290,7 @@ mod tests {
     }
     #[test]
     fn tooltip_uses_the_activity_formatter_in_rich_text() {
-        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD", false);
+        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD");
         assert_eq!(option["tooltip"]["formatter"], "@activity-tooltip");
         assert_eq!(option["tooltip"]["renderMode"], "richText");
     }
@@ -305,7 +314,7 @@ mod tests {
     }
     #[test]
     fn no_markers_leave_only_the_price_line() {
-        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD", false);
+        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD");
         assert_eq!(option["series"].as_array().map_or(0, Vec::len), 1);
         assert_eq!(option["series"][0]["type"], "line");
     }
@@ -320,7 +329,7 @@ mod tests {
             ),
             purchase(260, "Binance", 10_000),
         ];
-        let option = build_option(&points, &markers, 100, 300, "USD", false);
+        let option = build_option(&points, &markers, 100, 300, "USD");
         let Some(series) = option["series"].as_array() else {
             panic!("series");
         };
@@ -339,23 +348,23 @@ mod tests {
     }
     #[test]
     fn colors_are_theme_tokens_the_host_resolves() {
-        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD", false);
+        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD");
         assert_eq!(option["series"][0]["lineStyle"]["color"], theme::PRIMARY);
         assert_eq!(
             option["series"][0]["areaStyle"]["color"],
             theme::alpha("primary", 0.15),
         );
         assert_eq!(
-            option["xAxis"]["axisLabel"]["color"],
+            option["xAxis"][0]["axisLabel"]["color"],
             theme::ON_SURFACE_VARIANT
         );
         assert_eq!(option["tooltip"]["backgroundColor"], theme::INVERSE_SURFACE);
     }
     #[test]
     fn axis_labels_use_the_theme_numeric_font() {
-        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD", false);
+        let option = build_option(&[point(100, 1.5)], &[], 100, 200, "USD");
         assert_eq!(
-            option["xAxis"]["axisLabel"]["fontFamily"],
+            option["xAxis"][0]["axisLabel"]["fontFamily"],
             theme::FONT_NUMERIC
         );
         assert_eq!(
