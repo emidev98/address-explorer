@@ -413,8 +413,28 @@ pub struct OnChainLinkScoringSettings {
     pub tx_shape_weight: f64,
     pub unmatched_weight: f64,
     pub ambiguity_weight: f64,
+    #[serde(default = "default_counterparty_weight")]
+    pub counterparty_weight: f64,
+    #[serde(default = "default_counterparty_reuse_weight")]
+    pub counterparty_reuse_weight: f64,
+    #[serde(default = "default_provider_match_weight")]
+    pub provider_match_weight: f64,
+    #[serde(default = "default_wallet_destination_weight")]
+    pub wallet_destination_weight: f64,
     pub amount_tolerance_sats: f64,
     pub timestamp_tolerance_hours: f64,
+}
+fn default_counterparty_weight() -> f64 {
+    0.26
+}
+fn default_counterparty_reuse_weight() -> f64 {
+    0.06
+}
+fn default_provider_match_weight() -> f64 {
+    0.05
+}
+fn default_wallet_destination_weight() -> f64 {
+    0.04
 }
 impl Default for OnChainLinkScoringSettings {
     fn default() -> Self {
@@ -428,6 +448,10 @@ impl Default for OnChainLinkScoringSettings {
             tx_shape_weight: 0.05,
             unmatched_weight: 0.02,
             ambiguity_weight: 0.01,
+            counterparty_weight: default_counterparty_weight(),
+            counterparty_reuse_weight: default_counterparty_reuse_weight(),
+            provider_match_weight: default_provider_match_weight(),
+            wallet_destination_weight: default_wallet_destination_weight(),
             amount_tolerance_sats: 5_000.0,
             timestamp_tolerance_hours: 168.0,
         }
@@ -449,6 +473,10 @@ impl OnChainLinkScoringSettings {
             self.tx_shape_weight,
             self.unmatched_weight,
             self.ambiguity_weight,
+            self.counterparty_weight,
+            self.counterparty_reuse_weight,
+            self.provider_match_weight,
+            self.wallet_destination_weight,
         ]
         .into_iter()
         .all(|weight| weight.is_finite() && weight >= 0.0)
@@ -485,6 +513,10 @@ impl OnChainLinkScoringSettings {
             tx_shape_weight: non_negative(self.tx_shape_weight),
             unmatched_weight: non_negative(self.unmatched_weight),
             ambiguity_weight: non_negative(self.ambiguity_weight),
+            counterparty_weight: non_negative(self.counterparty_weight),
+            counterparty_reuse_weight: non_negative(self.counterparty_reuse_weight),
+            provider_match_weight: non_negative(self.provider_match_weight),
+            wallet_destination_weight: non_negative(self.wallet_destination_weight),
             amount_tolerance_sats: positive(
                 self.amount_tolerance_sats,
                 defaults.amount_tolerance_sats,
@@ -538,6 +570,24 @@ mod tests {
             ..defaults.clone()
         }
         .is_valid(),);
+    }
+    #[test]
+    fn old_scoring_json_uses_the_new_weight_defaults() {
+        let mut value = serde_json::to_value(OnChainLinkScoringSettings::default()).unwrap(); // allow-unwrap: test setup.
+        let object = value.as_object_mut().unwrap(); // allow-unwrap: test setup.
+        for key in [
+            "counterparty_weight",
+            "counterparty_reuse_weight",
+            "provider_match_weight",
+            "wallet_destination_weight",
+        ] {
+            object.remove(key);
+        }
+        let decoded: OnChainLinkScoringSettings = serde_json::from_value(value).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(decoded.counterparty_weight, 0.26);
+        assert_eq!(decoded.counterparty_reuse_weight, 0.06);
+        assert_eq!(decoded.provider_match_weight, 0.05);
+        assert_eq!(decoded.wallet_destination_weight, 0.04);
     }
     #[test]
     fn csv_mapping_is_complete_only_with_required_fields() {
