@@ -5,7 +5,9 @@
 use crate::data::repositories::settings as settings_repository;
 use crate::data::{Database, DatabaseError};
 use crate::domain::exchange::OnChainLinkScoringSettings;
-use crate::domain::interface_settings::{InterfaceSettings, NavigationPosition};
+use crate::domain::interface_settings::{
+    AddressesChartView, InterfaceSettings, NavigationPosition,
+};
 use crate::domain::price::{normalize_default_symbol, normalize_symbol, PriceError};
 use crate::domain::security_settings::{SecuritySettings, SecuritySettingsError};
 use crate::domain::theme::ThemePreference;
@@ -81,6 +83,12 @@ pub fn save_navigation_position(
 }
 pub fn save_side_nav_collapsed(database: &Database, collapsed: bool) -> Result<(), DatabaseError> {
     settings_repository::save_side_nav_collapsed(database, collapsed)
+}
+pub fn save_addresses_chart_view(
+    database: &Database,
+    view: AddressesChartView,
+) -> Result<(), DatabaseError> {
+    settings_repository::save_addresses_chart_view(database, view)
 }
 
 /// Read the active security policy, seeding the recommended defaults when the

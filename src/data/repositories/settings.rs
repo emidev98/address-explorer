@@ -3,7 +3,9 @@
 use crate::data::{Database, DatabaseError};
 use crate::domain::encryption::IdleTimeout;
 use crate::domain::exchange::OnChainLinkScoringSettings;
-use crate::domain::interface_settings::{InterfaceSettings, NavigationPosition};
+use crate::domain::interface_settings::{
+    AddressesChartView, InterfaceSettings, NavigationPosition,
+};
 use crate::domain::price::USD_SYMBOL;
 use crate::domain::theme::{ThemeMode, ThemePalette, ThemePreference};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
@@ -15,6 +17,7 @@ const ON_CHAIN_SCORING_KEY: &str = "on_chain_link_scoring";
 const SHOW_DATE_RANGE_SUPPORT_KEY: &str = "show_date_range_support";
 const NAVIGATION_POSITION_KEY: &str = "navigation_position";
 const SIDE_NAV_COLLAPSED_KEY: &str = "side_nav_collapsed";
+const ADDRESSES_CHART_VIEW_KEY: &str = "addresses_chart_view";
 const ENCRYPTION_IDLE_TIMEOUT_KEY: &str = "encryption_idle_timeout";
 const SECURITY_SETTINGS_KEY: &str = "security_settings";
 /// Key used by the earlier Flow-only helper preference. It is read as a
@@ -103,6 +106,9 @@ pub fn load_interface_settings(database: &Database) -> Result<InterfaceSettings,
     let side_nav_collapsed = read_setting(&connection, SIDE_NAV_COLLAPSED_KEY)?
         .and_then(|value| value.parse::<bool>().ok())
         .unwrap_or(false);
+    let addresses_chart_view = read_setting(&connection, ADDRESSES_CHART_VIEW_KEY)?
+        .and_then(|value| AddressesChartView::from_value(&value))
+        .unwrap_or_default();
     let confirm_destructive_actions = read_setting(&connection, CONFIRM_DESTRUCTIVE_KEY)?
         .and_then(|value| value.parse::<bool>().ok())
         .unwrap_or(true);
@@ -110,6 +116,7 @@ pub fn load_interface_settings(database: &Database) -> Result<InterfaceSettings,
         show_date_range_support,
         navigation_position,
         side_nav_collapsed,
+        addresses_chart_view,
         confirm_destructive_actions,
     })
 }
@@ -141,6 +148,14 @@ pub fn save_side_nav_collapsed(database: &Database, collapsed: bool) -> Result<(
         SIDE_NAV_COLLAPSED_KEY,
         if collapsed { "true" } else { "false" },
     )
+}
+/// Persist the last Addresses chart view.
+pub fn save_addresses_chart_view(
+    database: &Database,
+    view: AddressesChartView,
+) -> Result<(), DatabaseError> {
+    let connection = database.connection()?;
+    write_setting(&connection, ADDRESSES_CHART_VIEW_KEY, view.as_str())
 }
 /// Load the inactivity timeout, defaulting to one hour.
 pub fn load_encryption_idle_timeout(database: &Database) -> Result<IdleTimeout, DatabaseError> {
@@ -328,6 +343,7 @@ mod tests {
         assert!(!defaults.show_date_range_support);
         assert_eq!(defaults.navigation_position, NavigationPosition::Auto);
         assert!(!defaults.side_nav_collapsed);
+        assert_eq!(defaults.addresses_chart_view, AddressesChartView::Holdings);
         save_show_date_range_support(&database, true).unwrap();
         assert!(
             load_interface_settings(&database)
@@ -368,6 +384,51 @@ mod tests {
                 .unwrap()
                 .navigation_position,
             NavigationPosition::Auto,
+        );
+    }
+    #[test]
+    fn addresses_chart_view_round_trips_and_invalid_values_fall_back_to_holdings() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            load_interface_settings(&database)
+                .unwrap() // allow-unwrap: test setup.
+                .addresses_chart_view,
+            AddressesChartView::Holdings,
+        );
+        for view in AddressesChartView::ALL {
+            save_addresses_chart_view(&database, view).unwrap(); // allow-unwrap: test setup.
+            assert_eq!(
+                load_interface_settings(&database)
+                    .unwrap() // allow-unwrap: test setup.
+                    .addresses_chart_view,
+                view,
+            );
+            let count: i64 = database
+                .connection()
+                .unwrap() // allow-unwrap: test setup.
+                .query_row(
+                    "SELECT COUNT(*) FROM setting WHERE key = 'addresses_chart_view'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap(); // allow-unwrap: test setup.
+            assert_eq!(count, 1);
+        }
+        database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .execute(
+                "INSERT INTO setting (key, value)
+                 VALUES ('addresses_chart_view', 'both')
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            load_interface_settings(&database)
+                .unwrap() // allow-unwrap: test setup.
+                .addresses_chart_view,
+            AddressesChartView::Holdings,
         );
     }
     #[test]
