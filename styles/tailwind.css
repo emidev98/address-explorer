@@ -1915,9 +1915,12 @@
   }
 
   /* Bulk-action header and per-row action cells contain only icon buttons:
-     remove the cell padding so they align with the selector column. */
+     remove the cell padding and shrink the column to its content so it aligns
+     with the selector and leaves the remaining columns flush left. */
   .md3-table th.md3-table-select-actions,
   .md3-table td:has(.md3-table-actions) {
+    width: 1%;
+    white-space: nowrap;
     padding: 0;
   }
 
