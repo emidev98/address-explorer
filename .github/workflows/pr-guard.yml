@@ -5,8 +5,8 @@ name: Contribution gate
 #   1. Frozen paths are never modified by a contribution.
 #   2. A pull request stays small and its description stays short and factual.
 #
-# Both jobs read the pull request through the REST API and run the scripts from
-# the *base* branch, so a contributor cannot weaken the gate in their own branch.
+# Both guard jobs read the PR through the REST API and run base-branch scripts,
+# so a contributor cannot weaken the gate in their own branch.
 
 on:
   pull_request:
@@ -22,10 +22,42 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  authorize:
+    name: Contribution gate authorized
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check the PR author and the ci:run label
+        env:
+          EVENT: ${{ github.event_name }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          OWNER: ${{ github.repository_owner }}
+          LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          printf 'event=%s author=%s labels=%s\n' "$EVENT" "${AUTHOR:-n/a}" "${LABELS:-n/a}"
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "Trusted event; checks are authorized."
+            exit 0
+          fi
+          if [ "${AUTHOR:-}" = "$OWNER" ]; then
+            echo "Maintainer-authored pull request."
+            exit 0
+          fi
+          case ",${LABELS:-}," in
+            *",ci:run,"*)
+              echo "Pull request authorized by the ci:run label."
+              exit 0
+              ;;
+          esac
+          echo "::error title=Checks not authorized::Add the ci:run label to run the contribution gate."
+          exit 1
+
   frozen-files:
     name: Frozen files
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    needs: authorize
     steps:
       - name: Check out the base branch
         uses: actions/checkout@v5
@@ -47,6 +79,7 @@ jobs:
     name: Shape and description
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    needs: authorize
     steps:
       - name: Check out the base branch (trusted tooling)
         uses: actions/checkout@v5

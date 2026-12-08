@@ -25,6 +25,10 @@
   color: "b60205"
   description: Bypasses the automated pull request gate. Maintainer use only.
 
+- name: ci:run
+  color: "0e8a16"
+  description: Runs the pull request checks. Maintainer use only.
+
 - name: dep-change
   color: "5319e7"
   description: Permits a Cargo.toml or Cargo.lock change.

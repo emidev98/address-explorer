@@ -150,11 +150,13 @@ build dependencies, web worker compiler, Node, the Tailwind CLI, and (with
 and troubleshooting. `cargo prepare --check` verifies the environment without
 changing it.
 
-CI runs the checks below on every pull request and every push to `main`. A
-release is accepted only when the tagged commit is on `main` and its CI run
-succeeded. CI runs on Linux; the release workflow builds the web, Linux desktop,
-Android, and server artifacts. Neither CI nor a release builds macOS or Windows
-desktop bundles. The release build, artifact list,
+CI runs the checks below on every push to `main` and every pull request
+authored by the maintainer. A pull request by any other author stays idle until
+a maintainer adds the `ci:run` label; the label also authorizes later pushes to
+that pull request. A release is accepted only when the tagged commit is on
+`main` and its CI run succeeded. CI runs on Linux; the release workflow builds
+the web, Linux desktop, Android, and server artifacts. Neither CI nor a release
+builds macOS or Windows desktop bundles. The release build, artifact list,
 Vercel deployment, and changelog behavior are documented in
 [`docs/release.md`](docs/release.md).
 

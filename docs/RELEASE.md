@@ -72,10 +72,10 @@ downloads the attached assets again and runs `sha256sum -c SHA256SUMS.txt`, so
 a release reports success only when the bytes users download are the bytes CI
 built.
 
-Desktop code is still compiled on every pull request and every push to `main`:
-`dx check --platform desktop`, the desktop Cargo tests, and desktop Clippy run
-on Linux. Platform packaging — codesigning, notarization, NSIS — is out of scope
-for both CI and releases.
+Desktop code is still compiled on every pull request authorized with `ci:run`
+and every push to `main`: `dx check --platform desktop`, the desktop Cargo
+tests, and desktop Clippy run on Linux. Platform packaging — codesigning,
+notarization, NSIS — is out of scope for both CI and releases.
 
 ## Release notes
 
