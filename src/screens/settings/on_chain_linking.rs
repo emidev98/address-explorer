@@ -109,10 +109,14 @@ enum ScoringField {
     CounterpartyReuseWeight,
     ProviderMatchWeight,
     WalletDestinationWeight,
+    PricePlausibilityWeight,
+    FeePlausibilityWeight,
+    ChangeWeight,
+    PendingWeight,
     AmountToleranceSats,
     TimestampToleranceHours,
 }
-const SCORING_FIELDS: [(ScoringField, &str, &str); 15] = [
+const SCORING_FIELDS: [(ScoringField, &str, &str); 19] = [
     (
         ScoringField::HashWeight,
         "Hash mismatch penalty",
@@ -179,6 +183,26 @@ const SCORING_FIELDS: [(ScoringField, &str, &str); 15] = [
         "A withdrawal pays one of your own wallet addresses.",
     ),
     (
+        ScoringField::PricePlausibilityWeight,
+        "Price plausibility weight",
+        "The implied BTC price must agree with the stored price series.",
+    ),
+    (
+        ScoringField::FeePlausibilityWeight,
+        "Fee plausibility weight",
+        "The on-chain fee is plausible for the spent balance.",
+    ),
+    (
+        ScoringField::ChangeWeight,
+        "Change weight",
+        "An output returns to an input address.",
+    ),
+    (
+        ScoringField::PendingWeight,
+        "Pending weight",
+        "Prefer confirmed candidates over pending ones.",
+    ),
+    (
         ScoringField::AmountToleranceSats,
         "Amount tolerance sats",
         "Maximum satoshi difference used to grade amount similarity.",
@@ -204,6 +228,10 @@ fn scoring_value(settings: &OnChainLinkScoringSettings, field: ScoringField) -> 
         ScoringField::CounterpartyReuseWeight => settings.counterparty_reuse_weight,
         ScoringField::ProviderMatchWeight => settings.provider_match_weight,
         ScoringField::WalletDestinationWeight => settings.wallet_destination_weight,
+        ScoringField::PricePlausibilityWeight => settings.price_plausibility_weight,
+        ScoringField::FeePlausibilityWeight => settings.fee_plausibility_weight,
+        ScoringField::ChangeWeight => settings.change_weight,
+        ScoringField::PendingWeight => settings.pending_weight,
         ScoringField::AmountToleranceSats => settings.amount_tolerance_sats,
         ScoringField::TimestampToleranceHours => settings.timestamp_tolerance_hours,
     }
@@ -225,6 +253,10 @@ fn set_scoring_value(settings: &mut OnChainLinkScoringSettings, field: ScoringFi
         ScoringField::CounterpartyReuseWeight => settings.counterparty_reuse_weight = value,
         ScoringField::ProviderMatchWeight => settings.provider_match_weight = value,
         ScoringField::WalletDestinationWeight => settings.wallet_destination_weight = value,
+        ScoringField::PricePlausibilityWeight => settings.price_plausibility_weight = value,
+        ScoringField::FeePlausibilityWeight => settings.fee_plausibility_weight = value,
+        ScoringField::ChangeWeight => settings.change_weight = value,
+        ScoringField::PendingWeight => settings.pending_weight = value,
         ScoringField::AmountToleranceSats => settings.amount_tolerance_sats = value,
         ScoringField::TimestampToleranceHours => {
             settings.timestamp_tolerance_hours = value;

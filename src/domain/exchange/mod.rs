@@ -386,6 +386,14 @@ pub struct OnChainLinkCandidateView {
     pub fee_sats: i64,
     pub block_time: i64,
     pub is_already_linked: bool,
+    pub counterparty_address: Option<String>,
+    pub counterparty_match: bool,
+    pub counterparty_owned: bool,
+    pub provider_match: bool,
+    pub wallet_destination: bool,
+    pub consolidation: bool,
+    pub confirmed: bool,
+    pub price_deviation: Option<f64>,
 }
 /// Address displayed inside one candidate row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,6 +429,14 @@ pub struct OnChainLinkScoringSettings {
     pub provider_match_weight: f64,
     #[serde(default = "default_wallet_destination_weight")]
     pub wallet_destination_weight: f64,
+    #[serde(default = "default_price_plausibility_weight")]
+    pub price_plausibility_weight: f64,
+    #[serde(default = "default_fee_plausibility_weight")]
+    pub fee_plausibility_weight: f64,
+    #[serde(default = "default_change_weight")]
+    pub change_weight: f64,
+    #[serde(default = "default_pending_weight")]
+    pub pending_weight: f64,
     pub amount_tolerance_sats: f64,
     pub timestamp_tolerance_hours: f64,
 }
@@ -435,6 +451,18 @@ fn default_provider_match_weight() -> f64 {
 }
 fn default_wallet_destination_weight() -> f64 {
     0.04
+}
+fn default_price_plausibility_weight() -> f64 {
+    0.08
+}
+fn default_fee_plausibility_weight() -> f64 {
+    0.05
+}
+fn default_change_weight() -> f64 {
+    0.03
+}
+fn default_pending_weight() -> f64 {
+    0.05
 }
 impl Default for OnChainLinkScoringSettings {
     fn default() -> Self {
@@ -452,6 +480,10 @@ impl Default for OnChainLinkScoringSettings {
             counterparty_reuse_weight: default_counterparty_reuse_weight(),
             provider_match_weight: default_provider_match_weight(),
             wallet_destination_weight: default_wallet_destination_weight(),
+            price_plausibility_weight: default_price_plausibility_weight(),
+            fee_plausibility_weight: default_fee_plausibility_weight(),
+            change_weight: default_change_weight(),
+            pending_weight: default_pending_weight(),
             amount_tolerance_sats: 5_000.0,
             timestamp_tolerance_hours: 168.0,
         }
@@ -477,6 +509,10 @@ impl OnChainLinkScoringSettings {
             self.counterparty_reuse_weight,
             self.provider_match_weight,
             self.wallet_destination_weight,
+            self.price_plausibility_weight,
+            self.fee_plausibility_weight,
+            self.change_weight,
+            self.pending_weight,
         ]
         .into_iter()
         .all(|weight| weight.is_finite() && weight >= 0.0)
@@ -517,6 +553,10 @@ impl OnChainLinkScoringSettings {
             counterparty_reuse_weight: non_negative(self.counterparty_reuse_weight),
             provider_match_weight: non_negative(self.provider_match_weight),
             wallet_destination_weight: non_negative(self.wallet_destination_weight),
+            price_plausibility_weight: non_negative(self.price_plausibility_weight),
+            fee_plausibility_weight: non_negative(self.fee_plausibility_weight),
+            change_weight: non_negative(self.change_weight),
+            pending_weight: non_negative(self.pending_weight),
             amount_tolerance_sats: positive(
                 self.amount_tolerance_sats,
                 defaults.amount_tolerance_sats,
@@ -580,6 +620,10 @@ mod tests {
             "counterparty_reuse_weight",
             "provider_match_weight",
             "wallet_destination_weight",
+            "price_plausibility_weight",
+            "fee_plausibility_weight",
+            "change_weight",
+            "pending_weight",
         ] {
             object.remove(key);
         }
@@ -588,6 +632,10 @@ mod tests {
         assert_eq!(decoded.counterparty_reuse_weight, 0.06);
         assert_eq!(decoded.provider_match_weight, 0.05);
         assert_eq!(decoded.wallet_destination_weight, 0.04);
+        assert_eq!(decoded.price_plausibility_weight, 0.08);
+        assert_eq!(decoded.fee_plausibility_weight, 0.05);
+        assert_eq!(decoded.change_weight, 0.03);
+        assert_eq!(decoded.pending_weight, 0.05);
     }
     #[test]
     fn csv_mapping_is_complete_only_with_required_fields() {
