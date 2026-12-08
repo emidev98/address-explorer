@@ -180,13 +180,14 @@ pub struct AddressOverviewQuery {
 }
 /// One row of the addresses overview page.
 ///
-/// The overview replicates the UTXO Utils addresses table: label, confirmed
-/// transaction count, spendable balance, first/last stored transaction time,
-/// the address type, and the owner scope. `spendable_balance_sats` derives
-/// from the stored mempool chain statistics for wallets, and from the stored
-/// exchange ledger balance for exchange-scoped addresses; the transaction
-/// figures come from the local `transactions` store and are zero until the
-/// address is synced.
+/// The overview replicates the UTXO Utils addresses table: label, transaction
+/// count, spendable balance, first/last transaction time, the address type,
+/// and the owner scope. `spendable_balance_sats` derives from the stored
+/// mempool chain statistics for wallets, and from the stored exchange ledger
+/// balance for exchange-scoped addresses. Transaction figures come from the
+/// local confirmed `transactions` store for wallets and unclassified
+/// addresses; exchange rows use their provider's ledger deposits and
+/// withdrawals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressOverviewItem {
     pub address: String,
@@ -198,14 +199,16 @@ pub struct AddressOverviewItem {
     /// stored exchange ledger balance for exchange-scoped addresses, in
     /// satoshis.
     pub spendable_balance_sats: i64,
-    /// Stored transactions with `confirmed = 1`. Exchange-scoped rows are the
-    /// provider's balance anchor, so their count aggregates every address of
-    /// that provider; wallet and unclassified rows count their own address.
+    /// Confirmed on-chain transactions stored for wallet and unclassified
+    /// rows; imported ledger deposits and withdrawals aggregated across every
+    /// account of the provider for exchange-scoped rows.
     pub confirmed_tx_count: i64,
-    /// `block_time` of the oldest stored confirmed transaction; provider-wide
+    /// `block_time` of the oldest stored confirmed transaction for wallet and
+    /// unclassified rows; the oldest ledger deposit or withdrawal timestamp
     /// for exchange-scoped rows.
     pub first_tx_time: Option<i64>,
-    /// `block_time` of the newest stored confirmed transaction; provider-wide
+    /// `block_time` of the newest stored confirmed transaction for wallet and
+    /// unclassified rows; the newest ledger deposit or withdrawal timestamp
     /// for exchange-scoped rows.
     pub last_tx_time: Option<i64>,
     /// Owner classification (wallet, exchange, or unclassified).
@@ -219,11 +222,9 @@ impl AddressOverviewItem {
     /// the holdings chart.
     ///
     /// Exchange-scoped addresses are only listed while their stored ledger
-    /// balance is non-zero: the provider's balance and provider-wide related
-    /// transaction stats live on its alphabetically first address, and the
-    /// other addresses would crowd the table without adding a separate row.
-    /// The exchange sync covers the whole provider, so the listed anchor
-    /// still indexes relations stored under its siblings. Wallets and
+    /// balance is non-zero: the provider's balance and provider-wide ledger
+    /// stats live on its alphabetically first address, and the other addresses
+    /// would crowd the table without adding a separate row. Wallets and
     /// unclassified addresses stay listed at any balance. The backend's
     /// global address count applies the same rule, so the "Addresses" KPI
     /// matches the listed population.
@@ -241,9 +242,9 @@ impl AddressOverviewItem {
 /// backs the table. The KPI totals describe the same filtered population, so
 /// the cards track the table and the holdings treemap. The address count
 /// excludes exchange-scoped addresses without a stored ledger balance, which
-/// the overview never lists. An exchange row's transaction statistics cover
-/// the whole provider. The balance total includes the stored exchange ledger
-/// balances.
+/// the overview never lists. An exchange row's transaction statistics are its
+/// provider's ledger deposits and withdrawals. The balance total includes the
+/// stored exchange ledger balances.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressOverview {
     /// Every listed row, in the requested order.
@@ -255,8 +256,8 @@ pub struct AddressOverview {
     /// non-zero ledger balance.
     pub address_count: i64,
     /// Transaction count of the filtered population: confirmed on-chain
-    /// transactions for the address scopes, imported ledger deposits and
-    /// withdrawals for the exchange scope.
+    /// transactions for wallet and unclassified rows plus imported ledger
+    /// deposits and withdrawals for exchange rows.
     pub tx_count: i64,
     /// Total spendable balance of those addresses, including exchange ledger
     /// balances, in satoshis.

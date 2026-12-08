@@ -70,7 +70,9 @@ impl AddressService {
     /// still returns every listed row because the KPI cards and the holdings
     /// chart derive from the full listing, while `page` is just the requested
     /// table slice. The KPI totals cover the same filtered population, so the
-    /// cards follow the scope filter. No network access.
+    /// cards follow the scope filter. Exchange rows report their provider's
+    /// ledger deposits and withdrawals; wallet and unclassified rows report
+    /// their own confirmed on-chain transactions. No network access.
     pub fn addresses_overview(
         &self,
         query: &AddressOverviewQuery,

@@ -17,7 +17,8 @@ pub enum AddressSortColumn {
     Address,
     /// Description, API key `label`.
     Label,
-    /// Confirmed transaction count, API key `txs`.
+    /// Confirmed transaction count, API key `txs`: on-chain for wallets and
+    /// unclassified addresses, ledger deposits and withdrawals for exchanges.
     ConfirmedTxCount,
     /// Spendable balance in satoshis, API key `balance`.
     SpendableBalance,
@@ -26,9 +27,11 @@ pub enum AddressSortColumn {
     /// shared by all rows, so ordering by the balance orders by the value
     /// exactly (a constant positive multiplier preserves order).
     CurrentPrice,
-    /// Oldest stored confirmed transaction time, API key `first_tx`.
+    /// Oldest stored confirmed transaction time, API key `first_tx`; the
+    /// oldest ledger deposit or withdrawal for exchanges.
     FirstTxTime,
-    /// Newest stored confirmed transaction time, API key `last_tx`.
+    /// Newest stored confirmed transaction time, API key `last_tx`; the
+    /// newest ledger deposit or withdrawal for exchanges.
     LastTxTime,
     /// Owner scope (exchange, then wallet, then unclassified), API key
     /// `scope`.
@@ -87,11 +90,27 @@ pub struct AddressOverviewFilter {
 const SPENDABLE_BALANCE_SATS: &str =
     "CASE WHEN a.exchange_id IS NOT NULL THEN a.exchange_balance_sats \
      ELSE a.chain_funded_txo_sum - a.chain_spent_txo_sum END";
+/// Deposit and withdrawal statistics of an exchange provider, grouped once so
+/// the overview and its totals share exactly one definition.
+///
+/// The join is a `LEFT JOIN` so a provider without ledger operations still
+/// lists with zero transactions and no timestamps. All accounts of the
+/// provider contribute; ledger rows of accounts without a provider cannot be
+/// attributed to an exchange row.
+const EXCHANGE_LEDGER_STATS_JOIN: &str = "LEFT JOIN (
+         SELECT acc.provider_id, COUNT(*) AS confirmed_tx_count,
+                MIN(t.timestamp) AS first_tx_time, MAX(t.timestamp) AS last_tx_time
+         FROM exchange_transactions t
+         JOIN exchange_accounts acc ON acc.id = t.exchange_id
+         WHERE t.tx_type IN ('deposit', 'withdrawal')
+         GROUP BY acc.provider_id
+     ) sx ON sx.provider_id = a.exchange_id";
 /// One row of [`list_overview_rows`]: the stored address, the resolved
 /// owner catalog names, its confirmed-transaction statistics (zero/none for
 /// unsynced addresses), and its reported spendable balance (the stored
-/// exchange ledger balance for exchange-scoped addresses). Exchange rows
-/// aggregate the confirmed-transaction statistics of the whole provider
+/// exchange ledger balance for exchange-scoped addresses). Wallet and
+/// unclassified rows count their own confirmed on-chain transactions;
+/// exchange rows aggregate their provider's ledger deposits and withdrawals
 /// because only its balance anchor is listed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AddressOverviewRow {
@@ -233,8 +252,9 @@ pub fn list_activity(
     Ok(points)
 }
 /// Read the addresses overview rows matching `filter`, sorted in the
-/// backend. The confirmed-transaction statistics come from a grouped
-/// subquery so sorting by them never leaves SQL.
+/// backend. The confirmed-transaction statistics come from grouped
+/// subqueries so sorting by them never leaves SQL; exchange rows use their
+/// provider's ledger deposits and withdrawals.
 pub fn list_overview_rows(
     database: &Database,
     filter: &AddressOverviewFilter,
@@ -268,14 +288,7 @@ pub fn list_overview_rows(
                     MIN(block_time) AS first_tx_time, MAX(block_time) AS last_tx_time
              FROM transactions WHERE confirmed = 1 GROUP BY address
          ) s ON s.address = a.address
-         LEFT JOIN (
-             SELECT a2.exchange_id, COUNT(DISTINCT t.txid) AS confirmed_tx_count,
-                    MIN(t.block_time) AS first_tx_time, MAX(t.block_time) AS last_tx_time
-             FROM addresses a2
-             JOIN transactions t ON t.address = a2.address AND t.confirmed = 1
-             WHERE a2.exchange_id IS NOT NULL
-             GROUP BY a2.exchange_id
-         ) sx ON sx.exchange_id = a.exchange_id
+         {EXCHANGE_LEDGER_STATS_JOIN}
          WHERE {where_scope}
          ORDER BY {column} {direction}, a.address {direction}",
     );
@@ -304,17 +317,14 @@ pub fn list_overview_rows(
 /// address count, its transaction count, and its total spendable balance in
 /// satoshis.
 ///
-/// The totals follow the same population as [`list_overview_rows`], so the
-/// cards track the table's scope filter. Address scopes count the confirmed
-/// on-chain transactions stored for the listed addresses; an exchange row
-/// carries its provider's related transactions once, on the balance anchor.
-/// The exchange scope counts the imported ledger deposits and withdrawals of
-/// the exchanges those addresses belong to, because exchange balances come
-/// from the ledger rather than from on-chain indexing. The address count
-/// excludes exchange-scoped addresses without a stored ledger balance, which
-/// the overview never lists, so their stored transactions are not counted
-/// either. Exchange-scoped addresses contribute their stored ledger balance
-/// (see [`SPENDABLE_BALANCE_SATS`]).
+/// The totals follow the same population and definitions as
+/// [`list_overview_rows`], so the cards track the table's scope filter. Wallet
+/// and unclassified addresses count their confirmed on-chain transactions;
+/// an exchange balance anchor counts its provider's ledger deposits and
+/// withdrawals once. The address count excludes exchange-scoped addresses
+/// without a stored ledger balance, which the overview never lists, so their
+/// ledger operations are not counted either. Exchange-scoped addresses
+/// contribute their stored ledger balance (see [`SPENDABLE_BALANCE_SATS`]).
 pub fn overview_totals(
     database: &Database,
     scope: AddressScopeFilter,
@@ -331,47 +341,13 @@ pub fn overview_totals(
              SELECT address, COUNT(*) AS confirmed_tx_count
              FROM transactions WHERE confirmed = 1 GROUP BY address
          ) s ON s.address = a.address
-         LEFT JOIN (
-             SELECT a2.exchange_id, COUNT(DISTINCT t.txid) AS confirmed_tx_count
-             FROM addresses a2
-             JOIN transactions t ON t.address = a2.address AND t.confirmed = 1
-             WHERE a2.exchange_id IS NOT NULL
-             GROUP BY a2.exchange_id
-         ) sx ON sx.exchange_id = a.exchange_id
+         {EXCHANGE_LEDGER_STATS_JOIN}
          WHERE (a.exchange_id IS NULL OR a.exchange_balance_sats <> 0)
            AND ({where_scope})",
     );
     let connection = database.connection()?;
-    let (address_count, confirmed_tx_count, spendable_balance_sats) = connection
-        .query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
-        .map_err(DatabaseError::from)?;
-    let tx_count = if scope == AddressScopeFilter::Exchanges {
-        exchange_ledger_operation_count(&connection)?
-    } else {
-        confirmed_tx_count
-    };
-    Ok((address_count, tx_count, spendable_balance_sats))
-}
-/// Deposits and withdrawals imported into the ledger accounts of the
-/// exchanges the overview lists: exchange-scoped addresses with a stored
-/// ledger balance. Ledger rows whose account is not assigned to a provider
-/// cannot be attributed to a listed exchange and are not counted.
-fn exchange_ledger_operation_count(
-    connection: &rusqlite::Connection,
-) -> Result<i64, DatabaseError> {
     connection
-        .query_row(
-            "SELECT COUNT(*)
-             FROM exchange_transactions t
-             JOIN exchange_accounts acc ON acc.id = t.exchange_id
-             WHERE t.tx_type IN ('deposit', 'withdrawal')
-               AND acc.provider_id IN (
-                   SELECT a.exchange_id FROM addresses a
-                   WHERE a.exchange_id IS NOT NULL AND a.exchange_balance_sats <> 0
-               )",
-            [],
-            |row| row.get(0),
-        )
+        .query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .map_err(Into::into)
 }
 /// Update the description and owner classification of a stored address.
@@ -1008,16 +984,28 @@ mod tests {
     }
     /// Insert one ledger row of `tx_type` into an exchange account.
     fn ledger_tx(database: &Database, account_id: i64, tx_type: &str, fingerprint: &str) {
-        let connection = database.connection().unwrap();
+        ledger_tx_at(database, account_id, tx_type, fingerprint, 1_700_000_000);
+    }
+    /// Insert one dated ledger row into an exchange account.
+    fn ledger_tx_at(
+        database: &Database,
+        account_id: i64,
+        tx_type: &str,
+        fingerprint: &str,
+        timestamp: i64,
+    ) {
+        let connection = database
+            .connection()
+            .unwrap_or_else(|error| panic!("{error}"));
         connection
             .execute(
                 "INSERT INTO exchange_transactions (
                     exchange_id, fingerprint, timestamp, tx_type, amount_sats, currency,
                     raw_data, match_state, created_at, updated_at
-                 ) VALUES (?1, ?2, 1_700_000_000, ?3, 100, 'BTC', '{}', 'unmatched', 0, 0)",
-                params![account_id, fingerprint, tx_type],
+                 ) VALUES (?1, ?2, ?3, ?4, 100, 'BTC', '{}', 'unmatched', 0, 0)",
+                params![account_id, fingerprint, timestamp, tx_type],
             )
-            .unwrap();
+            .unwrap_or_else(|error| panic!("{error}"));
     }
     #[test]
     fn exchange_scope_counts_ledger_deposits_and_withdrawals() {
@@ -1049,7 +1037,7 @@ mod tests {
         );
         assert_eq!(
             overview_totals(&database, AddressScopeFilter::All).unwrap(),
-            (2, 1, 5_100),
+            (2, 4, 5_100),
         );
     }
     #[test]
@@ -1203,42 +1191,101 @@ mod tests {
         assert_eq!(count(&database, "transactions"), 2);
     }
     #[test]
-    fn exchange_overview_stats_aggregate_the_whole_provider() {
+    fn exchange_overview_stats_follow_the_provider_ledger() {
         let database = Database::open_in_memory().unwrap();
+        overview_address(&database, "bc1qwallet", 100, None, None, Some(1));
         overview_address(&database, "bc1qexchangeanchor", 200, None, Some(1), None);
         overview_address(&database, "bc1qexchangesibling", 0, None, Some(1), None);
+        overview_address(&database, "bc1qotherprovider", 300, None, Some(2), None);
+        for (address, balance) in [("bc1qexchangeanchor", 200), ("bc1qotherprovider", 300)] {
+            database
+                .connection()
+                .unwrap_or_else(|error| panic!("{error}"))
+                .execute(
+                    "UPDATE addresses SET exchange_balance_sats = ?2 WHERE address = ?1",
+                    params![address, balance],
+                )
+                .unwrap_or_else(|error| panic!("{error}"));
+        }
         confirmed_tx(&database, "bc1qexchangesibling", "tx-e1", 1_600_000_000);
         confirmed_tx(&database, "bc1qexchangesibling", "tx-e2", 1_700_000_000);
-        database
-            .connection()
-            .unwrap()
-            .execute(
-                "UPDATE addresses SET exchange_balance_sats = 200
-                 WHERE address = 'bc1qexchangeanchor'",
-                [],
-            )
-            .unwrap();
-        let rows = list_overview_rows(&database, &AddressOverviewFilter::default()).unwrap();
-        let anchor = rows
-            .iter()
-            .find(|row| row.entity.address == "bc1qexchangeanchor")
-            .unwrap();
-        let sibling = rows
-            .iter()
-            .find(|row| row.entity.address == "bc1qexchangesibling")
-            .unwrap();
-        for row in [anchor, sibling] {
-            assert_eq!(row.confirmed_tx_count, 2);
-            assert_eq!(row.first_tx_time, Some(1_600_000_000));
-            assert_eq!(row.last_tx_time, Some(1_700_000_000));
+        confirmed_tx(&database, "bc1qwallet", "tx-w1", 1_500_000_000);
+        let first_account = ledger_account(&database, 1, "Binance 1");
+        let second_account = ledger_account(&database, 1, "Binance 2");
+        ledger_tx_at(&database, first_account, "deposit", "deposit-1", 1_000);
+        ledger_tx_at(
+            &database,
+            second_account,
+            "withdrawal",
+            "withdrawal-1",
+            2_000,
+        );
+        ledger_tx_at(&database, first_account, "deposit", "deposit-2", 3_000);
+        for (index, tx_type) in ["buy", "sell", "reward", "unknown"].iter().enumerate() {
+            ledger_tx_at(
+                &database,
+                first_account,
+                tx_type,
+                &format!("other-{index}"),
+                9_000 + index as i64,
+            );
         }
+        let other_account = ledger_account(&database, 2, "Revolut");
+        ledger_tx_at(&database, other_account, "deposit", "other-deposit", 4_000);
+
+        let rows = list_overview_rows(&database, &AddressOverviewFilter::default())
+            .unwrap_or_else(|error| panic!("{error}"));
+        let row = |address: &str| {
+            rows.iter()
+                .find(|row| row.entity.address == address)
+                .unwrap_or_else(|| panic!("missing row {address}"))
+        };
+        for address in ["bc1qexchangeanchor", "bc1qexchangesibling"] {
+            assert_eq!(row(address).confirmed_tx_count, 3);
+            assert_eq!(row(address).first_tx_time, Some(1_000));
+            assert_eq!(row(address).last_tx_time, Some(3_000));
+        }
+        assert_eq!(row("bc1qotherprovider").confirmed_tx_count, 1);
+        assert_eq!(row("bc1qotherprovider").first_tx_time, Some(4_000));
+        assert_eq!(row("bc1qotherprovider").last_tx_time, Some(4_000));
+        assert_eq!(row("bc1qwallet").confirmed_tx_count, 1);
+        assert_eq!(row("bc1qwallet").first_tx_time, Some(1_500_000_000));
+        assert_eq!(row("bc1qwallet").last_tx_time, Some(1_500_000_000));
+
+        let rows = list_overview_rows(
+            &database,
+            &AddressOverviewFilter {
+                sort: Some((AddressSortColumn::ConfirmedTxCount, SortDirection::Desc)),
+                ..AddressOverviewFilter::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(rows[0].confirmed_tx_count, 3);
+        assert_eq!(rows[1].confirmed_tx_count, 3);
+        assert_eq!(rows[2].confirmed_tx_count, 1);
+        assert_eq!(rows[3].confirmed_tx_count, 1);
+
+        let rows = list_overview_rows(
+            &database,
+            &AddressOverviewFilter {
+                sort: Some((AddressSortColumn::FirstTxTime, SortDirection::Asc)),
+                ..AddressOverviewFilter::default()
+            },
+        )
+        .unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(rows[0].first_tx_time, Some(1_000));
+        assert_eq!(rows[1].first_tx_time, Some(1_000));
+        assert_eq!(rows[2].first_tx_time, Some(4_000));
+
         assert_eq!(
-            overview_totals(&database, AddressScopeFilter::All).unwrap(),
-            (1, 2, 200),
+            overview_totals(&database, AddressScopeFilter::All)
+                .unwrap_or_else(|error| panic!("{error}")),
+            (3, 5, 600),
         );
         assert_eq!(
-            overview_totals(&database, AddressScopeFilter::Exchanges).unwrap(),
-            (1, 0, 200),
+            overview_totals(&database, AddressScopeFilter::Exchanges)
+                .unwrap_or_else(|error| panic!("{error}")),
+            (2, 4, 500),
         );
     }
 }
