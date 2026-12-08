@@ -3,7 +3,9 @@
 use super::placeholders;
 use crate::data::{Database, DatabaseError};
 use crate::domain::civil_time;
-use crate::domain::exchange::matching::{OnChainInput, OnChainOutput, OnChainTransaction};
+use crate::domain::exchange::matching::{
+    AddressRole, OnChainInput, OnChainOutput, OnChainTransaction,
+};
 use crate::domain::exchange::{
     ExchangeAccount, ExchangeAccountRow, ExchangeKpiTransaction, ExchangeTransaction,
     ExchangeTxType, MatchState, OnChainLink, OnChainLinkSource,
@@ -852,109 +854,310 @@ pub fn existing_identities(
         shareable_txids: shareable,
     })
 }
-/// Load every cached confirmed on-chain transaction for reconciliation.
-pub fn load_on_chain_transactions(
+/// Largest candidate set loaded for one matching pass.
+pub const MATCH_CANDIDATE_CAP: usize = 5_000;
+/// Time and provider scope of one candidate load.
+#[derive(Debug, Clone, Copy)]
+pub struct MatchLoadScope {
+    pub provider_id: Option<i64>,
+    pub from_time: i64,
+    pub to_time: i64,
+}
+/// Ledger-side context needed to score one row.
+#[derive(Debug, Clone, Default)]
+pub struct MatchContextRow {
+    pub counterparty: Option<String>,
+    pub counterparty_seen: u32,
+    pub provider_id: Option<i64>,
+}
+fn role_from_str(value: &str) -> AddressRole {
+    match value {
+        "local_wallet" => AddressRole::LocalWallet,
+        "local_exchange" => AddressRole::LocalExchange,
+        _ => AddressRole::External,
+    }
+}
+/// Load the ledger row's counterparty, its reuse count, and provider.
+pub fn load_match_context(
     database: &Database,
+    transaction_id: i64,
+) -> Result<MatchContextRow, DatabaseError> {
+    let connection = database.connection()?;
+    connection
+        .query_row(
+            "SELECT e.counterparty_address, e.provider_id,
+                    COALESCE(c.seen_count, 0)
+             FROM v_exchange_ledger_enriched e
+             LEFT JOIN v_exchange_account_counterparties c
+               ON c.exchange_id = e.exchange_id
+              AND c.counterparty_address = e.counterparty_address
+              AND c.tx_type = e.tx_type
+             WHERE e.transaction_id = ?1",
+            [transaction_id],
+            |row| {
+                Ok(MatchContextRow {
+                    counterparty: row.get(0)?,
+                    provider_id: row.get(1)?,
+                    counterparty_seen: row.get::<_, i64>(2)? as u32,
+                })
+            },
+        )
+        .optional()
+        .map(|row| row.unwrap_or_default())
+        .map_err(Into::into)
+}
+/// How often an account already used a counterparty for one type.
+pub fn counterparty_seen(
+    database: &Database,
+    exchange_id: i64,
+    tx_type: ExchangeTxType,
+    counterparty: &str,
+) -> Result<u32, DatabaseError> {
+    let connection = database.connection()?;
+    let seen: Option<i64> = connection
+        .query_row(
+            "SELECT COALESCE(seen_count, 0) FROM v_exchange_account_counterparties
+             WHERE exchange_id = ?1 AND tx_type = ?2 AND counterparty_address = ?3",
+            params![exchange_id, tx_type.as_str(), counterparty],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(seen.unwrap_or(0) as u32)
+}
+/// Load candidates through the role and flow views inside one bounded window.
+///
+/// One txid can be cached under several addresses. The loader keeps the first
+/// row per txid, ordered by time and then ascending id, so the representative
+/// is stable and carries the same child rows.
+pub fn load_match_candidates(
+    database: &Database,
+    scope: &MatchLoadScope,
+    cap: usize,
 ) -> Result<Vec<OnChainTransaction>, DatabaseError> {
     let connection = database.connection()?;
     let mut statement = connection.prepare(
-        "SELECT MIN(t.id), t.txid, MIN(t.fee), COALESCE(MAX(t.block_time), 0),
-                GROUP_CONCAT(DISTINCT t.address)
-         FROM transactions t
-         WHERE t.confirmed = 1
-         GROUP BY t.txid
-         ORDER BY t.txid",
+        "SELECT transaction_id, txid, fee, block_time, fee_rate_sat_vb,
+                input_count, output_count, max_equal_outputs,
+                wallet_received_sats, wallet_spent_sats,
+                exchange_received_sats, exchange_spent_sats,
+                external_received_sats, external_spent_sats,
+                change_address_count
+         FROM v_transaction_flow
+         WHERE confirmed = 1
+           AND block_time BETWEEN ?1 AND ?2
+           AND (wallet_received_sats + wallet_spent_sats
+                + exchange_received_sats + exchange_spent_sats
+                + external_received_sats + external_spent_sats) > 0
+         ORDER BY block_time DESC, transaction_id ASC
+         LIMIT ?3",
     )?;
-    let rows = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-            row.get::<_, i64>(3)?,
-            row.get::<_, Option<String>>(4)?,
-        ))
-    })?;
+    let rows = statement.query_map(
+        params![
+            scope.from_time,
+            scope.to_time,
+            cap.min(MATCH_CANDIDATE_CAP) as i64
+        ],
+        |row| {
+            Ok(OnChainTransaction {
+                txid: row.get(1)?,
+                fee_sats: row.get(2)?,
+                block_time: row.get(3)?,
+                fee_rate_sat_vb: row.get(4)?,
+                input_count: row.get::<_, i64>(5)? as usize,
+                output_count: row.get::<_, i64>(6)? as usize,
+                max_equal_outputs: row.get::<_, i64>(7)? as usize,
+                wallet_received_sats: row.get(8)?,
+                wallet_spent_sats: row.get(9)?,
+                exchange_received_sats: row.get(10)?,
+                exchange_spent_sats: row.get(11)?,
+                external_received_sats: row.get(12)?,
+                external_spent_sats: row.get(13)?,
+                change_address_count: row.get::<_, i64>(14)? as usize,
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                local_addresses: Vec::new(),
+                transaction_id: row.get(0)?,
+            })
+        },
+    )?;
+    let mut seen = HashSet::new();
     let mut values = Vec::new();
-    let mut id_to_index = HashMap::new();
+    let mut ids = Vec::new();
     for row in rows {
-        let (id, txid, fee_sats, block_time, addresses) =
-            row.map_err(|error| DatabaseError::new(error.to_string()))?;
-        id_to_index.insert(id, values.len());
-        values.push(OnChainTransaction {
-            txid,
-            fee_sats,
-            block_time,
-            inputs: Vec::new(),
-            outputs: Vec::new(),
-            local_addresses: {
-                let mut values = addresses
-                    .unwrap_or_default()
-                    .split(',')
-                    .filter(|address| !address.is_empty())
-                    .map(str::to_string)
-                    .collect::<Vec<_>>();
-                values.sort();
-                values.dedup();
-                values
-            },
-        });
+        let transaction = row.map_err(|error| DatabaseError::new(error.to_string()))?;
+        if seen.insert(transaction.txid.clone()) {
+            ids.push(transaction.transaction_id);
+            values.push(transaction);
+        }
     }
-    if values.is_empty() {
-        return Ok(values);
+    let mut index_by_id = HashMap::new();
+    for (index, value) in values.iter().enumerate() {
+        index_by_id.insert(value.transaction_id, index);
     }
-    let representative_ids = id_to_index.keys().copied().collect::<Vec<_>>();
-    let mut placeholders = Vec::new();
-    let mut params = Vec::new();
-    for id in &representative_ids {
-        placeholders.push("?");
-        params.push(*id);
-    }
-    let placeholders = placeholders.join(",");
-    let input_sql = format!(
-        "SELECT transaction_id, COALESCE(prevout_value, 0),
-                prevout_scriptpubkey_address
-         FROM transaction_inputs WHERE transaction_id IN ({placeholders})",
-    );
-    let mut input_statement = connection.prepare(&input_sql)?;
-    let input_rows =
-        input_statement.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+    for chunk in ids.chunks(900) {
+        let marks = placeholders(chunk.len());
+        let sql = format!(
+            "SELECT transaction_id, address, role,
+                    exchange_provider_id, value_sats
+             FROM v_transaction_input_roles
+             WHERE transaction_id IN ({marks})"
+        );
+        // allow-sql-format: placeholders are generated from the chunk length.
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(chunk.iter()), |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 OnChainInput {
-                    value: row.get(1)?,
-                    address: row.get(2)?,
+                    value: row.get(4)?,
+                    address: row.get(1)?,
+                    role: role_from_str(&row.get::<_, String>(2)?),
+                    provider_id: row.get(3)?,
                 },
             ))
         })?;
-    for row in input_rows {
-        let (id, input) = row.map_err(|error| DatabaseError::new(error.to_string()))?;
-        if let Some(index) = id_to_index.get(&id) {
-            values[*index].inputs.push(input);
+        for row in rows {
+            let (id, input) = row.map_err(|error| DatabaseError::new(error.to_string()))?;
+            if let Some(index) = index_by_id.get(&id) {
+                values[*index].inputs.push(input);
+            }
         }
-    }
-    let output_sql = format!(
-        "SELECT transaction_id, value, scriptpubkey_address, scriptpubkey_type
-         FROM transaction_outputs WHERE transaction_id IN ({placeholders})",
-    );
-    let mut output_statement = connection.prepare(&output_sql)?;
-    let output_rows =
-        output_statement.query_map(rusqlite::params_from_iter(params.iter()), |row| {
+        let sql = format!(
+            "SELECT transaction_id, address, role,
+                    exchange_provider_id, value_sats
+             FROM v_transaction_output_roles
+             WHERE transaction_id IN ({marks})"
+        );
+        // allow-sql-format: placeholders are generated from the chunk length.
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(chunk.iter()), |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 OnChainOutput {
-                    value: row.get(1)?,
-                    address: row.get(2)?,
-                    scriptpubkey_type: row.get(3)?,
+                    value: row.get(4)?,
+                    address: row.get(1)?,
+                    scriptpubkey_type: String::new(),
+                    role: role_from_str(&row.get::<_, String>(2)?),
+                    provider_id: row.get(3)?,
                 },
             ))
         })?;
-    for row in output_rows {
-        let (id, output) = row.map_err(|error| DatabaseError::new(error.to_string()))?;
-        if let Some(index) = id_to_index.get(&id) {
-            values[*index].outputs.push(output);
+        for row in rows {
+            let (id, output) = row.map_err(|error| DatabaseError::new(error.to_string()))?;
+            if let Some(index) = index_by_id.get(&id) {
+                values[*index].outputs.push(output);
+            }
         }
     }
+    for value in &mut values {
+        let mut local = value
+            .inputs
+            .iter()
+            .filter(|input| input.role != AddressRole::External)
+            .filter_map(|input| input.address.clone())
+            .chain(
+                value
+                    .outputs
+                    .iter()
+                    .filter(|output| output.role != AddressRole::External)
+                    .filter_map(|output| output.address.clone()),
+            )
+            .collect::<Vec<_>>();
+        local.sort();
+        local.dedup();
+        value.local_addresses = local;
+    }
+    let _ = scope.provider_id;
     Ok(values)
+}
+/// Load one cached transaction by txid, regardless of its time window.
+pub fn load_on_chain_transaction(
+    database: &Database,
+    txid: &str,
+) -> Result<Option<OnChainTransaction>, DatabaseError> {
+    let connection = database.connection()?;
+    let mut transaction = connection
+        .query_row(
+            "SELECT transaction_id, txid, fee, block_time, fee_rate_sat_vb,
+                    input_count, output_count, max_equal_outputs,
+                    wallet_received_sats, wallet_spent_sats,
+                    exchange_received_sats, exchange_spent_sats,
+                    external_received_sats, external_spent_sats,
+                    change_address_count
+             FROM v_transaction_flow
+             WHERE txid = ?1
+             ORDER BY transaction_id ASC
+             LIMIT 1",
+            [txid],
+            |row| {
+                Ok(OnChainTransaction {
+                    transaction_id: row.get(0)?,
+                    txid: row.get(1)?,
+                    fee_sats: row.get(2)?,
+                    block_time: row.get(3)?,
+                    fee_rate_sat_vb: row.get(4)?,
+                    input_count: row.get::<_, i64>(5)? as usize,
+                    output_count: row.get::<_, i64>(6)? as usize,
+                    max_equal_outputs: row.get::<_, i64>(7)? as usize,
+                    wallet_received_sats: row.get(8)?,
+                    wallet_spent_sats: row.get(9)?,
+                    exchange_received_sats: row.get(10)?,
+                    exchange_spent_sats: row.get(11)?,
+                    external_received_sats: row.get(12)?,
+                    external_spent_sats: row.get(13)?,
+                    change_address_count: row.get::<_, i64>(14)? as usize,
+                    inputs: Vec::new(),
+                    outputs: Vec::new(),
+                    local_addresses: Vec::new(),
+                })
+            },
+        )
+        .optional()?;
+    let Some(mut transaction) = transaction.take() else {
+        return Ok(None);
+    };
+    let mut statement = connection.prepare(
+        "SELECT address, role, exchange_provider_id, value_sats
+         FROM v_transaction_input_roles WHERE transaction_id = ?1",
+    )?;
+    let rows = statement.query_map([transaction.transaction_id], |row| {
+        Ok(OnChainInput {
+            value: row.get(3)?,
+            address: row.get(0)?,
+            role: role_from_str(&row.get::<_, String>(1)?),
+            provider_id: row.get(2)?,
+        })
+    })?;
+    transaction.inputs = rows.collect::<Result<_, _>>()?;
+    let mut statement = connection.prepare(
+        "SELECT address, role, exchange_provider_id, value_sats
+         FROM v_transaction_output_roles WHERE transaction_id = ?1",
+    )?;
+    let rows = statement.query_map([transaction.transaction_id], |row| {
+        Ok(OnChainOutput {
+            value: row.get(3)?,
+            address: row.get(0)?,
+            scriptpubkey_type: String::new(),
+            role: role_from_str(&row.get::<_, String>(1)?),
+            provider_id: row.get(2)?,
+        })
+    })?;
+    transaction.outputs = rows.collect::<Result<_, _>>()?;
+    transaction.local_addresses = transaction
+        .inputs
+        .iter()
+        .filter(|input| input.role != AddressRole::External)
+        .filter_map(|input| input.address.clone())
+        .chain(
+            transaction
+                .outputs
+                .iter()
+                .filter(|output| output.role != AddressRole::External)
+                .filter_map(|output| output.address.clone()),
+        )
+        .collect();
+    transaction.local_addresses.sort();
+    transaction.local_addresses.dedup();
+    Ok(Some(transaction))
 }
 /// Update only the reconciliation state/link of one ledger row. Ledger
 /// amounts are untouched, so the provider balance does not change.
@@ -1712,5 +1915,67 @@ mod tests {
             )
             .unwrap(); // allow-unwrap: test setup.
         assert_eq!(missing, (None, None));
+    }
+    #[test]
+    fn match_loader_windows_dedupes_and_maps_roles() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &chain_address("bc1qloaderwallet", None, Some(1)),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &chain_address("bc1qloaderexchange", Some(1), None),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        insert_chain_transaction(&database, 1, "bc1qloaderexchange", "duplicate", 250, 1_000);
+        insert_chain_transaction(&database, 2, "bc1qloaderwallet", "duplicate", 250, 1_050);
+        insert_chain_transaction(&database, 3, "bc1qloaderwallet", "outside", 250, 10_000);
+        let connection = database.connection().unwrap(); // allow-unwrap: test setup.
+        connection
+            .execute_batch(
+                "INSERT INTO transaction_inputs (
+                    transaction_id, input_index, prev_txid, prev_vout,
+                    prevout_scriptpubkey_address, prevout_value,
+                    scriptsig, scriptsig_asm, is_coinbase, sequence
+                 ) VALUES (1, 0, 'p', 0, 'bc1qloaderexchange', 300000, '', '', 0, 0);
+                 INSERT INTO transaction_outputs (
+                    transaction_id, output_index, scriptpubkey, scriptpubkey_asm,
+                    scriptpubkey_type, scriptpubkey_address, value
+                 ) VALUES
+                    (1, 0, '', '', 'v0_p2wpkh', 'bc1qloaderwallet', 200000),
+                    (3, 0, '', '', 'v0_p2wpkh', 'bc1qloaderwallet', 50000);",
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        drop(connection);
+        let loaded = load_match_candidates(
+            &database,
+            &MatchLoadScope {
+                provider_id: Some(1),
+                from_time: 900,
+                to_time: 1_100,
+            },
+            10,
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].transaction_id, 1);
+        assert_eq!(loaded[0].inputs[0].role, AddressRole::LocalExchange);
+        assert_eq!(loaded[0].outputs[0].role, AddressRole::LocalWallet);
+        assert_eq!(loaded[0].local_addresses.len(), 2);
+
+        let capped = load_match_candidates(
+            &database,
+            &MatchLoadScope {
+                provider_id: None,
+                from_time: 0,
+                to_time: 20_000,
+            },
+            1,
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(capped.len(), 1);
+        assert_eq!(capped[0].txid, "outside");
     }
 }
