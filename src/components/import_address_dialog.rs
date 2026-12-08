@@ -1,4 +1,5 @@
-use crate::components::{use_toast, CatalogSelect, Modal, Toast};
+use crate::components::format::format_address;
+use crate::components::{use_toast, CatalogSelect, Modal, Toast, ToastKind};
 use crate::domain::address::{
     AddressImportResult, AddressSaveOutcome, AddressScope, StoredAddress,
 };
@@ -32,6 +33,16 @@ pub struct AddressEditData {
     /// Owner classification, carried with the catalog ids the selects
     /// preselect.
     pub scope: AddressScope,
+}
+/// Provider locked to the row action that opened the dialog.
+///
+/// The preset only applies in import mode; modify mode keeps its editable
+/// owner controls and prefilled values.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportAddressOwner {
+    pub kind: CatalogKind,
+    pub id: i64,
+    pub name: String,
 }
 /// Description and owner reference gathered by the dialog for one import.
 ///
@@ -69,6 +80,7 @@ pub fn ImportAddressDialog(
     on_imported: EventHandler<AddressImportResult>,
     #[props(default)] on_updated: EventHandler<StoredAddress>,
     #[props(default)] mode: ImportAddressDialogMode,
+    #[props(default)] locked_owner: Option<ImportAddressOwner>,
 ) -> Element {
     let edit = match &mode {
         ImportAddressDialogMode::Modify(edit) => Some(edit.clone()),
@@ -84,13 +96,31 @@ pub fn ImportAddressDialog(
     };
     let toast = use_toast();
     let modifying = edit.is_some();
+    let locked = (!modifying).then_some(locked_owner.as_ref()).flatten();
+    let locking = locked.is_some();
+    let (preset_owner, preset_exchange_id, preset_wallet_id) = match locked {
+        Some(preset) => preset_owner(preset),
+        None => (None, None, None),
+    };
     let mut address = use_signal(|| edit.clone().map(|edit| edit.address).unwrap_or_default());
     let loading = use_signal(|| false);
     let mut handled_clipboard = use_signal(|| Option::<String>::None);
     let mut description = use_signal(|| edit.and_then(|edit| edit.description).unwrap_or_default());
-    let mut selected_owner = use_signal(|| edit_owner);
-    let mut exchange_id = use_signal(|| edit_exchange_id);
-    let mut wallet_id = use_signal(|| edit_wallet_id);
+    let mut selected_owner = use_signal(|| if modifying { edit_owner } else { preset_owner });
+    let mut exchange_id = use_signal(|| {
+        if modifying {
+            edit_exchange_id
+        } else {
+            preset_exchange_id
+        }
+    });
+    let mut wallet_id = use_signal(|| {
+        if modifying {
+            edit_wallet_id
+        } else {
+            preset_wallet_id
+        }
+    });
     use_effect(move || {
         if modifying {
             return;
@@ -135,23 +165,18 @@ pub fn ImportAddressDialog(
             import_address(address, draft, loading, toast, on_imported, current);
         }
     };
-    let (title, guidance) = if modifying {
-        (
-            "Modify address",
-            "Update the description or the owner of this address. Statistics are untouched. Changing the owner to an exchange clears the previously indexed on-chain transactions; use Find related transactions afterwards to rebuild only the related set.",
-        )
+    let title = dialog_title(modifying, locked);
+    let guidance = if modifying {
+        "Update the description or the owner of this address. Statistics are untouched. Changing the owner to an exchange clears the previously indexed on-chain transactions; use Find related transactions afterwards to rebuild only the related set."
     } else {
-        (
-            "Import Address",
-            "Enter a Bitcoin address or paste one from your clipboard. Confirming imports the address and indexes its transactions, which can take a moment for long histories.",
-        )
+        "Enter a Bitcoin address or paste one from your clipboard. Confirming imports the address and indexes its transactions, which can take a moment for long histories."
     };
     rsx! {
         Modal {
             title,
             title_id: "import-address-title".to_string(),
             on_close: move | _
-                                                                                                                                                                                                                                                                                                                                                                                                                                                        | on_close.call(()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | on_close.call(()),
             p { class: "text-body-medium text-on-surface-variant", "{guidance}" }
             label {
                 class: "text-body-medium text-on-surface-variant",
@@ -166,7 +191,7 @@ pub fn ImportAddressDialog(
                     placeholder: "Bitcoin address",
                     autofocus: true,
                     oninput: move | event |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        address.set(event.value()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            address.set(event.value()),
                     disabled: modifying || *loading.read(),
                 }
             }
@@ -185,8 +210,31 @@ pub fn ImportAddressDialog(
                     disabled: *loading.read(),
                 }
             }
-            label { class: "text-body-medium text-on-surface-variant", "Owner (optional)" }
-            div { class: "md3-chip-group", role: "group", aria_label: "Owner",
+            if let Some(preset) = locked {
+                label {
+                    class: "text-body-medium text-on-surface-variant",
+                    r#for: "import-address-locked-owner",
+                    "{owner_field_label(preset.kind)}"
+                }
+                CatalogSelect {
+                    kind: preset.kind,
+                    value: Some(preset.id),
+                    on_change: move |_| {},
+                    disabled: true,
+                    id: "import-address-locked-owner".to_string(),
+                    placeholder: format!("Select {}", owner_field_label(preset.kind).to_lowercase()),
+                }
+            }
+            label {
+                hidden: locking,
+                class: "text-body-medium text-on-surface-variant",
+                "Owner (optional)"
+            }
+            div {
+                hidden: locking,
+                class: "md3-chip-group",
+                role: "group",
+                aria_label: "Owner",
                 button {
                     r#type: "button",
                     class: if selected_owner().is_none() { "md3-chip md3-chip-selected" } else { "md3-chip" },
@@ -203,7 +251,7 @@ pub fn ImportAddressDialog(
                     r#type: "button",
                     class: if selected_owner() == Some(OwnerKind::Wallet) { "md3-chip md3-chip-selected" } else { "md3-chip" },
                     aria_pressed: (selected_owner() == Some(OwnerKind::Wallet))
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
                     disabled: *loading.read(),
                     onclick: move |_| {
                         selected_owner.set(Some(OwnerKind::Wallet));
@@ -216,7 +264,7 @@ pub fn ImportAddressDialog(
                     class: if selected_owner() == Some(OwnerKind::Exchange) { "md3-chip md3-chip-selected" } else { "md3-chip" },
                     aria_pressed: (selected_owner() == Some(OwnerKind::Exchange)).to_string(),
                     disabled: * loading
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .read(),
                     onclick: move |_| {
                         selected_owner.set(Some(OwnerKind::Exchange));
                         wallet_id.set(None);
@@ -224,25 +272,27 @@ pub fn ImportAddressDialog(
                     "Exchange"
                 }
             }
-            if let Some(OwnerKind::Wallet) = selected_owner() {
-                CatalogSelect {
-                    kind: CatalogKind::Wallet,
-                    value: wallet_id(),
-                    on_change: move |selected| wallet_id.set(selected),
-                    disabled: *
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        loading.read(),
-                    id: "import-address-wallet".to_string(),
-                    placeholder: "Select a wallet type".to_string(),
+            div { hidden: locking,
+                if let Some(OwnerKind::Wallet) = selected_owner() {
+                    CatalogSelect {
+                        kind: CatalogKind::Wallet,
+                        value: wallet_id(),
+                        on_change: move |selected| wallet_id.set(selected),
+                        disabled: *
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                loading.read(),
+                        id: "import-address-wallet".to_string(),
+                        placeholder: "Select a wallet type".to_string(),
+                    }
                 }
-            }
-            if let Some(OwnerKind::Exchange) = selected_owner() {
-                CatalogSelect {
-                    kind: CatalogKind::Exchange,
-                    value: exchange_id(),
-                    on_change: move |selected| exchange_id.set(selected),
-                    disabled: *loading.read(),
-                    id: "import-address-exchange".to_string(),
-                    placeholder: "Select an exchange".to_string(),
+                if let Some(OwnerKind::Exchange) = selected_owner() {
+                    CatalogSelect {
+                        kind: CatalogKind::Exchange,
+                        value: exchange_id(),
+                        on_change: move |selected| exchange_id.set(selected),
+                        disabled: *loading.read(),
+                        id: "import-address-exchange".to_string(),
+                        placeholder: "Select an exchange".to_string(),
+                    }
                 }
             }
             if modifying && selected_owner() == Some(OwnerKind::Exchange)
@@ -258,7 +308,7 @@ pub fn ImportAddressDialog(
                     class: "md3-button-text",
                     onclick: move |_| on_close.call(()),
                     disabled: * loading
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .read(),
                     "Cancel"
                 }
                 button {
@@ -280,6 +330,50 @@ pub fn ImportAddressDialog(
                 }
             }
         }
+    }
+}
+fn preset_owner(preset: &ImportAddressOwner) -> (Option<OwnerKind>, Option<i64>, Option<i64>) {
+    match preset.kind {
+        CatalogKind::Exchange => (Some(OwnerKind::Exchange), Some(preset.id), None),
+        CatalogKind::Wallet => (Some(OwnerKind::Wallet), None, Some(preset.id)),
+    }
+}
+fn dialog_title(modifying: bool, preset: Option<&ImportAddressOwner>) -> String {
+    if modifying {
+        "Modify address".to_string()
+    } else if let Some(preset) = preset {
+        format!("Import address to {}", preset.name)
+    } else {
+        "Import Address".to_string()
+    }
+}
+fn owner_field_label(kind: CatalogKind) -> &'static str {
+    match kind {
+        CatalogKind::Exchange => "Exchange",
+        CatalogKind::Wallet => "Wallet",
+    }
+}
+/// Toast for a finished import, including the indexing outcome.
+pub(crate) fn import_result_toast(result: &AddressImportResult) -> (ToastKind, String) {
+    let imported = format_address(&result.address.address);
+    if let Some(error) = &result.sync_error {
+        (
+            ToastKind::Error,
+            format!(
+                "Imported {imported}, but transaction indexing failed: {error}. \
+                 Use the sync action to retry.",
+            ),
+        )
+    } else if result.address.tx_index_rate_limited {
+        (
+            ToastKind::Info,
+            format!(
+                "Imported {imported}. Transaction indexing paused on the mempool rate limit; \
+                 use the sync action to resume from where it stopped.",
+            ),
+        )
+    } else {
+        (ToastKind::Success, format!("Imported {imported}."))
     }
 }
 fn import_address(
@@ -349,4 +443,64 @@ fn update_address(
             }
         }
     });
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn owner(kind: CatalogKind) -> ImportAddressOwner {
+        ImportAddressOwner {
+            kind,
+            id: 7,
+            name: "Example".to_string(),
+        }
+    }
+    fn result(sync_error: Option<&str>, rate_limited: bool) -> AddressImportResult {
+        AddressImportResult {
+            address: StoredAddress {
+                address: "bc1qtestaddress".to_string(),
+                tx_index_rate_limited: rate_limited,
+                ..StoredAddress::default()
+            },
+            sync_error: sync_error.map(str::to_string),
+        }
+    }
+    #[test]
+    fn preset_helpers_cover_both_catalog_kinds() {
+        let exchange = owner(CatalogKind::Exchange);
+        let wallet = owner(CatalogKind::Wallet);
+        assert_eq!(
+            preset_owner(&exchange),
+            (Some(OwnerKind::Exchange), Some(7), None)
+        );
+        assert_eq!(
+            preset_owner(&wallet),
+            (Some(OwnerKind::Wallet), None, Some(7))
+        );
+        assert_eq!(
+            dialog_title(false, Some(&exchange)),
+            "Import address to Example"
+        );
+        assert_eq!(dialog_title(true, Some(&exchange)), "Modify address");
+        assert_eq!(dialog_title(false, None), "Import Address");
+        assert_eq!(owner_field_label(exchange.kind), "Exchange");
+        assert_eq!(owner_field_label(wallet.kind), "Wallet");
+    }
+    #[test]
+    fn import_toast_covers_every_indexing_outcome() {
+        assert_eq!(
+            import_result_toast(&result(None, false)).0,
+            ToastKind::Success
+        );
+        assert_eq!(import_result_toast(&result(None, true)).0, ToastKind::Info);
+        assert!(import_result_toast(&result(None, true))
+            .1
+            .contains("mempool rate limit"));
+        assert_eq!(
+            import_result_toast(&result(Some("node offline"), false)).0,
+            ToastKind::Error
+        );
+        assert!(import_result_toast(&result(Some("node offline"), false))
+            .1
+            .contains("node offline"));
+    }
 }
