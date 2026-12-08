@@ -7,6 +7,20 @@ use crate::components::{
 };
 use crate::navigation::Destination;
 use dioxus::prelude::*;
+/// Application build version shown in every Settings menu.
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+fn version_label() -> String {
+    format!("v{APP_VERSION}")
+}
+/// Static build version at the bottom of each Settings menu.
+#[component]
+fn AppVersion() -> Element {
+    let label = version_label();
+    let accessible = format!("Application version {APP_VERSION}");
+    rsx! {
+        p { class: "md3-nav-version", aria_label: accessible, "{label}" }
+    }
+}
 /// One icon shown by a navigation destination.
 fn nav_icon(name: IconName) -> Element {
     rsx! {
@@ -144,15 +158,16 @@ fn FullNavPanel(current: Route, show_settings: bool, on_navigate: EventHandler<(
                         NavLink {
                             to: destination.route(),
                             label: destination
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .label().to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .label().to_string(),
                             icon: None,
                             active: current_destination ==
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        Some(destination),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                Some(destination),
                             compact: false,
                             nested: true,
                             on_navigate,
                         }
                     }
+                    AppVersion {}
                 }
             }
         }
@@ -181,7 +196,7 @@ fn CompactNavPanel(
                     NavLink {
                         to: destination.route(),
                         label: destination
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .label().to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .label().to_string(),
                         icon: Some(destination.icon()),
                         active: current_destination == Some(destination),
                         compact: true,
@@ -317,7 +332,7 @@ pub fn AppShell() -> Element {
         div {
             class: "md3-app-shell",
             "data-nav-position": navigation_position
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .as_str(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .as_str(),
             "data-side-nav-collapsed": side_nav_collapsed.to_string(),
             header { class: "md3-top-app-bar",
                 button {
@@ -365,7 +380,7 @@ pub fn AppShell() -> Element {
                                 to: Route::SettingsGeneral {},
                                 aria_current: if general_active { "page" } else { "false" },
                                 onclick: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        settings_menu_open.set(false),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        settings_menu_open.set(false),
                                 "Settings"
                             }
                             button {
@@ -376,7 +391,7 @@ pub fn AppShell() -> Element {
                                 aria_expanded: settings_menu_open().to_string(),
                                 aria_controls: "settings-menu",
                                 onclick: move | _ | settings_menu_open.set(!
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        settings_menu_open()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        settings_menu_open()),
                                 svg {
                                     view_box: "0 0 24 24",
                                     width: "20",
@@ -406,6 +421,7 @@ pub fn AppShell() -> Element {
                                     }
                                 }
                             }
+                            AppVersion {}
                         }
                     }
                 }
@@ -498,6 +514,7 @@ pub fn AppShell() -> Element {
                                     }
                                 }
                             }
+                            AppVersion {}
                         }
                     }
                 }
@@ -563,6 +580,10 @@ mod tests {
             account_id: 1,
             transaction_id: None,
         }
+    }
+    #[test]
+    fn version_label_matches_the_crate_version() {
+        assert_eq!(version_label(), format!("v{}", env!("CARGO_PKG_VERSION")));
     }
     #[test]
     fn exchange_account_detail_keeps_exchanges_active() {

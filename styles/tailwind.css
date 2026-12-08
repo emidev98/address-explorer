@@ -1154,6 +1154,26 @@
     color: var(--md-sys-color-on-primary-container);
   }
 
+  /* Static build version at the bottom of every Settings menu. It mirrors the
+     nearby menu text without adding an interaction state. */
+  .md3-nav-version {
+    margin: 0;
+    border-top: 1px solid var(--md-sys-color-outline-variant);
+    color: var(--md-sys-color-on-surface-variant);
+    @apply text-body-small;
+  }
+
+  .md3-nav-dropdown-menu .md3-nav-version,
+  .md3-nav-compact-settings-menu .md3-nav-version {
+    margin-top: 0.25rem;
+    padding: 0.5rem 0.85rem 0.25rem;
+  }
+
+  .md3-nav-panel-settings .md3-nav-version {
+    margin: 0.25rem 1rem 0;
+    padding-top: 0.5rem;
+  }
+
   .md3-nav-drawer-scrim {
     position: fixed;
     inset: 0;
