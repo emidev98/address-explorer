@@ -128,7 +128,7 @@ fn NavLink(
     }
 }
 /// Full navigation: destinations at the top and, in the mobile drawer,
-/// Settings directly after them. The side panel keeps Settings in its footer.
+/// Settings pinned at the bottom. The side panel keeps Settings in its footer.
 #[component]
 fn FullNavPanel(current: Route, show_settings: bool, on_navigate: EventHandler<()>) -> Element {
     let current_destination = Destination::from_route(&current);
