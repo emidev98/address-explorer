@@ -26,6 +26,8 @@ specific topics instead of duplicating them here:
 
 - [`docs/architecture.md`](docs/architecture.md) — system, build, deployment,
   and client-server diagrams and runtime-mode overview.
+- [`docs/DATABASE.md`](docs/DATABASE.md) — derived entity-relationship diagram,
+  relationships, indexes, triggers, and schema invariants.
 - [`docs/BUILDING.md`](docs/BUILDING.md) — toolchain installation, build
   commands, bundle matrix, version pins, and troubleshooting.
 - [`docs/deployment.md`](docs/deployment.md) — PWA hosting, server tarball or
@@ -998,7 +1000,7 @@ Code **SHOULD** use the application's error type around `rusqlite::Result` when 
 
 ### 6.5 Schema migrations and initialization
 
-Schema changes **MUST** be versioned and repeatable. A contributor changing the schema **MUST** include a migration and tests for a fresh database and the relevant supported previous schema version.
+Schema changes **MUST** be versioned and repeatable. A contributor changing the schema **MUST** include a migration, tests for a fresh database and the relevant supported previous schema version, and the matching update to [`docs/DATABASE.md`](docs/DATABASE.md).
 
 - Migrations **SHOULD** use ordered, checked-in SQL migration files or a small explicit migration module; the repository **SHOULD** use one approach consistently.
 - SQLite's `PRAGMA user_version` **MAY** be used for simple local schema versioning, provided each migration updates it in the same transaction as its schema changes.
@@ -1078,7 +1080,10 @@ entry under `src/data/migrations/`.
    rows, its `_data` file immediately after it.
 5. Add or update tests: fresh database, upgrade from an older version, and
    assertions that existing rows survive.
-6. Update Section 12 of this guide with the schema change.
+6. Update the derived schema reference in [`docs/DATABASE.md`](docs/DATABASE.md)
+   and Section 12 of this guide. The change is incomplete until the ERD,
+   relationships, indexes, triggers, invariants, version, and table list match
+   the migration.
 
 #### 6.5.4 File and version summary
 
@@ -1357,7 +1362,7 @@ Before requesting review, contributors **MUST**:
 - [ ] Format Rust and RSX code with `cargo fmt --all` and `dx fmt` after the last change.
 - [ ] Run `dx check` for the affected targets, the Cargo test commands, and Clippy for the affected workspace.
 - [ ] Add or update tests and documentation where needed.
-- [ ] Include a migration for database schema changes, named with the next `00NN_` version (Section 6.5), and update the schema reference in Section 12.
+- [ ] Include a migration for database schema changes, named with the next `00NN_` version (Section 6.5), update the schema reference in Section 12, and update the ERD in [`docs/DATABASE.md`](docs/DATABASE.md) in the same pull request.
 - [ ] Verify every new or changed fiat display and conversion uses the `FiatCurrency` context and the default currency, without hardcoded USD assumptions (Section 3.1).
 - [ ] Check that no secrets, local database files, build artifacts, or unintended changes are included; describe formatting churn in the pull request.
 - [ ] Web changes build with plain `dx serve`/`dx build`; `build.rs` generated `local-worker.js`, `worker/*`, and `btc_usd.bin`. No xtask or precache manifest is required.
@@ -1380,9 +1385,12 @@ Reviewers **SHOULD** evaluate correctness, readability, error handling, concurre
 ## 12. Database tables and reference data
 
 `src/data/migrations/` is the only schema source of truth; do not duplicate
-the SQL here. The browser-local database uses the same tables, migrations,
-invariants, and `CURRENT_SCHEMA_VERSION`; web-only tables or seed variants are
-forbidden. `historical_prices` is seeded in the browser from the generated stable
+the SQL here. The derived entity-relationship diagram in
+[`docs/DATABASE.md`](docs/DATABASE.md) documents the tables, columns,
+relationships, indexes, and invariants; it **MUST** be updated in the same
+pull request as every migration. The browser-local database uses the same
+tables, migrations, invariants, and `CURRENT_SCHEMA_VERSION`; web-only tables
+or seed variants are forbidden. `historical_prices` is seeded in the browser from the generated stable
 `public/btc_usd.bin` (source `assets/pricing/btc_usd.bin`); `addresses` is seeded from the checked-in
 `0019_addresses_data.sql`. Export produces an encrypted SQLCipher snapshot with
 a separate backup passphrase. Native/server import authenticates and decrypts
@@ -1431,14 +1439,16 @@ sqlite3 target/db/app.db "PRAGMA user_version;"
 ```
 
 When a migration ships, update the version and table list above only when the
-newest migration changes them. Add or update the fresh-database and upgrade
-tests in `src/data/migrations.rs`.
+newest migration changes them. Update [`docs/DATABASE.md`](docs/DATABASE.md) in
+the same pull request even when the table list itself is unchanged, and add or
+update the fresh-database and upgrade tests in `src/data/migrations.rs`.
 
 ## 13. References
 
 Contributors **MUST** use documentation matching the versions pinned by the repository.
 
 - [Address Explorer architecture](docs/architecture.md)
+- [Address Explorer database ERD](docs/DATABASE.md)
 - [Address Explorer build guide](docs/BUILDING.md)
 - [Dioxus 0.7 documentation](https://dioxuslabs.com/learn/0.7/)
 - [Dioxus hooks](https://dioxuslabs.com/learn/0.7/essentials/basics/hooks/)
