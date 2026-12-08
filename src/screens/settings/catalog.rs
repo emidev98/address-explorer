@@ -274,30 +274,6 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                                 div { class: "md3-table-actions",
                                                     button {
                                                         r#type: "button",
-                                                        class: "md3-icon-button",
-                                                        title: "Add address to {row_name}",
-                                                        aria_label: "Add address to {row_name}",
-                                                        onclick: move |_| {
-                                                            import_owner.set(Some(row_owner.clone()));
-                                                            show_address_dialog.set(true);
-                                                            clipboard_text.set(None);
-                                                            spawn(async move {
-                                                                let Ok(text) = read_clipboard_text().await else {
-                                                                    return;
-                                                                };
-                                                                let candidate = text.trim().to_string();
-                                                                if candidate.is_empty() {
-                                                                    return;
-                                                                }
-                                                                if let Ok(address) = validate_address_api(candidate).await {
-                                                                    clipboard_text.set(Some(address));
-                                                                }
-                                                            });
-                                                        },
-                                                        Icon { name: IconName::Addresses, size: 20 }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
                                                         class: "md3-icon-button md3-icon-button-danger",
                                                         title: "Delete {row_name}",
                                                         aria_label: "Delete {row_name}",
@@ -327,6 +303,30 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                                             show_type_dialog.set(true);
                                                         },
                                                         Icon { name: IconName::Edit, size: 20 }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "md3-icon-button",
+                                                        title: "Add address to {row_name}",
+                                                        aria_label: "Add address to {row_name}",
+                                                        onclick: move |_| {
+                                                            import_owner.set(Some(row_owner.clone()));
+                                                            show_address_dialog.set(true);
+                                                            clipboard_text.set(None);
+                                                            spawn(async move {
+                                                                let Ok(text) = read_clipboard_text().await else {
+                                                                    return;
+                                                                };
+                                                                let candidate = text.trim().to_string();
+                                                                if candidate.is_empty() {
+                                                                    return;
+                                                                }
+                                                                if let Ok(address) = validate_address_api(candidate).await {
+                                                                    clipboard_text.set(Some(address));
+                                                                }
+                                                            });
+                                                        },
+                                                        Icon { name: IconName::Addresses, size: 20 }
                                                     }
                                                 }
                                             }
