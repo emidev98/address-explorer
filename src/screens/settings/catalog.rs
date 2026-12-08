@@ -1,15 +1,19 @@
 //! Wallet Types / Exchange Types sub-settings: the provider table, filters,
 //! KPIs, CRUD dialogs, cascade deletion, and CSV import.
+use crate::api::addresses::validate_address_api;
 use crate::api::catalogs::{
     catalog_types_delete_preview_api, delete_catalog_types_api, list_catalog_categories_api,
     list_catalog_types_api,
 };
 use crate::components::{
-    catalog_delete_summary_message, use_interface_settings, use_table_selection, use_table_state,
-    use_toast, BadgeSize, CatalogCategoriesDialog, CatalogDeleteDialog, CatalogImportDialog,
-    CatalogTypeDialog, Icon, IconName, Kpi, PageHeader, ProviderBadge, SortableHeader,
-    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, Toast,
+    catalog_delete_summary_message, import_result_toast, read_clipboard_text,
+    use_interface_settings, use_table_selection, use_table_state, use_toast, BadgeSize,
+    CatalogCategoriesDialog, CatalogDeleteDialog, CatalogImportDialog, CatalogTypeDialog, Icon,
+    IconName, ImportAddressDialog, ImportAddressOwner, Kpi, PageHeader, ProviderBadge,
+    SortableHeader, TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader,
+    Toast,
 };
+use crate::domain::address::AddressImportResult;
 use crate::domain::catalog::{
     CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogKind, CatalogType,
     CatalogTypePage,
@@ -43,6 +47,9 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
     let mut edit_target = use_signal(|| Option::<CatalogType>::None);
     let mut show_categories = use_signal(|| false);
     let mut show_import = use_signal(|| false);
+    let mut import_owner = use_signal(|| Option::<ImportAddressOwner>::None);
+    let mut show_address_dialog = use_signal(|| false);
+    let mut clipboard_text = use_signal(|| Option::<String>::None);
     let mut delete_request = use_signal(|| Option::<DeleteRequest>::None);
     let deleting = use_signal(|| false);
     let confirm_destructive = use_interface_settings().get().confirm_destructive_actions;
@@ -151,9 +158,9 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                 TableSelectionHeader {
                                     all_selected,
                                     indeterminate: selection.some_selected(& page_ids) && !
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                all_selected,
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                all_selected,
                                     select_all_label: "Select all types on this page"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
                                     disabled: page_ids.is_empty(),
                                     on_toggle_all: move |checked| {
                                         selection.set_many(&selectable_ids, checked);
@@ -192,7 +199,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                 }
                                 SortableHeader {
                                     label: "Name"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
                                     active_direction: table.direction_for("name"),
                                     on_sort: move |_| {
                                         table.sort("name", SortDirection::Asc);
@@ -210,7 +217,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                 SortableHeader {
                                     label: "Custody".to_string(),
                                     active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("custody"),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("custody"),
                                     on_sort: move |_| {
                                         table.sort("custody", SortDirection::Asc);
                                         selection.clear();
@@ -250,13 +257,18 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                     let row_checked = selected_snapshot.contains(&row_id);
                                     let title = format!("Delete \"{row_name}\"");
                                     let edit_row = row.clone();
+                                    let row_owner = ImportAddressOwner {
+                                        kind,
+                                        id: row_id,
+                                        name: row_name.clone(),
+                                    };
                                     rsx! {
                                         tr { class: if row_checked { "md3-table-row-selected" } else { "" },
                                             TableSelectionCell {
                                                 checked: row_checked,
                                                 label: format!("Select {row_name}"),
                                                 on_change: move |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                checked | selection.set(row_id, checked),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                checked | selection.set(row_id, checked),
                                             }
                                             td {
                                                 div { class: "md3-table-actions",
@@ -291,6 +303,30 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                                             show_type_dialog.set(true);
                                                         },
                                                         Icon { name: IconName::Edit, size: 20 }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "md3-icon-button",
+                                                        title: "Add address to {row_name}",
+                                                        aria_label: "Add address to {row_name}",
+                                                        onclick: move |_| {
+                                                            import_owner.set(Some(row_owner.clone()));
+                                                            show_address_dialog.set(true);
+                                                            clipboard_text.set(None);
+                                                            spawn(async move {
+                                                                let Ok(text) = read_clipboard_text().await else {
+                                                                    return;
+                                                                };
+                                                                let candidate = text.trim().to_string();
+                                                                if candidate.is_empty() {
+                                                                    return;
+                                                                }
+                                                                if let Ok(address) = validate_address_api(candidate).await {
+                                                                    clipboard_text.set(Some(address));
+                                                                }
+                                                            });
+                                                        },
+                                                        Icon { name: IconName::Addresses, size: 20 }
                                                     }
                                                 }
                                             }
@@ -348,7 +384,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                     r#type: "button",
                     class: "md3-button-tonal",
                     onclick: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        show_categories.set(true),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        show_categories.set(true),
                     "Manage categories"
                 }
                 button {
@@ -438,6 +474,25 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                 },
             }
         }
+        if show_address_dialog() {
+            ImportAddressDialog {
+                clipboard_text,
+                locked_owner: import_owner(),
+                on_close: move |_| {
+                    show_address_dialog.set(false);
+                    import_owner.set(None);
+                    clipboard_text.set(None);
+                },
+                on_imported: move |result: AddressImportResult| {
+                    let (kind, message) = import_result_toast(&result);
+                    toast.show(kind, message);
+                    show_address_dialog.set(false);
+                    import_owner.set(None);
+                    clipboard_text.set(None);
+                    list.restart();
+                },
+            }
+        }
         if let Some(request) = delete_request() {
             CatalogDeleteDialog {
                 title: request.title,
@@ -445,7 +500,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                 preview: request.preview,
                 busy: deleting(),
                 on_cancel: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        delete_request.set(None),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        delete_request.set(None),
                 on_confirm: confirm_delete,
             }
         }

@@ -4,12 +4,12 @@ use crate::api::settings::save_addresses_chart_view_api;
 use crate::api::transactions::{sync_address_transactions_api, sync_addresses_transactions_api};
 use crate::components::format::{format_address, format_btc, format_fiat};
 use crate::components::{
-    read_clipboard_text, use_fiat_currency, use_interface_settings, use_latest_price,
-    use_table_selection, use_table_state, use_toast, write_clipboard_text, AddressEditData,
-    BadgeSize, BalanceKpi, ConfirmDialog, HoldingSlice, HoldingsDistributionChart, Icon, IconName,
-    ImportAddressDialog, ImportAddressDialogMode, Kpi, PageHeader, PriceTrendChart, ProviderBadge,
-    SortableHeader, SyncPricesDialog, TablePagination, TableSelection, TableSelectionCell,
-    TableSelectionHeader, Toast, ToastKind,
+    import_result_toast, read_clipboard_text, use_fiat_currency, use_interface_settings,
+    use_latest_price, use_table_selection, use_table_state, use_toast, write_clipboard_text,
+    AddressEditData, BadgeSize, BalanceKpi, ConfirmDialog, HoldingSlice, HoldingsDistributionChart,
+    Icon, IconName, ImportAddressDialog, ImportAddressDialogMode, Kpi, PageHeader, PriceTrendChart,
+    ProviderBadge, SortableHeader, SyncPricesDialog, TablePagination, TableSelection,
+    TableSelectionCell, TableSelectionHeader, Toast, ToastKind,
 };
 use crate::domain::address::{
     AddressActivityDetail, AddressImportResult, AddressOverview, AddressOverviewItem,
@@ -875,29 +875,6 @@ fn scope_cell(scope: &AddressScope) -> Element {
                 }
             }
         }
-    }
-}
-/// Toast for a finished import, including the indexing outcome.
-fn import_result_toast(result: &AddressImportResult) -> (ToastKind, String) {
-    let imported = format_address(&result.address.address);
-    if let Some(error) = &result.sync_error {
-        (
-            ToastKind::Error,
-            format!(
-                "Imported {imported}, but transaction indexing failed: {error}. \
-                 Use the sync action to retry.",
-            ),
-        )
-    } else if result.address.tx_index_rate_limited {
-        (
-            ToastKind::Info,
-            format!(
-                "Imported {imported}. Transaction indexing paused on the mempool rate limit; \
-                 use the sync action to resume from where it stopped.",
-            ),
-        )
-    } else {
-        (ToastKind::Success, format!("Imported {imported}."))
     }
 }
 /// Open the removal confirmation for the given addresses, or delete them

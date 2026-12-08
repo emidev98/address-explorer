@@ -55,7 +55,10 @@ pub use exchanges::{
 };
 pub use fiat_currency::{use_fiat_currency, FiatCurrency};
 pub use icon::{Icon, IconName};
-pub use import_address_dialog::{AddressEditData, ImportAddressDialog, ImportAddressDialogMode};
+pub(crate) use import_address_dialog::import_result_toast;
+pub use import_address_dialog::{
+    AddressEditData, ImportAddressDialog, ImportAddressDialogMode, ImportAddressOwner,
+};
 pub use interface_settings::{use_interface_settings, InterfaceSettingsContext};
 pub use kpi::{BalanceKpi, Kpi};
 pub use latest_price::use_latest_price;
