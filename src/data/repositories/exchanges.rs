@@ -1463,4 +1463,254 @@ mod tests {
         assert!(identities.linked_txids.contains("normal-tx"));
         assert!(!identities.shareable_txids.contains("normal-tx"));
     }
+
+    fn chain_address(
+        value: &str,
+        exchange_id: Option<i64>,
+        wallet_id: Option<i64>,
+    ) -> StoredAddress {
+        StoredAddress {
+            address: value.to_string(),
+            exchange_id,
+            wallet_id,
+            ..StoredAddress::default()
+        }
+    }
+
+    fn insert_chain_transaction(
+        database: &Database,
+        id: i64,
+        address: &str,
+        txid: &str,
+        fee: i64,
+        block_time: i64,
+    ) {
+        database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .execute(
+                "INSERT INTO transactions (
+                    id, address, txid, version, locktime, size, weight, fee,
+                    confirmed, block_height, block_hash, block_time
+                 ) VALUES (?1, ?2, ?3, 2, 0, 140, 560, ?4, 1, 1, 'hash', ?5)",
+                rusqlite::params![id, address, txid, fee, block_time],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+    }
+
+    #[test]
+    fn owner_and_counterparty_views_classify_roles_and_direction() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &chain_address("bc1qwalletrole", None, Some(1)),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &chain_address("bc1qexchangerole", Some(1), None),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &chain_address("bc1qexternalrole", None, None),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let account = create_account(&database, "Roles", Some(1)).unwrap(); // allow-unwrap: test setup.
+
+        let mut withdrawal = ledger_write(200_000, ExchangeTxType::Withdrawal, None);
+        withdrawal.fingerprint = "withdrawal".into();
+        withdrawal.raw_data = [
+            ("Address".to_string(), "bc1qdestination".to_string()),
+            ("Source Address".to_string(), "bc1qexchangerole".to_string()),
+            ("Network".to_string(), "Bitcoin".to_string()),
+            ("Status".to_string(), "Completed".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let mut deposit = ledger_write(200_000, ExchangeTxType::Deposit, None);
+        deposit.fingerprint = "deposit".into();
+        deposit.raw_data = [
+            ("Address".to_string(), "bc1qdepositaddress".to_string()),
+            ("Source Address".to_string(), "bc1qwalletrole".to_string()),
+        ]
+        .into_iter()
+        .collect();
+        let mut malformed = ledger_write(300_000, ExchangeTxType::Deposit, None);
+        malformed.fingerprint = "malformed".into();
+        malformed.raw_data = BTreeMap::new();
+        insert_imported_transactions(&database, account.id, &[withdrawal, deposit, malformed], 1)
+            .unwrap(); // allow-unwrap: test setup.
+
+        let connection = database.connection().unwrap(); // allow-unwrap: test setup.
+        let roles: Vec<(String, String)> = connection
+            .prepare(
+                "SELECT address, owner_role FROM v_address_owner_role
+                 WHERE address IN ('bc1qwalletrole', 'bc1qexchangerole', 'bc1qexternalrole')
+                 ORDER BY address",
+            )
+            .unwrap() // allow-unwrap: test setup.
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap() // allow-unwrap: test setup.
+            .collect::<Result<_, _>>()
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            roles,
+            [
+                ("bc1qexchangerole".to_string(), "local_exchange".to_string()),
+                ("bc1qexternalrole".to_string(), "external".to_string()),
+                ("bc1qwalletrole".to_string(), "local_wallet".to_string()),
+            ]
+        );
+        let counterparties: Vec<(String, Option<String>)> = connection
+            .prepare(
+                "SELECT tx_type, counterparty_address FROM v_exchange_ledger_enriched
+                 ORDER BY transaction_id",
+            )
+            .unwrap() // allow-unwrap: test setup.
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap() // allow-unwrap: test setup.
+            .collect::<Result<_, _>>()
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            counterparties[0],
+            ("withdrawal".into(), Some("bc1qdestination".into()))
+        );
+        assert_eq!(
+            counterparties[1],
+            ("deposit".into(), Some("bc1qwalletrole".into()))
+        );
+    }
+
+    #[test]
+    fn flow_view_separates_wallet_exchange_external_and_change() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &chain_address("bc1qwalletflow", None, Some(1)),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &chain_address("bc1qexchangeflow", Some(1), None),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        insert_chain_transaction(
+            &database,
+            1,
+            "bc1qexchangeflow",
+            "withdrawal-flow",
+            140,
+            1_700_000_000,
+        );
+        insert_chain_transaction(
+            &database,
+            2,
+            "bc1qwalletflow",
+            "deposit-flow",
+            0,
+            1_700_000_100,
+        );
+        let connection = database.connection().unwrap(); // allow-unwrap: test setup.
+        connection
+            .execute_batch(
+                "INSERT INTO transaction_inputs (
+                    transaction_id, input_index, prev_txid, prev_vout,
+                    prevout_scriptpubkey_address, prevout_value,
+                    scriptsig, scriptsig_asm, is_coinbase, sequence
+                 ) VALUES
+                    (1, 0, 'prev1', 0, 'bc1qexchangeflow', 500000, '', '', 0, 0),
+                    (2, 0, 'prev2', 0, 'bc1qwalletflow', 300000, '', '', 0, 0);
+                 INSERT INTO transaction_outputs (
+                    transaction_id, output_index, scriptpubkey, scriptpubkey_asm,
+                    scriptpubkey_type, scriptpubkey_address, value
+                 ) VALUES
+                    (1, 0, '', '', 'v0_p2wpkh', 'bc1qwalletflow', 200000),
+                    (1, 1, '', '', 'v0_p2wpkh', 'bc1qexternalout', 299860),
+                    (2, 0, '', '', 'v0_p2wpkh', 'bc1qdepositaddr', 205000),
+                    (2, 1, '', '', 'v0_p2wpkh', 'bc1qwalletflow', 95000);",
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        let withdrawal: (i64, i64, i64, i64) = connection
+            .query_row(
+                "SELECT wallet_received_sats, exchange_spent_sats,
+                        external_received_sats, change_address_count
+                 FROM v_transaction_flow WHERE transaction_id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(withdrawal, (200000, 500000, 299860, 0));
+        let deposit: (i64, i64, i64, i64) = connection
+            .query_row(
+                "SELECT wallet_spent_sats, external_received_sats,
+                        exchange_received_sats, change_address_count
+                 FROM v_transaction_flow WHERE transaction_id = 2",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(deposit, (300000, 205000, 0, 1));
+    }
+
+    #[test]
+    fn price_view_uses_usd_and_cached_rates_but_stays_null_without_data() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let account = create_account(&database, "Prices", Some(1)).unwrap(); // allow-unwrap: test setup.
+        let mut usd = ledger_write(299_860, ExchangeTxType::Withdrawal, Some(140.0));
+        usd.fingerprint = "usd".into();
+        usd.fiat_amount = Some(180.0);
+        usd.fiat_currency = Some("USD".into());
+        let mut eur = ledger_write(200_000, ExchangeTxType::Deposit, None);
+        eur.fingerprint = "eur".into();
+        eur.fiat_amount = Some(108.0);
+        eur.fiat_currency = Some("EUR".into());
+        let mut missing = ledger_write(100_000, ExchangeTxType::Deposit, None);
+        missing.fingerprint = "missing".into();
+        missing.fiat_amount = Some(60.0);
+        missing.fiat_currency = Some("USD".into());
+        missing.timestamp = 1;
+        insert_imported_transactions(&database, account.id, &[usd, eur, missing], 1).unwrap(); // allow-unwrap: test setup.
+        let connection = database.connection().unwrap(); // allow-unwrap: test setup.
+        connection
+            .execute(
+                "INSERT INTO historical_prices (close_time, close, symbol) VALUES (?1, 60000.0, 'USD')",
+                [1_699_999_900_i64],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        connection
+            .execute(
+                "INSERT INTO fiat_exchange_rates (base, quote, rate_date, rate, fetched_at)
+                 VALUES ('EUR', 'USD', '2023-11-14', 1.08, 1)",
+                [],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        let (usd_price, usd_deviation): (Option<f64>, Option<f64>) = connection
+            .query_row(
+                "SELECT usd_price_at_tx, price_deviation FROM v_exchange_ledger_price
+                 WHERE transaction_id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(usd_price, Some(60000.0));
+        assert!(usd_deviation.is_some_and(|value| value.abs() < 0.0001));
+        let eur_implied: Option<f64> = connection
+            .query_row(
+                "SELECT implied_usd_price FROM v_exchange_ledger_price WHERE transaction_id = 2",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert!(eur_implied.is_some_and(|value| (value - 58320.0).abs() < 0.001));
+        let missing: (Option<f64>, Option<f64>) = connection
+            .query_row(
+                "SELECT usd_price_at_tx, price_deviation FROM v_exchange_ledger_price
+                 WHERE transaction_id = 3",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(missing, (None, None));
+    }
 }
