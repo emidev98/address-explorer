@@ -4,7 +4,9 @@ use super::open_database;
 #[cfg(feature = "server")]
 use crate::application::settings;
 use crate::domain::exchange::OnChainLinkScoringSettings;
-use crate::domain::interface_settings::{InterfaceSettings, NavigationPosition};
+use crate::domain::interface_settings::{
+    AddressesChartView, InterfaceSettings, NavigationPosition,
+};
 use crate::domain::security_settings::SecuritySettings;
 use crate::domain::theme::ThemePreference;
 use dioxus::prelude::*;
@@ -100,6 +102,14 @@ pub async fn save_navigation_position_api(
 pub async fn save_side_nav_collapsed_api(collapsed: bool) -> Result<(), ServerFnError> {
     remote_post!("/api/settings/side-nav-collapsed", [], [], [collapsed]);
     settings::save_side_nav_collapsed(&open_database()?, collapsed)
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+/// Persist the last Addresses chart view.
+#[server]
+#[post("/api/settings/addresses-chart-view")]
+pub async fn save_addresses_chart_view_api(view: AddressesChartView) -> Result<(), ServerFnError> {
+    remote_post!("/api/settings/addresses-chart-view", [], [], [view]);
+    settings::save_addresses_chart_view(&open_database()?, view)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 

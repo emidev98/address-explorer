@@ -61,6 +61,7 @@ pub fn is_write(endpoint: &str) -> bool {
             | "settings.save_show_date_range_support"
             | "settings.save_navigation_position"
             | "settings.save_side_nav_collapsed"
+            | "settings.save_addresses_chart_view"
             | "settings.save_security"
             | "transactions.sync_address"
             | "transactions.sync_addresses"
@@ -596,6 +597,13 @@ pub async fn dispatch(
             let collapsed: bool = arg(&payload, "collapsed")?;
             encode(
                 application::settings::save_side_nav_collapsed(database, collapsed)
+                    .map_err(|error| error.to_string())?,
+            )
+        }
+        "settings.save_addresses_chart_view" => {
+            let view: domain::interface_settings::AddressesChartView = arg(&payload, "view")?;
+            encode(
+                application::settings::save_addresses_chart_view(database, view)
                     .map_err(|error| error.to_string())?,
             )
         }

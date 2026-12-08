@@ -154,7 +154,7 @@ and exempt from the API version guard.
 
 Every other remote `/api/*` request **MUST** carry
 `x-address-explorer-api-version` equal to the server's `API_VERSION` (currently
-`5`). A missing or mismatched header receives HTTP 426 with a structured error
+`6`). A missing or mismatched header receives HTTP 426 with a structured error
 body. Settings “Test connection” checks `/api/health` before a remote URL can be
 saved; a mismatch blocks the backend and shows both versions.
 
