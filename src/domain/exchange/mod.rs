@@ -227,7 +227,8 @@ pub struct ExchangeKpis {
     pub onchain_total_count: i64,
     pub fiat_currency: String,
 }
-/// One page of exchange accounts plus the global KPIs.
+/// One page of exchange accounts with at least one ledger row, plus the global
+/// KPIs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExchangeAccountList {
     pub page: TablePage<ExchangeAccountRow>,

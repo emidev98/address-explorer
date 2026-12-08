@@ -129,6 +129,16 @@ fn exchange_options(connection: &Connection) -> Result<Vec<FlowFilterOption>, Da
                 (SELECT COUNT(*) FROM addresses a WHERE a.exchange_id = p.id),
                 (SELECT COUNT(*) FROM exchange_accounts ea WHERE ea.provider_id = p.id)
          FROM exchanges_types p
+         WHERE EXISTS (
+                 SELECT 1 FROM addresses a
+                 JOIN transactions t ON t.address = a.address
+                 WHERE a.exchange_id = p.id AND t.confirmed = 1
+             )
+            OR EXISTS (
+                 SELECT 1 FROM exchange_accounts ea
+                 JOIN exchange_transactions et ON et.exchange_id = ea.id
+                 WHERE ea.provider_id = p.id
+             )
          ORDER BY p.name COLLATE NOCASE",
     )?;
     let rows = statement.query_map([], |row| {
@@ -141,7 +151,6 @@ fn exchange_options(connection: &Connection) -> Result<Vec<FlowFilterOption>, Da
         })
     })?;
     let mut values = collect_rows(rows)?;
-    values.retain(|value| value.address_count > 0 || value.account_count > 0);
     values.sort_by(|left, right| {
         right
             .account_count
@@ -713,6 +722,29 @@ mod tests {
                 .unwrap();
         }
     }
+    fn insert_account(database: &Database, id: i64, name: &str, provider_id: i64) {
+        let connection = database.connection().unwrap(); // allow-unwrap: test setup.
+        connection
+            .execute(
+                "INSERT INTO exchange_accounts (
+                    id, name, provider_id, created_at, last_modified_at
+                 ) VALUES (?1, ?2, ?3, 0, 0)",
+                rusqlite::params![id, name, provider_id],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+    }
+    fn insert_ledger_row(database: &Database, exchange_id: i64, fingerprint: &str) {
+        let connection = database.connection().unwrap(); // allow-unwrap: test setup.
+        connection
+            .execute(
+                "INSERT INTO exchange_transactions (
+                    exchange_id, fingerprint, timestamp, tx_type, amount_sats, currency,
+                    raw_data, match_state, created_at, updated_at
+                 ) VALUES (?1, ?2, 1, 'buy', 1000000, 'BTC', '{}', 'unmatched', 0, 0)",
+                rusqlite::params![exchange_id, fingerprint],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+    }
     fn fixture() -> Database {
         let database = Database::open_in_memory().unwrap();
         insert_address(&database, "wallet-a", None, Some(1), Some("Wallet A"), 700);
@@ -798,9 +830,11 @@ mod tests {
         assert!(validate_query(&query()).is_ok());
     }
     #[test]
-    fn options_count_data_bearing_catalogs_and_addresses() {
-        let options = filter_options(&fixture()).unwrap();
+    fn options_count_providers_with_chart_activity_and_addresses() {
+        let options = filter_options(&fixture()).unwrap(); // allow-unwrap: test setup.
         assert_eq!(options.addresses.len(), 4);
+        let ids: Vec<i64> = options.exchanges.iter().map(|entry| entry.id).collect();
+        assert_eq!(ids, [1]);
         assert!(options
             .exchanges
             .iter()
@@ -808,21 +842,59 @@ mod tests {
             .is_some_and(|entry| { entry.address_count == 1 && entry.account_count == 1 }),);
     }
     #[test]
+    fn options_exclude_providers_with_only_idle_addresses() {
+        let database = fixture();
+        insert_address(&database, "coinbase-idle", Some(2), None, None, 0);
+        let options = filter_options(&database).unwrap(); // allow-unwrap: test setup.
+        assert!(options.exchanges.iter().all(|entry| entry.id != 2));
+    }
+    #[test]
+    fn options_exclude_providers_with_only_empty_accounts() {
+        let database = fixture();
+        insert_account(&database, 2, "Empty", 2);
+        let options = filter_options(&database).unwrap(); // allow-unwrap: test setup.
+        assert!(options.exchanges.iter().all(|entry| entry.id != 2));
+    }
+    #[test]
+    fn options_exclude_providers_with_only_unconfirmed_address_transactions() {
+        let database = fixture();
+        insert_address(&database, "kraken-idle", Some(3), None, None, 0);
+        insert_transaction(&database, "kraken-idle", "tx-unconfirmed", 500, &[], &[]);
+        {
+            let connection = database.connection().unwrap(); // allow-unwrap: test setup.
+            connection
+                .execute(
+                    "UPDATE transactions SET confirmed = 0 WHERE txid = 'tx-unconfirmed'",
+                    [],
+                )
+                .unwrap(); // allow-unwrap: test setup.
+        }
+        let options = filter_options(&database).unwrap(); // allow-unwrap: test setup.
+        assert!(options.exchanges.iter().all(|entry| entry.id != 3));
+    }
+    #[test]
+    fn options_include_providers_with_only_address_transactions() {
+        let database = fixture();
+        insert_address(&database, "coinbase-active", Some(2), None, None, 0);
+        insert_transaction(&database, "coinbase-active", "tx-coinbase", 500, &[], &[]);
+        let options = filter_options(&database).unwrap(); // allow-unwrap: test setup.
+        assert!(options.exchanges.iter().any(|entry| entry.id == 2));
+    }
+    #[test]
+    fn options_include_providers_with_only_ledger_rows() {
+        let database = fixture();
+        insert_account(&database, 2, "Coinbase", 2);
+        insert_ledger_row(&database, 2, "coinbase-ledger");
+        let options = filter_options(&database).unwrap(); // allow-unwrap: test setup.
+        assert!(options.exchanges.iter().any(|entry| entry.id == 2));
+    }
+    #[test]
     fn options_sort_exchanges_by_ledger_accounts_and_addresses_by_transactions() {
         let database = fixture();
-        {
-            let connection = database.connection().unwrap();
-            for (id, name) in [(2, "Coinbase A"), (3, "Coinbase B")] {
-                connection
-                    .execute(
-                        "INSERT INTO exchange_accounts (
-                            id, name, provider_id, created_at, last_modified_at
-                         ) VALUES (?1, ?2, 2, 0, 0)",
-                        rusqlite::params![id, name],
-                    )
-                    .unwrap();
-            }
+        for (id, name) in [(2, "Coinbase A"), (3, "Coinbase B")] {
+            insert_account(&database, id, name, 2);
         }
+        insert_ledger_row(&database, 2, "coinbase-ledger");
         insert_transaction(
             &database,
             "wallet-a",
@@ -831,7 +903,7 @@ mod tests {
             &[("prev-extra", 0, "external-extra", 100, false)],
             &[("external-extra-out", 90)],
         );
-        let options = filter_options(&database).unwrap();
+        let options = filter_options(&database).unwrap(); // allow-unwrap: test setup.
         assert_eq!(options.exchanges[0].id, 2);
         assert_eq!(options.exchanges[0].account_count, 2);
         assert_eq!(options.addresses[0].address, "wallet-a");
