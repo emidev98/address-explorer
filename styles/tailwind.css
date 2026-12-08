@@ -1120,7 +1120,9 @@
     flex-direction: column;
     gap: 0.25rem;
     width: 14rem;
-    max-height: min(20rem, calc(100dvh - 7rem));
+    /* Room for ten entries, their gaps, the padding, and the version line
+       before the viewport cap starts the menu scrolling. */
+    max-height: min(34rem, calc(100dvh - 7rem));
     overflow-y: auto;
     padding: 0.5rem;
     border: 1px solid var(--md-sys-color-outline-variant);
@@ -1130,7 +1132,7 @@
   }
 
   .md3-app-shell[data-side-nav-collapsed="true"] .md3-nav-compact-settings-menu {
-    max-height: min(20rem, calc(100dvh - 13.5rem));
+    max-height: min(34rem, calc(100dvh - 13.5rem));
   }
 
   .md3-nav-compact-settings-item {
