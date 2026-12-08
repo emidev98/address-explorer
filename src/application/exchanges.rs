@@ -165,7 +165,7 @@ impl ExchangeService {
         mapping: Option<&ImportDataMapping>,
     ) -> Result<ImportDataPreview, ExchangeServiceError> {
         let document = parse_document(csv_text)?;
-        let detected = csv::detect_parser(&document.headers);
+        let detected = csv::detect_parser(&document.headers, &document.rows);
         let (parsed, detected_id, detected_name) = parse_for_request(&document, detected, mapping)?;
         let skipped_non_btc = parsed
             .iter()
@@ -233,7 +233,7 @@ impl ExchangeService {
         mapping: Option<&ImportDataMapping>,
     ) -> Result<ImportDataSummary, ExchangeServiceError> {
         let document = parse_document(csv_text)?;
-        let detected = csv::detect_parser(&document.headers);
+        let detected = csv::detect_parser(&document.headers, &document.rows);
         let (parsed, _, _) = parse_for_request(&document, detected, mapping)?;
         let skipped_non_btc = parsed
             .iter()
@@ -1138,21 +1138,12 @@ mod tests {
         }
     }
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
-        use std::task::{Context, RawWaker, RawWakerVTable, Waker};
-        fn raw_waker() -> RawWaker {
-            fn clone(_: *const ()) -> RawWaker {
-                raw_waker()
-            }
-            fn noop(_: *const ()) {}
-            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
-            RawWaker::new(std::ptr::null(), &VTABLE)
-        }
-        let waker = unsafe { Waker::from_raw(raw_waker()) };
-        let mut context = Context::from_waker(&waker);
-        let mut future = std::pin::pin!(future);
-        match future.as_mut().poll(&mut context) {
-            std::task::Poll::Ready(value) => value,
-            std::task::Poll::Pending => panic!("future is pending"),
+        match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(future),
+            Err(error) => panic!("test runtime: {error}"),
         }
     }
     #[allow(clippy::too_many_arguments)]
@@ -1347,6 +1338,29 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].match_state, MatchState::AmountDateMatch);
         assert_eq!(rows[0].matched_tx_id.as_deref(), Some("import-tx"));
+    }
+    #[test]
+    fn import_detects_the_revolut_statement_and_signs_sends_negative(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let service = ExchangeService::connect(Database::open_in_memory()?);
+        let csv = "Symbol,Type,Quantity,Price,Value,Fees,Date\n\
+                   BTC,Buy,0.01,\"£30,000.00\",\"£300.00\",\"£2.50\",\"Jan 3, 2025, 6:18:28 PM\"\n\
+                   BTC,Send,0.005,\"£30,500.00\",\"£152.50\",\"£0.50\",\"Jan 4, 2025, 9:02:11 AM\"\n\
+                   ETH,Buy,0.1,\"£2,500.00\",\"£250.00\",\"£2.00\",\"Jan 5, 2025, 10:00:00 AM\"\n";
+        let preview = block_on(service.preview_import_data(csv, None))?;
+        assert_eq!(preview.detected_parser_id.as_deref(), Some("revolut"));
+        assert_eq!(preview.parsed_count, 2);
+        assert_eq!(preview.skipped_non_btc, 1);
+        let summary = block_on(service.import_data(None, Some("Revolut"), None, csv, None))?;
+        assert_eq!(summary.inserted, 2);
+        assert_eq!(summary.skipped_non_btc, 1);
+        let rows =
+            exchange_repository::list_account_transactions(&service.database, summary.exchange_id)?;
+        let send = rows
+            .iter()
+            .find(|row| row.tx_type == ExchangeTxType::Withdrawal);
+        assert_eq!(send.map(|row| row.amount_sats), Some(-500_000));
+        Ok(())
     }
     #[test]
     fn reconcile_links_at_most_one_row_to_a_transaction() {
