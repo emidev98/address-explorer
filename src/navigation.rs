@@ -15,18 +15,14 @@ pub enum Destination {
     SettingsExchangeTypes,
 }
 impl Destination {
-    pub const PRIMARY: [Self; 4] = [
-        Self::Addresses,
-        Self::FundsFlow,
-        Self::Exchanges,
-        Self::HistoricalPrices,
-    ];
-    pub const SETTINGS: [Self; 5] = [
+    pub const PRIMARY: [Self; 3] = [Self::Addresses, Self::FundsFlow, Self::Exchanges];
+    pub const SETTINGS: [Self; 6] = [
         Self::SettingsGeneral,
         Self::SettingsSecurity,
         Self::SettingsOnChainLinking,
         Self::SettingsWalletTypes,
         Self::SettingsExchangeTypes,
+        Self::HistoricalPrices,
     ];
     pub const fn label(self) -> &'static str {
         match self {
@@ -44,7 +40,7 @@ impl Destination {
     pub const fn icon(self) -> IconName {
         match self {
             Self::Addresses => IconName::Addresses,
-            Self::FundsFlow => IconName::Flow,
+            Self::FundsFlow => IconName::Flowsheet,
             Self::Exchanges => IconName::Exchanges,
             Self::HistoricalPrices => IconName::Prices,
             Self::SettingsGeneral
@@ -75,6 +71,7 @@ impl Destination {
                 | Self::SettingsOnChainLinking
                 | Self::SettingsWalletTypes
                 | Self::SettingsExchangeTypes
+                | Self::HistoricalPrices
         )
     }
     /// Destination whose navigation entry is active for `route`.
@@ -95,6 +92,7 @@ impl Destination {
 #[cfg(test)]
 mod tests {
     use super::Destination;
+    use crate::components::IconName;
     use std::collections::HashSet;
     #[test]
     fn every_destination_has_a_unique_label() {
@@ -104,5 +102,34 @@ mod tests {
             .map(Destination::label)
             .collect::<HashSet<_>>();
         assert_eq!(labels.len(), 9);
+    }
+    #[test]
+    fn primary_navigation_excludes_historical_prices() {
+        assert_eq!(
+            Destination::PRIMARY,
+            [
+                Destination::Addresses,
+                Destination::FundsFlow,
+                Destination::Exchanges,
+            ]
+        );
+    }
+    #[test]
+    fn settings_navigation_ends_with_historical_prices() {
+        assert_eq!(
+            Destination::SETTINGS,
+            [
+                Destination::SettingsGeneral,
+                Destination::SettingsSecurity,
+                Destination::SettingsOnChainLinking,
+                Destination::SettingsWalletTypes,
+                Destination::SettingsExchangeTypes,
+                Destination::HistoricalPrices,
+            ]
+        );
+    }
+    #[test]
+    fn funds_flow_uses_the_flowsheet_icon() {
+        assert_eq!(Destination::FundsFlow.icon(), IconName::Flowsheet);
     }
 }
