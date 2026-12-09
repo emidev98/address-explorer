@@ -114,11 +114,11 @@ PAT-ID, and a follow-up issue. A deviation is not a licence.
 - [Architecture](patterns/ARCHITECTURE.md)
 - [Domain](patterns/DOMAIN.md)
 - [Data](patterns/DATA.md)
-- [API and transport](patterns/API.md) — added in the follow-up PR
-- [UI](patterns/UI.md) — added in the follow-up PR
-- [External clients](patterns/CLIENTS.md) — added in the follow-up PR
-- [Tests](patterns/TESTS.md) — added in the follow-up PR
-- [Security](patterns/SECURITY.md) — added in the follow-up PR
+- [API and transport](patterns/API.md)
+- [UI](patterns/UI.md)
+- [External clients](patterns/CLIENTS.md)
+- [Tests](patterns/TESTS.md)
+- [Security](patterns/SECURITY.md)
 
 ## 12. Legacy follow-up issues
 
