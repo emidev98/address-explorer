@@ -6,10 +6,13 @@ truth; this page is the derived entity-relationship view used for review. Every
 schema change **MUST** update this page in the same pull request as the
 migration.
 
-The current schema version is `22`, from `CURRENT_SCHEMA_VERSION` in
+The current schema version is `23`, from `CURRENT_SCHEMA_VERSION` in
 [`src/data/migrations.rs`](../src/data/migrations.rs). Native and browser
 databases run the same migration list. Foreign keys are declared in the schema
 but are enforced only when the connection enables `PRAGMA foreign_keys = ON`.
+
+Read-only views are documented in [Views](#views); they are omitted from the
+entity-relationship diagram because they hold no rows.
 
 ## Entity-relationship diagram
 
@@ -269,6 +272,29 @@ resolves providers by name rather than hard-coded identifiers.
 history materialized by the price service. `fiat_exchange_rates` caches
 Frankfurter rates.
 
+## Views
+
+All views are read-only projections created by
+`0023_reconciliation_views.sql`; they store no rows and are recreated by the
+migration list on every fresh database. None of them is in the ERD.
+
+| View | Purpose | Columns |
+| --- | --- | --- |
+| `v_address_owner_role` | Classifies every stored address and its activity signal | `address`, `owner_role`, `exchange_provider_id`, `wallet_id`, `wallet_platform`, `wallet_custody`, `exchange_custody`, `activity_role`, `chain_tx_count`, `chain_funded_txo_count` |
+| `v_transaction_input_roles` | Spendable inputs with owner role and value | `transaction_id`, `position`, `address`, `role`, `exchange_provider_id`, `wallet_id`, `activity_role`, `value_sats` |
+| `v_transaction_output_roles` | Spendable outputs with owner role and value | `transaction_id`, `position`, `address`, `role`, `exchange_provider_id`, `wallet_id`, `activity_role`, `value_sats` |
+| `v_transaction_flow` | Per-cached-row aggregates for scoring and shape | `transaction_id`, `txid`, `fee`, `block_time`, `relevant_time`, `confirmed`, `weight`, `fee_rate_sat_vb`, `input_count`, `output_count`, `max_equal_outputs`, wallet/exchange/external received and spent satoshis, `change_address_count` |
+| `v_exchange_ledger_enriched` | Ledger row plus provider and direction-aware `raw_data` facts | `transaction_id`, `exchange_id`, `provider_id`, `fingerprint`, `timestamp`, `tx_type`, `amount_sats`, `currency`, `fee`, `fee_currency`, `tx_hash`, `description`, `raw_data`, `match_state`, `counterparty_role`, `counterparty_address`, `network`, `status`, `external_order_id` |
+| `v_exchange_account_counterparties` | Reuse count of a counterparty per account and type | `exchange_id`, `counterparty_address`, `tx_type`, `seen_count`, `first_seen_at`, `last_seen_at` |
+| `v_exchange_ledger_price` | Implied USD price and deviation against the stored series | `transaction_id`, `timestamp`, `amount_sats`, `fiat_amount`, `fiat_currency`, `usd_price_at_tx`, `implied_usd_price`, `price_deviation` |
+
+`v_transaction_flow` has one row per `transactions.id`, so one txid cached under
+several addresses appears several times with identical aggregates. Consumers
+dedupe by `txid` and keep the minimum `transaction_id`. `v_transaction_flow`
+uses `COALESCE(block_time, unixepoch(synced_at))` as `relevant_time` so pending
+rows are orderable; confirmed queries still filter `block_time` to use the
+index. Every `raw_data` access is guarded by `json_valid`.
+
 ## Keeping this page current
 
 A schema migration is incomplete until this page matches it. In the migration
@@ -278,8 +304,8 @@ pull request:
    [`CONTRIBUTING.md`](../CONTRIBUTING.md) §6.5.3.
 2. Update the Mermaid diagram for every added, removed, or changed table,
    column, key, and relationship.
-3. Update the deletion behavior, index, trigger, and invariant sections.
-4. Update the schema version and table list in `CONTRIBUTING.md` §12.
+3. Update the deletion behavior, index, trigger, invariant, and view sections.
+4. Update the schema version, table list, and view list in `CONTRIBUTING.md` §12.
 5. Preview the Mermaid diagram and check that every table and relationship
    still renders.
 

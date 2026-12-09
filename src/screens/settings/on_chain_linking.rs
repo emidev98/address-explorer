@@ -105,10 +105,18 @@ enum ScoringField {
     TxShapeWeight,
     UnmatchedWeight,
     AmbiguityWeight,
+    CounterpartyWeight,
+    CounterpartyReuseWeight,
+    ProviderMatchWeight,
+    WalletDestinationWeight,
+    PricePlausibilityWeight,
+    FeePlausibilityWeight,
+    ChangeWeight,
+    PendingWeight,
     AmountToleranceSats,
     TimestampToleranceHours,
 }
-const SCORING_FIELDS: [(ScoringField, &str, &str); 11] = [
+const SCORING_FIELDS: [(ScoringField, &str, &str); 19] = [
     (
         ScoringField::HashWeight,
         "Hash mismatch penalty",
@@ -155,6 +163,46 @@ const SCORING_FIELDS: [(ScoringField, &str, &str); 11] = [
         "How clearly the best candidate separates from the next.",
     ),
     (
+        ScoringField::CounterpartyWeight,
+        "Counterparty weight",
+        "Exact counterparty address on the expected input or output side.",
+    ),
+    (
+        ScoringField::CounterpartyReuseWeight,
+        "Counterparty reuse weight",
+        "The account already used this counterparty for the same type.",
+    ),
+    (
+        ScoringField::ProviderMatchWeight,
+        "Provider match weight",
+        "The candidate touches an exchange address of the same provider.",
+    ),
+    (
+        ScoringField::WalletDestinationWeight,
+        "Wallet destination weight",
+        "A withdrawal pays one of your own wallet addresses.",
+    ),
+    (
+        ScoringField::PricePlausibilityWeight,
+        "Price plausibility weight",
+        "The implied BTC price must agree with the stored price series.",
+    ),
+    (
+        ScoringField::FeePlausibilityWeight,
+        "Fee plausibility weight",
+        "The on-chain fee is plausible for the spent balance.",
+    ),
+    (
+        ScoringField::ChangeWeight,
+        "Change weight",
+        "An output returns to an input address.",
+    ),
+    (
+        ScoringField::PendingWeight,
+        "Pending weight",
+        "Prefer confirmed candidates over pending ones.",
+    ),
+    (
         ScoringField::AmountToleranceSats,
         "Amount tolerance sats",
         "Maximum satoshi difference used to grade amount similarity.",
@@ -176,6 +224,14 @@ fn scoring_value(settings: &OnChainLinkScoringSettings, field: ScoringField) -> 
         ScoringField::TxShapeWeight => settings.tx_shape_weight,
         ScoringField::UnmatchedWeight => settings.unmatched_weight,
         ScoringField::AmbiguityWeight => settings.ambiguity_weight,
+        ScoringField::CounterpartyWeight => settings.counterparty_weight,
+        ScoringField::CounterpartyReuseWeight => settings.counterparty_reuse_weight,
+        ScoringField::ProviderMatchWeight => settings.provider_match_weight,
+        ScoringField::WalletDestinationWeight => settings.wallet_destination_weight,
+        ScoringField::PricePlausibilityWeight => settings.price_plausibility_weight,
+        ScoringField::FeePlausibilityWeight => settings.fee_plausibility_weight,
+        ScoringField::ChangeWeight => settings.change_weight,
+        ScoringField::PendingWeight => settings.pending_weight,
         ScoringField::AmountToleranceSats => settings.amount_tolerance_sats,
         ScoringField::TimestampToleranceHours => settings.timestamp_tolerance_hours,
     }
@@ -193,6 +249,14 @@ fn set_scoring_value(settings: &mut OnChainLinkScoringSettings, field: ScoringFi
         ScoringField::TxShapeWeight => settings.tx_shape_weight = value,
         ScoringField::UnmatchedWeight => settings.unmatched_weight = value,
         ScoringField::AmbiguityWeight => settings.ambiguity_weight = value,
+        ScoringField::CounterpartyWeight => settings.counterparty_weight = value,
+        ScoringField::CounterpartyReuseWeight => settings.counterparty_reuse_weight = value,
+        ScoringField::ProviderMatchWeight => settings.provider_match_weight = value,
+        ScoringField::WalletDestinationWeight => settings.wallet_destination_weight = value,
+        ScoringField::PricePlausibilityWeight => settings.price_plausibility_weight = value,
+        ScoringField::FeePlausibilityWeight => settings.fee_plausibility_weight = value,
+        ScoringField::ChangeWeight => settings.change_weight = value,
+        ScoringField::PendingWeight => settings.pending_weight = value,
         ScoringField::AmountToleranceSats => settings.amount_tolerance_sats = value,
         ScoringField::TimestampToleranceHours => {
             settings.timestamp_tolerance_hours = value;

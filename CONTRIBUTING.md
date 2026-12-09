@@ -1102,8 +1102,9 @@ entry under `src/data/migrations/`.
 | 20 | `0020_provider_brand_colors.sql` | data backfill |
 | 21 | `0021_flow_indexes.sql` | read-path indexes |
 | 22 | `0022_exchange_transactions_btc_fee_sats.sql` | data backfill + triggers |
+| 23 | `0023_reconciliation_views.sql` | read-only views |
 
-The current `CURRENT_SCHEMA_VERSION` is `22`.
+The current `CURRENT_SCHEMA_VERSION` is `23`.
 
 #### 6.6 Browser-local SQLite (web Local mode)
 
@@ -1400,7 +1401,7 @@ migration chain, the current schema, and foreign keys. Both upgrade older
 schemas through the same migration list and reject newer schemas. The operation
 is a portable cross-target backup, not a backend preference migration; see
 Section 6.7 and [`docs/architecture.md`](docs/architecture.md). A database at
-`CURRENT_SCHEMA_VERSION = 22` has these tables:
+`CURRENT_SCHEMA_VERSION = 23` has these tables:
 
 | Table | Purpose | Reference rows |
 | --- | --- | --- |
@@ -1417,6 +1418,12 @@ Section 6.7 and [`docs/architecture.md`](docs/architecture.md). A database at
 | `exchange_accounts` | Imported ledger accounts | none |
 | `exchange_transactions` | Imported ledger rows | none |
 | `fiat_exchange_rates` | Cached Frankfurter rates | none |
+
+Version 23 also adds seven read-only views: `v_address_owner_role`,
+`v_transaction_input_roles`, `v_transaction_output_roles`,
+`v_transaction_flow`, `v_exchange_ledger_enriched`,
+`v_exchange_account_counterparties`, and `v_exchange_ledger_price`. They hold no
+rows; [`docs/DATABASE.md`](docs/DATABASE.md) documents their columns.
 
 Important invariants live in the migrations and are tested there:
 

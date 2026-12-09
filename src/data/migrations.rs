@@ -135,6 +135,10 @@ pub(crate) const MIGRATIONS: &[(&str, Migration)] = &[
             "migrations/0022_exchange_transactions_btc_fee_sats.sql"
         )),
     ),
+    (
+        "0023_reconciliation_views",
+        Migration::Sql(include_str!("migrations/0023_reconciliation_views.sql")),
+    ),
 ];
 /// `user_version` of a database with every migration applied.
 pub(crate) const CURRENT_SCHEMA_VERSION: i32 = MIGRATIONS.len() as i32;
@@ -278,10 +282,28 @@ mod tests {
             .collect::<Result<_, _>>()
             .unwrap()
     }
+    fn view_names(connection: &Connection) -> Vec<String> {
+        connection
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'view' ORDER BY name")
+            .unwrap() // allow-unwrap: test setup.
+            .query_map([], |row| row.get(0))
+            .unwrap() // allow-unwrap: test setup.
+            .collect::<Result<_, _>>()
+            .unwrap() // allow-unwrap: test setup.
+    }
+    const RECONCILIATION_VIEWS: [&str; 7] = [
+        "v_address_owner_role",
+        "v_exchange_account_counterparties",
+        "v_exchange_ledger_enriched",
+        "v_exchange_ledger_price",
+        "v_transaction_flow",
+        "v_transaction_input_roles",
+        "v_transaction_output_roles",
+    ];
     #[test]
     fn fresh_database_applies_every_migration() {
-        let database = Database::open_in_memory().unwrap();
-        let connection = database.connection().unwrap();
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let connection = database.connection().unwrap(); // allow-unwrap: test setup.
         assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
         let tables = table_names(&connection);
         for table in [
@@ -305,6 +327,12 @@ mod tests {
             );
         }
         assert!(!tables.iter().any(|name| name == "hello_world"));
+        assert_eq!(view_names(&connection), RECONCILIATION_VIEWS);
+        for view in RECONCILIATION_VIEWS {
+            let sql = format!("SELECT COUNT(*) FROM {view}"); // allow-sql-format: fixed allowlist.
+            let count: i64 = connection.query_row(&sql, [], |row| row.get(0)).unwrap(); // allow-unwrap: test setup.
+            assert_eq!(count, 0, "view {view} should query");
+        }
     }
     #[test]
     fn migration_names_are_numbered_from_one() {
@@ -333,7 +361,7 @@ mod tests {
         assert_eq!(MIGRATIONS[0].0, "0001_setting");
         assert_eq!(
             MIGRATIONS[MIGRATIONS.len() - 1].0,
-            "0022_exchange_transactions_btc_fee_sats",
+            "0023_reconciliation_views",
         );
         assert_eq!(CURRENT_SCHEMA_VERSION, MIGRATIONS.len() as i32);
     }
@@ -798,6 +826,47 @@ mod tests {
             prices > 290_000,
             "unexpectedly few imported prices: {prices}"
         );
+    }
+    #[test]
+    fn reconciliation_views_upgrade_from_schema_22_without_losing_data() {
+        let mut connection = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        apply_sql_through(&connection, 22);
+        stamp(&connection, 22);
+        connection
+            .execute(
+                "INSERT INTO setting (key, value) VALUES ('theme', 'forest')",
+                [],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        connection
+            .execute(
+                "INSERT INTO addresses (
+                    address,
+                    chain_funded_txo_count, chain_funded_txo_sum, chain_spent_txo_count,
+                    chain_spent_txo_sum, chain_tx_count,
+                    mempool_funded_txo_count, mempool_funded_txo_sum, mempool_spent_txo_count,
+                    mempool_spent_txo_sum, mempool_tx_count, description
+                 ) VALUES ('bc1qupgrade', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'Before views')",
+                [],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
+        assert_eq!(view_names(&connection), RECONCILIATION_VIEWS);
+        let theme: String = connection
+            .query_row("SELECT value FROM setting WHERE key = 'theme'", [], |row| {
+                row.get(0)
+            })
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(theme, "forest");
+        let description: String = connection
+            .query_row(
+                "SELECT description FROM addresses WHERE address = 'bc1qupgrade'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(description, "Before views");
     }
     #[test]
     fn partially_migrated_database_resumes_without_losing_data() {

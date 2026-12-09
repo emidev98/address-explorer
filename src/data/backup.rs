@@ -11,7 +11,7 @@ use super::DatabaseError;
 use rusqlite::Connection;
 #[cfg(not(target_arch = "wasm32"))]
 use rusqlite::MAIN_DB;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Tables every Address Explorer database must contain.
 pub(crate) const APPLICATION_TABLES: [&str; 13] = [
@@ -148,12 +148,58 @@ pub fn validate_current_schema(connection: &Connection) -> Result<(), DatabaseEr
             missing.join(", ")
         )));
     }
+    validate_views(connection)?;
+    Ok(())
+}
+
+/// Canonical `(name, sql)` pairs of every required view.
+fn view_objects(
+    connection: &Connection,
+) -> Result<HashSet<(String, Option<String>)>, DatabaseError> {
+    Ok(schema_objects(connection)?
+        .into_iter()
+        .filter(|object| object.0 == "view")
+        .map(|object| (object.1, object.3))
+        .collect())
+}
+
+/// Compare the live views with the canonical views of the current schema.
+/// Missing, altered, and extra views are rejected; extra non-view objects are
+/// still tolerated so the legacy `hello_world` table keeps working.
+fn validate_views(connection: &Connection) -> Result<(), DatabaseError> {
+    let expected = super::migrations::expected_schema(CURRENT_SCHEMA_VERSION)?;
+    let expected_views = view_objects(&expected)?;
+    let actual_views = view_objects(connection)?;
+    let actual_by_name = actual_views
+        .iter()
+        .map(|(name, sql)| (name.as_str(), sql.as_ref()))
+        .collect::<HashMap<_, _>>();
+    for (name, sql) in &expected_views {
+        let Some(actual_sql) = actual_by_name.get(name.as_str()) else {
+            return Err(DatabaseError::new(format!(
+                "the database is missing required view {name}"
+            )));
+        };
+        if *actual_sql != sql.as_ref() {
+            return Err(DatabaseError::new(format!(
+                "the view {name} differs from the canonical schema"
+            )));
+        }
+    }
+    if let Some((name, _)) = actual_views
+        .iter()
+        .find(|(name, _)| !expected_views.iter().any(|(expected, _)| expected == name))
+    {
+        return Err(DatabaseError::new(format!(
+            "the database contains an unexpected view {name}"
+        )));
+    }
     Ok(())
 }
 
 /// Compare an untrusted backup's schema with the canonical schema for its
-/// declared `user_version`. Reject extra objects, missing objects, views,
-/// virtual tables, and altered SQL.
+/// declared `user_version`. Reject extra objects, missing objects, altered
+/// views, virtual tables, and altered SQL.
 pub fn validate_source_schema(connection: &Connection) -> Result<(), DatabaseError> {
     let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let expected = super::migrations::expected_schema(version)?;
@@ -277,7 +323,7 @@ fn schema_objects(connection: &Connection) -> Result<HashSet<SchemaObject>, Data
         })?
         .collect::<Result<HashSet<_>, _>>()?;
     for object in &objects {
-        if !matches!(object.0.as_str(), "table" | "index" | "trigger") {
+        if !matches!(object.0.as_str(), "table" | "index" | "trigger" | "view") {
             return Err(DatabaseError::new(format!(
                 "the backup contains unsupported schema object type {}",
                 object.0
@@ -720,6 +766,48 @@ mod tests {
         view.execute_batch("CREATE VIEW attacker_view AS SELECT address FROM addresses")
             .unwrap(); // allow-unwrap: test setup.
         assert!(validate_source_schema(&view).is_err());
+    }
+
+    #[test]
+    fn current_schema_accepts_canonical_views_and_rejects_changes() {
+        let mut connection = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        connection
+            .pragma_update(None, "foreign_keys", true)
+            .unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+        validate_current_schema(&connection).unwrap(); // allow-unwrap: test setup.
+
+        connection
+            .execute_batch("CREATE TABLE hello_world (id INTEGER PRIMARY KEY)")
+            .unwrap(); // allow-unwrap: test setup.
+        validate_current_schema(&connection).unwrap(); // allow-unwrap: test setup.
+
+        connection
+            .execute_batch("CREATE VIEW attacker_view AS SELECT address FROM addresses")
+            .unwrap(); // allow-unwrap: test setup.
+        assert!(validate_current_schema(&connection)
+            .unwrap_err() // allow-unwrap: test setup.
+            .to_string()
+            .contains("unexpected view"));
+        connection.execute_batch("DROP VIEW attacker_view").unwrap(); // allow-unwrap: test setup.
+
+        connection
+            .execute_batch("DROP VIEW v_exchange_ledger_price")
+            .unwrap(); // allow-unwrap: test setup.
+        assert!(validate_current_schema(&connection)
+            .unwrap_err() // allow-unwrap: test setup.
+            .to_string()
+            .contains("missing required view"));
+        connection
+            .execute_batch(
+                "CREATE VIEW v_exchange_ledger_price AS
+                 SELECT id AS transaction_id FROM exchange_transactions",
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert!(validate_current_schema(&connection)
+            .unwrap_err() // allow-unwrap: test setup.
+            .to_string()
+            .contains("differs from the canonical schema"));
     }
 
     #[test]

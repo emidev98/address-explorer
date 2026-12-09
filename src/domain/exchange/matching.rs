@@ -2,9 +2,8 @@
 //! On-chain reconciliation scoring for exchange ledger rows.
 //!
 //! The module is pure: callers provide one exchange ledger row and the cached
-//! confirmed on-chain transactions, and receive either scored candidates or
-//! the result of an automatic match. No database, clock, or network access
-//! happens here.
+//! on-chain transactions, and receive either scored candidates or the result
+//! of an automatic match. No database, clock, or network access happens here.
 //!
 //! # Scoring
 //!
@@ -17,6 +16,9 @@
 //! - timestamp proximity;
 //! - the flow direction expected for a withdrawal or deposit;
 //! - the transaction shape (CoinJoin and batch transactions are penalized);
+//! - a validated counterparty and its reuse on the account;
+//! - provider ownership, a local wallet destination, and change;
+//! - fiat-price and fee plausibility, and whether the candidate is confirmed;
 //! - whether the candidate is already linked to another ledger row;
 //! - ambiguity when the best candidate is close to the second best.
 //!
@@ -33,7 +35,10 @@
 //! 2. Exactly one unclaimed candidate has strong amount/date evidence: the
 //!    direction must match the exchange transaction type, the best amount
 //!    score must reach `MIN_AMOUNT_EVIDENCE`, and the timestamp score must
-//!    reach `MIN_TIMESTAMP_EVIDENCE`.
+//!    reach `MIN_TIMESTAMP_EVIDENCE`. A present counterparty adds an
+//!    ownership/familiarity gate, and an unfamiliar external counterparty
+//!    needs `MIN_TIMESTAMP_EVIDENCE_STRONG`. Pending candidates need the same
+//!    stronger amount and time floor.
 //!
 //! Amount/date matching is one-to-one. A transaction claimed by another row is
 //! skipped unless either row is marked as an intentional duplicate. A valid
@@ -43,8 +48,7 @@ use super::{
     OnChainLinkSource,
 };
 use crate::domain::civil_time;
-use crate::domain::flow::is_spendable_output;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 /// Base-score gap that counts as a fully separated best candidate.
 const AMBIGUITY_MARGIN: f64 = 0.08;
 const SECONDS_PER_HOUR: f64 = 60.0 * 60.0;
@@ -56,6 +60,8 @@ const TIMESTAMP_CUTOFF_MULTIPLIER: f64 = 3.0;
 const MIN_AMOUNT_EVIDENCE: f64 = 0.5;
 /// Minimum timestamp score for automatic amount/date matching.
 const MIN_TIMESTAMP_EVIDENCE: f64 = 0.25;
+/// An unfamiliar external counterparty needs a closer timestamp.
+const MIN_TIMESTAMP_EVIDENCE_STRONG: f64 = 0.5;
 const DIRECTION_SCORE_FULL: f64 = 1.0;
 const DIRECTION_SCORE_PARTIAL: f64 = 0.75;
 const COINJOIN_PENALTY: f64 = 0.45;
@@ -64,9 +70,17 @@ const COINJOIN_MIN_OUTPUTS: usize = 5;
 const COINJOIN_MIN_EQUAL_OUTPUTS: usize = 3;
 const BATCH_MIN_OUTPUTS: usize = 10;
 const BATCH_PENALTY: f64 = 0.15;
+const CONSOLIDATION_PENALTY: f64 = 0.15;
 /// Manual/weak candidates never reach a perfect score.
 const MAX_WEAK_LIKELINESS: f64 = 0.999;
 const SCORE_SCALE: f64 = 1_000.0;
+/// Owner class of one transaction input or output address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressRole {
+    LocalWallet,
+    LocalExchange,
+    External,
+}
 /// One input of a cached on-chain transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OnChainInput {
@@ -75,6 +89,10 @@ pub struct OnChainInput {
     pub value: i64,
     /// Address that owns the spent previous output, when known.
     pub address: Option<String>,
+    /// Owner class of the address.
+    pub role: AddressRole,
+    /// Exchange provider of a local exchange address.
+    pub provider_id: Option<i64>,
 }
 /// One output of a cached on-chain transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,19 +103,47 @@ pub struct OnChainOutput {
     pub address: Option<String>,
     /// Mempool script type such as `v0_p2wpkh` or `op_return`.
     pub scriptpubkey_type: String,
+    /// Owner class of the address.
+    pub role: AddressRole,
+    /// Exchange provider of a local exchange address.
+    pub provider_id: Option<i64>,
 }
 /// Cached on-chain transaction prepared for scoring.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OnChainTransaction {
+    pub transaction_id: i64,
     pub txid: String,
     /// Network fee in satoshis.
     pub fee_sats: i64,
     /// Confirmation time as a Unix timestamp in seconds.
     pub block_time: i64,
+    /// `block_time`, or the sync time for a pending transaction.
+    pub relevant_time: i64,
+    /// Whether the transaction is confirmed.
+    pub confirmed: bool,
+    /// Fee rate in satoshis per virtual byte.
+    pub fee_rate_sat_vb: Option<f64>,
+    pub input_count: usize,
+    pub output_count: usize,
+    pub max_equal_outputs: usize,
+    pub wallet_received_sats: i64,
+    pub wallet_spent_sats: i64,
+    pub exchange_received_sats: i64,
+    pub exchange_spent_sats: i64,
+    pub external_received_sats: i64,
+    pub external_spent_sats: i64,
+    pub change_address_count: usize,
     pub inputs: Vec<OnChainInput>,
     pub outputs: Vec<OnChainOutput>,
-    /// Locally tracked addresses that appear in this transaction.
+    /// Locally owned addresses that appear in this transaction.
     pub local_addresses: Vec<String>,
+}
+impl OnChainTransaction {
+    /// Net movement across locally owned wallet addresses.
+    pub fn known_movement_sats(&self) -> i64 {
+        self.wallet_received_sats
+            .saturating_sub(self.wallet_spent_sats)
+    }
 }
 /// One scored on-chain candidate.
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +169,27 @@ pub struct OnChainLinkCandidate {
     pub fee_sats: i64,
     /// Confirmation time as a Unix timestamp in seconds.
     pub block_time: i64,
+    /// The ledger row's counterparty address, when present.
+    pub counterparty_address: Option<String>,
+    /// The ledger row's counterparty is an address of this transaction on the
+    /// expected side.
+    pub counterparty_match: bool,
+    /// The counterparty is owned by the account or its provider.
+    pub counterparty_owned: bool,
+    /// An input or output belongs to the account's provider.
+    pub provider_match: bool,
+    /// A withdrawal pays one of the local wallet addresses.
+    pub wallet_destination: bool,
+    /// Every output stays with the same owner (a sweep).
+    pub consolidation: bool,
+    /// An output returns to an input address.
+    pub change: bool,
+    /// Whether the candidate is confirmed.
+    pub confirmed: bool,
+    /// Relative fiat-price error of the ledger row, when known.
+    pub price_deviation: Option<f64>,
+    /// Actual fee divided by the implied fee, for withdrawals.
+    pub fee_ratio: Option<f64>,
     scores: Scores,
     base_likeliness: f64,
     ambiguity: f64,
@@ -163,6 +230,21 @@ impl OnChainClaims {
     fn blocks(&self, txid: &str, allow_shared: bool) -> bool {
         self.claimed.contains(txid) && !allow_shared && !self.shareable.contains(txid)
     }
+}
+/// Ledger-side context for one matching pass.
+#[derive(Debug, Clone)]
+pub struct MatchContext<'a> {
+    pub scoring: &'a OnChainLinkScoringSettings,
+    pub claims: &'a OnChainClaims,
+    /// Provider of the account that owns the ledger row.
+    pub provider_id: Option<i64>,
+    /// Checksum-validated counterparty address of the ledger row.
+    pub counterparty: Option<&'a str>,
+    /// How often this account used the counterparty for this transaction type.
+    pub counterparty_seen: u32,
+    /// Relative fiat-price error of the ledger row, when known.
+    pub price_deviation: Option<f64>,
+    pub linked_at: i64,
 }
 /// Result of matching one exchange row against the cached chain data.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -213,16 +295,6 @@ pub fn is_on_chain_linkable(tx_type: ExchangeTxType) -> bool {
         ExchangeTxType::Withdrawal | ExchangeTxType::Deposit
     )
 }
-#[derive(Debug, Clone)]
-struct Flow {
-    local_received_sats: i64,
-    local_spent_sats: i64,
-    external_output_sats: i64,
-    local_output_values: Vec<i64>,
-    local_input_values: Vec<i64>,
-    external_output_values: Vec<i64>,
-    known_movement_sats: i64,
-}
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct Scores {
     hash: f64,
@@ -233,6 +305,14 @@ struct Scores {
     direction: f64,
     tx_shape: f64,
     unmatched: f64,
+    counterparty: f64,
+    counterparty_reuse: f64,
+    provider_match: f64,
+    wallet_destination: f64,
+    price_plausibility: f64,
+    fee_plausibility: f64,
+    change: f64,
+    pending: f64,
 }
 impl Scores {
     fn amount_evidence(self) -> f64 {
@@ -285,71 +365,68 @@ fn timestamp_tolerance_seconds(scoring: &OnChainLinkScoringSettings) -> f64 {
 fn timestamp_cutoff_seconds(scoring: &OnChainLinkScoringSettings) -> f64 {
     timestamp_tolerance_seconds(scoring) * TIMESTAMP_CUTOFF_MULTIPLIER
 }
-fn flow(tx: &OnChainTransaction) -> Flow {
-    let local: HashSet<&str> = tx.local_addresses.iter().map(String::as_str).collect();
-    let mut local_received_sats: i64 = 0;
-    let mut local_spent_sats: i64 = 0;
-    let mut external_output_sats: i64 = 0;
-    let mut local_output_values = Vec::new();
-    let mut local_input_values = Vec::new();
-    let mut external_output_values = Vec::new();
-    for output in &tx.outputs {
-        if !is_spendable_output(
-            output.value,
-            &output.scriptpubkey_type,
-            output.address.as_deref(),
-        ) {
-            continue;
-        }
-        let address = output.address.as_deref().unwrap_or_default();
-        if local.contains(address) {
-            local_output_values.push(output.value);
-            local_received_sats = local_received_sats.saturating_add(output.value);
-        } else {
-            external_output_values.push(output.value);
-            external_output_sats = external_output_sats.saturating_add(output.value);
-        }
+/// Inclusive time window around one ledger timestamp that can still match.
+pub fn candidate_window(timestamp: i64, scoring: &OnChainLinkScoringSettings) -> (i64, i64) {
+    let cutoff = timestamp_cutoff_seconds(&scoring.normalized());
+    if !cutoff.is_finite() {
+        return (timestamp, timestamp);
     }
-    for input in &tx.inputs {
-        let Some(address) = input.address.as_deref() else {
-            continue;
-        };
-        if input.value <= 0 {
-            continue;
-        }
-        if local.contains(address) {
-            local_input_values.push(input.value);
-            local_spent_sats = local_spent_sats.saturating_add(input.value);
-        }
-    }
-    Flow {
-        local_received_sats,
-        local_spent_sats,
-        external_output_sats,
-        local_output_values,
-        local_input_values,
-        external_output_values,
-        known_movement_sats: local_received_sats.saturating_sub(local_spent_sats),
-    }
+    let cutoff = cutoff.round() as i64;
+    (
+        timestamp.saturating_sub(cutoff),
+        timestamp.saturating_add(cutoff),
+    )
 }
-fn direction_values(tx_type: ExchangeTxType, flow: &Flow) -> Vec<i64> {
-    let mut values = if tx_type == ExchangeTxType::Deposit {
-        vec![flow.external_output_sats]
-    } else {
-        vec![flow.local_received_sats]
+/// Ledger fee in satoshis when the fee is denominated in BTC/XBT.
+fn ledger_fee_sats(tx: &ExchangeTransaction) -> i64 {
+    let is_bitcoin = tx
+        .fee_currency
+        .as_deref()
+        .is_some_and(super::csv::is_bitcoin_currency);
+    if !is_bitcoin {
+        return 0;
+    }
+    tx.fee
+        .filter(|fee| fee.is_finite())
+        .map(|fee| absolute_sats(fee.round() as i64))
+        .unwrap_or(0)
+}
+fn direction_values(tx_type: ExchangeTxType, on_chain: &OnChainTransaction) -> Vec<i64> {
+    let mut values = match tx_type {
+        ExchangeTxType::Withdrawal => vec![
+            on_chain.external_received_sats,
+            on_chain.wallet_received_sats,
+        ],
+        ExchangeTxType::Deposit => vec![
+            on_chain.external_received_sats,
+            on_chain.exchange_received_sats,
+        ],
+        _ => Vec::new(),
     };
-    values.extend(if tx_type == ExchangeTxType::Deposit {
-        flow.external_output_values.iter().copied()
-    } else {
-        flow.local_output_values.iter().copied()
-    });
+    values.extend(
+        on_chain
+            .outputs
+            .iter()
+            .filter(|output| match tx_type {
+                ExchangeTxType::Withdrawal => output.role != AddressRole::LocalExchange,
+                ExchangeTxType::Deposit => output.role != AddressRole::LocalWallet,
+                _ => false,
+            })
+            .map(|output| output.value),
+    );
     values
 }
-fn comparable_amounts(tx_type: ExchangeTxType, flow: &Flow) -> Vec<i64> {
-    let mut values = vec![absolute_sats(flow.known_movement_sats)];
-    values.extend(flow.local_output_values.iter().copied());
-    values.extend(flow.local_input_values.iter().copied());
-    values.extend(direction_values(tx_type, flow));
+fn comparable_amounts(tx_type: ExchangeTxType, on_chain: &OnChainTransaction) -> Vec<i64> {
+    let mut values = vec![
+        absolute_sats(on_chain.known_movement_sats()),
+        on_chain.wallet_received_sats,
+        on_chain.wallet_spent_sats,
+        on_chain.exchange_received_sats,
+        on_chain.exchange_spent_sats,
+        on_chain.external_received_sats,
+        on_chain.external_spent_sats,
+    ];
+    values.extend(direction_values(tx_type, on_chain));
     values.into_iter().filter(|value| *value >= 0).collect()
 }
 fn best_delta(exchange_amount: i64, values: &[i64]) -> Option<i64> {
@@ -370,8 +447,7 @@ fn amount_score(delta: Option<i64>, tolerance: f64) -> f64 {
 }
 fn amount_scores(
     tx: &ExchangeTransaction,
-    flow: &Flow,
-    on_chain_fee_sats: i64,
+    on_chain: &OnChainTransaction,
     scoring: &OnChainLinkScoringSettings,
 ) -> AmountScores {
     if !super::csv::is_bitcoin_currency(&tx.currency) {
@@ -381,21 +457,39 @@ fn amount_scores(
     if exchange_amount == 0 {
         return AmountScores::default();
     }
-    let amount_delta = best_delta(exchange_amount, &comparable_amounts(tx.tx_type, flow));
-    let payment_delta = best_delta(exchange_amount, &direction_values(tx.tx_type, flow));
-    let mut fee_values = direction_values(tx.tx_type, flow);
-    fee_values.push(absolute_sats(flow.known_movement_sats));
-    let fee_values = fee_values
-        .into_iter()
-        .flat_map(|value| {
-            [
-                value,
-                value.saturating_add(on_chain_fee_sats),
-                value.saturating_sub(on_chain_fee_sats),
+    let amount_delta = best_delta(exchange_amount, &comparable_amounts(tx.tx_type, on_chain));
+    let payment_delta = best_delta(exchange_amount, &direction_values(tx.tx_type, on_chain));
+    let fee = ledger_fee_sats(tx);
+    let fee_values = match tx.tx_type {
+        ExchangeTxType::Withdrawal => {
+            let spent_without_change = on_chain
+                .exchange_spent_sats
+                .saturating_sub(on_chain.exchange_received_sats);
+            let destination = if on_chain.external_received_sats > 0 {
+                on_chain.external_received_sats
+            } else {
+                on_chain.wallet_received_sats
+            };
+            vec![
+                spent_without_change.saturating_sub(on_chain.fee_sats),
+                destination.saturating_sub(on_chain.fee_sats),
             ]
-        })
-        .filter(|value| *value >= 0)
-        .collect::<Vec<_>>();
+        }
+        ExchangeTxType::Deposit => {
+            let spent_without_change = on_chain
+                .wallet_spent_sats
+                .saturating_sub(on_chain.wallet_received_sats)
+                .saturating_sub(on_chain.fee_sats);
+            vec![
+                spent_without_change.saturating_sub(fee),
+                on_chain
+                    .external_received_sats
+                    .saturating_add(on_chain.exchange_received_sats)
+                    .saturating_sub(fee),
+            ]
+        }
+        _ => Vec::new(),
+    };
     let fee_delta = best_delta(exchange_amount, &fee_values);
     let best_delta = [amount_delta, payment_delta, fee_delta]
         .into_iter()
@@ -408,24 +502,86 @@ fn amount_scores(
         fee_adjusted: amount_score(fee_delta, scoring.amount_tolerance_sats),
     }
 }
-fn direction_score(tx_type: ExchangeTxType, flow: &Flow) -> f64 {
+fn same_provider_exchange_spent(on_chain: &OnChainTransaction, provider_id: Option<i64>) -> i64 {
+    let Some(provider_id) = provider_id else {
+        return 0;
+    };
+    on_chain
+        .inputs
+        .iter()
+        .filter(|input| {
+            input.role == AddressRole::LocalExchange && input.provider_id == Some(provider_id)
+        })
+        .fold(0_i64, |total, input| total.saturating_add(input.value))
+}
+fn direction_score(
+    tx_type: ExchangeTxType,
+    on_chain: &OnChainTransaction,
+    provider_id: Option<i64>,
+) -> f64 {
     match tx_type {
-        ExchangeTxType::Withdrawal if flow.local_received_sats > 0 => {
-            if flow.known_movement_sats > 0 {
-                DIRECTION_SCORE_FULL
-            } else {
-                DIRECTION_SCORE_PARTIAL
-            }
+        ExchangeTxType::Withdrawal if same_provider_exchange_spent(on_chain, provider_id) > 0 => {
+            DIRECTION_SCORE_FULL
         }
-        ExchangeTxType::Deposit if flow.local_spent_sats > 0 => {
-            if flow.known_movement_sats < 0 {
-                DIRECTION_SCORE_FULL
-            } else {
-                DIRECTION_SCORE_PARTIAL
-            }
+        ExchangeTxType::Withdrawal if on_chain.wallet_received_sats > 0 => DIRECTION_SCORE_PARTIAL,
+        ExchangeTxType::Withdrawal if on_chain.exchange_spent_sats > 0 => 0.4,
+        ExchangeTxType::Withdrawal if on_chain.external_received_sats > 0 => 0.5,
+        ExchangeTxType::Deposit
+            if on_chain.wallet_spent_sats > 0 && on_chain.external_received_sats > 0 =>
+        {
+            DIRECTION_SCORE_FULL
+        }
+        ExchangeTxType::Deposit if on_chain.wallet_spent_sats > 0 => DIRECTION_SCORE_PARTIAL,
+        ExchangeTxType::Deposit
+            if on_chain.external_spent_sats > 0 && on_chain.exchange_received_sats > 0 =>
+        {
+            0.5
         }
         _ => 0.0,
     }
+}
+fn counterparty_matches(
+    tx_type: ExchangeTxType,
+    on_chain: &OnChainTransaction,
+    counterparty: Option<&str>,
+) -> bool {
+    let Some(counterparty) = counterparty else {
+        return false;
+    };
+    match tx_type {
+        ExchangeTxType::Withdrawal => on_chain
+            .outputs
+            .iter()
+            .any(|output| output.address.as_deref() == Some(counterparty)),
+        ExchangeTxType::Deposit => on_chain
+            .inputs
+            .iter()
+            .any(|input| input.address.as_deref() == Some(counterparty)),
+        _ => false,
+    }
+}
+fn provider_matches(on_chain: &OnChainTransaction, provider_id: Option<i64>) -> bool {
+    let Some(provider_id) = provider_id else {
+        return false;
+    };
+    on_chain
+        .inputs
+        .iter()
+        .any(|input| input.provider_id == Some(provider_id))
+        || on_chain
+            .outputs
+            .iter()
+            .any(|output| output.provider_id == Some(provider_id))
+}
+fn wallet_destination(tx_type: ExchangeTxType, on_chain: &OnChainTransaction) -> bool {
+    tx_type == ExchangeTxType::Withdrawal
+        && on_chain
+            .outputs
+            .iter()
+            .any(|output| output.role == AddressRole::LocalWallet)
+}
+fn is_consolidation(on_chain: &OnChainTransaction) -> bool {
+    on_chain.external_received_sats == 0 && on_chain.wallet_received_sats == 0
 }
 fn timestamp_scores(
     tx: &ExchangeTransaction,
@@ -443,27 +599,11 @@ fn timestamp_scores(
     let ratio = delta as f64 / tolerance;
     (delta, (-0.5 * ratio * ratio).exp())
 }
-fn tx_shape_score(on_chain: &OnChainTransaction) -> f64 {
-    let outputs = on_chain
-        .outputs
-        .iter()
-        .filter(|output| {
-            is_spendable_output(
-                output.value,
-                &output.scriptpubkey_type,
-                output.address.as_deref(),
-            )
-        })
-        .collect::<Vec<_>>();
-    let mut counts = HashMap::new();
-    for output in &outputs {
-        *counts.entry(output.value).or_insert(0_usize) += 1;
-    }
-    let largest = counts.values().copied().max().unwrap_or(0);
-    let coinjoin = on_chain.inputs.len() >= COINJOIN_MIN_INPUTS
-        && outputs.len() >= COINJOIN_MIN_OUTPUTS
-        && largest >= COINJOIN_MIN_EQUAL_OUTPUTS;
-    let batch = outputs.len() >= BATCH_MIN_OUTPUTS;
+fn tx_shape_score(on_chain: &OnChainTransaction, consolidation: bool) -> f64 {
+    let coinjoin = on_chain.input_count >= COINJOIN_MIN_INPUTS
+        && on_chain.output_count >= COINJOIN_MIN_OUTPUTS
+        && on_chain.max_equal_outputs >= COINJOIN_MIN_EQUAL_OUTPUTS;
+    let batch = on_chain.output_count >= BATCH_MIN_OUTPUTS;
     let mut score = 1.0;
     if coinjoin {
         score -= COINJOIN_PENALTY;
@@ -471,10 +611,14 @@ fn tx_shape_score(on_chain: &OnChainTransaction) -> f64 {
     if batch {
         score -= BATCH_PENALTY;
     }
+    if consolidation {
+        score -= CONSOLIDATION_PENALTY;
+    }
     clamp01(score)
 }
 fn weighted_score(
     has_tx_hash: bool,
+    has_counterparty: bool,
     scoring: &OnChainLinkScoringSettings,
     scores: Scores,
     ambiguity: Option<f64>,
@@ -507,6 +651,34 @@ fn weighted_score(
     add(scoring.direction_weight, scores.direction, true);
     add(scoring.tx_shape_weight, scores.tx_shape, true);
     add(scoring.unmatched_weight, scores.unmatched, true);
+    add(
+        scoring.counterparty_weight,
+        scores.counterparty,
+        has_counterparty,
+    );
+    add(
+        scoring.counterparty_reuse_weight,
+        scores.counterparty_reuse,
+        has_counterparty,
+    );
+    add(scoring.provider_match_weight, scores.provider_match, true);
+    add(
+        scoring.wallet_destination_weight,
+        scores.wallet_destination,
+        true,
+    );
+    add(
+        scoring.price_plausibility_weight,
+        scores.price_plausibility,
+        true,
+    );
+    add(
+        scoring.fee_plausibility_weight,
+        scores.fee_plausibility,
+        true,
+    );
+    add(scoring.change_weight, scores.change, true);
+    add(scoring.pending_weight, scores.pending, true);
     add(
         scoring.ambiguity_weight,
         ambiguity.unwrap_or(0.0),
@@ -553,23 +725,82 @@ fn search_blob(candidate: &OnChainLinkCandidate) -> String {
         candidate.local_addresses.join(" "),
     )
 }
+fn fee_plausibility_score(ratio: f64) -> f64 {
+    if !ratio.is_finite() || ratio <= 0.0 {
+        return 0.0;
+    }
+    if (0.5..=2.0).contains(&ratio) {
+        return 1.0;
+    }
+    if ratio < 0.5 {
+        return clamp01((ratio - 0.25) / 0.25);
+    }
+    clamp01((4.0 - ratio) / 2.0)
+}
+fn counterparty_owned(
+    tx_type: ExchangeTxType,
+    on_chain: &OnChainTransaction,
+    counterparty: Option<&str>,
+    provider_id: Option<i64>,
+) -> bool {
+    let Some(counterparty) = counterparty else {
+        return false;
+    };
+    let owned = |role: AddressRole, provider: Option<i64>| {
+        role == AddressRole::LocalWallet
+            || (role == AddressRole::LocalExchange && provider == provider_id)
+    };
+    match tx_type {
+        ExchangeTxType::Withdrawal => on_chain.outputs.iter().any(|output| {
+            output.address.as_deref() == Some(counterparty)
+                && owned(output.role, output.provider_id)
+        }),
+        ExchangeTxType::Deposit => on_chain.inputs.iter().any(|input| {
+            input.address.as_deref() == Some(counterparty) && owned(input.role, input.provider_id)
+        }),
+        _ => false,
+    }
+}
 fn score_candidate(
     tx: &ExchangeTransaction,
     tx_hash: Option<&str>,
     on_chain: &OnChainTransaction,
-    scoring: &OnChainLinkScoringSettings,
+    ctx: &MatchContext<'_>,
     is_linked: bool,
 ) -> OnChainLinkCandidate {
-    let flow = flow(on_chain);
     let hash_score = if tx_hash.is_some_and(|hash| txid_matches(hash, &on_chain.txid)) {
         1.0
     } else {
         0.0
     };
-    let amounts = amount_scores(tx, &flow, on_chain.fee_sats, scoring);
-    let (timestamp_delta, timestamp) = timestamp_scores(tx, on_chain, scoring);
-    let direction = direction_score(tx.tx_type, &flow);
-    let shape = tx_shape_score(on_chain);
+    let amounts = amount_scores(tx, on_chain, ctx.scoring);
+    let (timestamp_delta, timestamp) = timestamp_scores(tx, on_chain, ctx.scoring);
+    let direction = direction_score(tx.tx_type, on_chain, ctx.provider_id);
+    let counterparty_match = counterparty_matches(tx.tx_type, on_chain, ctx.counterparty);
+    let counterparty_owned =
+        counterparty_owned(tx.tx_type, on_chain, ctx.counterparty, ctx.provider_id);
+    let provider_match = provider_matches(on_chain, ctx.provider_id);
+    let wallet_destination = wallet_destination(tx.tx_type, on_chain);
+    let consolidation = is_consolidation(on_chain);
+    let shape = tx_shape_score(on_chain, consolidation);
+    let price_plausibility = ctx
+        .price_deviation
+        .map(|deviation| 1.0 - (deviation / 0.10).min(1.0))
+        .unwrap_or(1.0);
+    let implied_fee = on_chain
+        .exchange_spent_sats
+        .saturating_sub(on_chain.exchange_received_sats)
+        .saturating_sub(on_chain.external_received_sats)
+        .saturating_sub(on_chain.wallet_received_sats);
+    let fee_ratio = (tx.tx_type == ExchangeTxType::Withdrawal && implied_fee > 0)
+        .then(|| on_chain.fee_sats as f64 / implied_fee as f64);
+    let fee_plausibility = fee_ratio.map(fee_plausibility_score).unwrap_or(1.0);
+    let change = if on_chain.change_address_count > 0 {
+        1.0
+    } else {
+        0.0
+    };
+    let pending = if on_chain.confirmed { 1.0 } else { 0.0 };
     let scores = Scores {
         hash: hash_score,
         amount: amounts.amount,
@@ -579,12 +810,33 @@ fn score_candidate(
         direction,
         tx_shape: shape,
         unmatched: if is_linked { 0.0 } else { 1.0 },
+        counterparty: if counterparty_match { 1.0 } else { 0.0 },
+        counterparty_reuse: if ctx.counterparty_seen >= 2 { 1.0 } else { 0.0 },
+        provider_match: if provider_match { 1.0 } else { 0.0 },
+        wallet_destination: if wallet_destination { 1.0 } else { 0.0 },
+        price_plausibility,
+        fee_plausibility,
+        change,
+        pending,
     };
-    let base_likeliness = weighted_score(tx_hash.is_some(), scoring, scores, None);
+    let has_counterparty = ctx.counterparty.is_some();
+    let base_likeliness = weighted_score(
+        tx_hash.is_some(),
+        has_counterparty,
+        ctx.scoring,
+        scores,
+        None,
+    );
     let source = source(scores);
     let likeliness = final_likeliness(
         source,
-        weighted_score(tx_hash.is_some(), scoring, scores, Some(1.0)),
+        weighted_score(
+            tx_hash.is_some(),
+            has_counterparty,
+            ctx.scoring,
+            scores,
+            Some(1.0),
+        ),
     );
     OnChainLinkCandidate {
         txid: on_chain.txid.clone(),
@@ -593,10 +845,20 @@ fn score_candidate(
         likeliness,
         amount_delta_sats: amounts.best_delta,
         timestamp_delta_seconds: timestamp_delta,
-        known_movement_sats: flow.known_movement_sats,
+        known_movement_sats: on_chain.known_movement_sats(),
         is_already_linked: is_linked,
         fee_sats: on_chain.fee_sats,
         block_time: on_chain.block_time,
+        counterparty_address: ctx.counterparty.map(str::to_string),
+        counterparty_match,
+        counterparty_owned,
+        provider_match,
+        wallet_destination,
+        consolidation,
+        change: on_chain.change_address_count > 0,
+        confirmed: on_chain.confirmed,
+        price_deviation: ctx.price_deviation,
+        fee_ratio,
         scores,
         base_likeliness,
         ambiguity: 1.0,
@@ -605,7 +867,7 @@ fn score_candidate(
 fn apply_ambiguity(
     tx: &ExchangeTransaction,
     candidates: &mut [OnChainLinkCandidate],
-    scoring: &OnChainLinkScoringSettings,
+    ctx: &MatchContext<'_>,
 ) {
     let has_tx_hash = tx
         .tx_hash
@@ -633,7 +895,13 @@ fn apply_ambiguity(
         } else {
             0.0
         };
-        let weighted = weighted_score(has_tx_hash, scoring, candidate.scores, Some(ambiguity));
+        let weighted = weighted_score(
+            has_tx_hash,
+            ctx.counterparty.is_some(),
+            ctx.scoring,
+            candidate.scores,
+            Some(ambiguity),
+        );
         candidate.ambiguity = ambiguity;
         candidate.likeliness = final_likeliness(candidate.source, weighted);
     }
@@ -664,18 +932,29 @@ fn sort_candidates(a: &OnChainLinkCandidate, b: &OnChainLinkCandidate) -> std::c
 /// likeliness, movement, fee, amount delta, and local addresses.
 ///
 /// Scoring happens before search filtering, so a candidate's confidence does
-/// not change while the user narrows the list.
+/// not change while the user narrows the list. `ctx` carries the validated
+/// counterparty and provider; an unfamiliar counterparty needs stronger time
+/// evidence to auto-match but still ranks here.
 pub fn candidates(
     tx: &ExchangeTransaction,
     on_chain: &[OnChainTransaction],
     search: &str,
-    scoring: &OnChainLinkScoringSettings,
+    ctx: &MatchContext<'_>,
     linked_txids: &HashSet<String>,
 ) -> Vec<OnChainLinkCandidate> {
     if !is_on_chain_linkable(tx.tx_type) {
         return Vec::new();
     }
-    let scoring = scoring.normalized();
+    let scoring = ctx.scoring.normalized();
+    let ctx = MatchContext {
+        scoring: &scoring,
+        claims: ctx.claims,
+        provider_id: ctx.provider_id,
+        counterparty: ctx.counterparty,
+        counterparty_seen: ctx.counterparty_seen,
+        price_deviation: ctx.price_deviation,
+        linked_at: ctx.linked_at,
+    };
     let tx_hash = normalized_txid(tx);
     let mut values = on_chain
         .iter()
@@ -684,12 +963,12 @@ pub fn candidates(
                 tx,
                 tx_hash.as_deref(),
                 candidate,
-                &scoring,
+                &ctx,
                 linked_txids.contains(&candidate.txid),
             )
         })
         .collect::<Vec<_>>();
-    apply_ambiguity(tx, &mut values, &scoring);
+    apply_ambiguity(tx, &mut values, &ctx);
     if !search.trim().is_empty() {
         let needle = search.trim().to_ascii_lowercase();
         values.retain(|candidate| {
@@ -700,6 +979,31 @@ pub fn candidates(
     }
     values.sort_by(sort_candidates);
     values
+}
+/// Whether one scored candidate is strong enough to link without a human.
+///
+/// A familiar or owned counterparty needs the normal amount/time floor. An
+/// unfamiliar external counterparty needs stronger timestamp evidence.
+fn auto_match_qualifies(candidate: &OnChainLinkCandidate, has_counterparty: bool) -> bool {
+    if candidate.source != OnChainLinkSource::AmountDate {
+        return false;
+    }
+    if !candidate.confirmed
+        && (candidate.scores.amount_evidence() < 0.6 || candidate.scores.timestamp < 0.5)
+    {
+        return false;
+    }
+    if !has_counterparty {
+        return true;
+    }
+    let owned = candidate.counterparty_owned
+        || candidate.scores.counterparty_reuse > 0.0
+        || candidate.provider_match
+        || candidate.wallet_destination;
+    if owned {
+        return true;
+    }
+    candidate.scores.timestamp >= MIN_TIMESTAMP_EVIDENCE_STRONG
 }
 fn link_from_transaction(
     on_chain: &OnChainTransaction,
@@ -729,26 +1033,35 @@ fn link_from_candidate(
 ///
 /// Exact hashes take precedence and may be shared by several rows. Otherwise
 /// the row is matched only when exactly one unclaimed candidate has strong
-/// amount/date evidence. A valid txid that is not in `on_chain` stays
-/// unmatched; a non-txid identifier may still fall back to amount/date.
+/// amount/date evidence and, when a counterparty is present, the direction and
+/// ownership/familiarity gate in [`auto_match_qualifies`]. A valid txid that is
+/// not in `on_chain` stays unmatched; a non-txid identifier may still fall
+/// back to amount/date.
 pub fn match_transaction(
     tx: &ExchangeTransaction,
     on_chain: &[OnChainTransaction],
-    scoring: &OnChainLinkScoringSettings,
-    claims: &OnChainClaims,
-    linked_at: i64,
+    ctx: &MatchContext<'_>,
 ) -> MatchResult {
     if !is_on_chain_linkable(tx.tx_type) {
         return MatchResult::unmatched();
     }
-    let scoring = scoring.normalized();
+    let scoring = ctx.scoring.normalized();
+    let ctx = MatchContext {
+        scoring: &scoring,
+        claims: ctx.claims,
+        provider_id: ctx.provider_id,
+        counterparty: ctx.counterparty,
+        counterparty_seen: ctx.counterparty_seen,
+        price_deviation: ctx.price_deviation,
+        linked_at: ctx.linked_at,
+    };
     let tx_hash = normalized_txid(tx);
     if let Some(hash) = tx_hash.as_deref() {
         if let Some(on_chain_tx) = on_chain
             .iter()
             .find(|candidate| txid_matches(hash, &candidate.txid))
         {
-            return MatchResult::hash_match(on_chain_tx, linked_at);
+            return MatchResult::hash_match(on_chain_tx, ctx.linked_at);
         }
         if looks_like_txid(hash) {
             return MatchResult::unmatched();
@@ -761,14 +1074,16 @@ pub fn match_transaction(
     let cutoff = timestamp_cutoff_seconds(&scoring);
     let mut matched = None;
     for on_chain_tx in on_chain {
-        if claims.blocks(&on_chain_tx.txid, allow_shared) {
+        if ctx.claims.blocks(&on_chain_tx.txid, allow_shared) {
             continue;
         }
         if timestamp_delta_seconds(tx, on_chain_tx) as f64 > cutoff {
             continue;
         }
-        let candidate = score_candidate(tx, tx_hash.as_deref(), on_chain_tx, &scoring, false);
-        if candidate.source != OnChainLinkSource::AmountDate || candidate.base_likeliness <= 0.0 {
+        let candidate = score_candidate(tx, tx_hash.as_deref(), on_chain_tx, &ctx, false);
+        if !auto_match_qualifies(&candidate, ctx.counterparty.is_some())
+            || candidate.base_likeliness <= 0.0
+        {
             continue;
         }
         if matched.is_some() {
@@ -777,26 +1092,38 @@ pub fn match_transaction(
         matched = Some(candidate);
     }
     matched.map_or_else(MatchResult::unmatched, |candidate| {
-        MatchResult::amount_date_match(&candidate, linked_at)
+        MatchResult::amount_date_match(&candidate, ctx.linked_at)
     })
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     const ADDRESS: &str = "bc1qtest";
     const EXTERNAL_ADDRESS: &str = "bc1qexternal";
     const BLOCK_TIME: i64 = 1_700_000_000;
+    fn role(address: &str) -> AddressRole {
+        if address == ADDRESS {
+            AddressRole::LocalWallet
+        } else {
+            AddressRole::External
+        }
+    }
     fn output(value: i64, address: &str) -> OnChainOutput {
         OnChainOutput {
             value,
             address: Some(address.into()),
             scriptpubkey_type: "v0_p2wpkh".into(),
+            role: role(address),
+            provider_id: None,
         }
     }
     fn input(value: i64, address: &str) -> OnChainInput {
         OnChainInput {
             value,
             address: Some(address.into()),
+            role: role(address),
+            provider_id: None,
         }
     }
     fn chain_transaction(
@@ -805,10 +1132,50 @@ mod tests {
         outputs: Vec<OnChainOutput>,
         block_time: i64,
     ) -> OnChainTransaction {
+        let mut equal = HashMap::new();
+        for output in &outputs {
+            *equal.entry(output.value).or_insert(0_usize) += 1;
+        }
+        let sum_for = |role: AddressRole| {
+            outputs
+                .iter()
+                .filter(|output| output.role == role)
+                .fold(0_i64, |total, output| total.saturating_add(output.value))
+        };
+        let spent_for = |role: AddressRole| {
+            inputs
+                .iter()
+                .filter(|input| input.role == role)
+                .fold(0_i64, |total, input| total.saturating_add(input.value))
+        };
+        let change_address_count = outputs
+            .iter()
+            .filter(|output| {
+                output.address.as_ref().is_some_and(|address| {
+                    inputs
+                        .iter()
+                        .any(|input| input.address.as_ref() == Some(address))
+                })
+            })
+            .count();
         OnChainTransaction {
+            transaction_id: 0,
             txid: txid.into(),
             fee_sats: 250,
             block_time,
+            relevant_time: block_time,
+            confirmed: true,
+            fee_rate_sat_vb: None,
+            input_count: inputs.len(),
+            output_count: outputs.len(),
+            max_equal_outputs: equal.values().copied().max().unwrap_or(0),
+            wallet_received_sats: sum_for(AddressRole::LocalWallet),
+            wallet_spent_sats: spent_for(AddressRole::LocalWallet),
+            exchange_received_sats: sum_for(AddressRole::LocalExchange),
+            exchange_spent_sats: spent_for(AddressRole::LocalExchange),
+            external_received_sats: sum_for(AddressRole::External),
+            external_spent_sats: spent_for(AddressRole::External),
+            change_address_count,
             inputs,
             outputs,
             local_addresses: vec![ADDRESS.into()],
@@ -853,13 +1220,38 @@ mod tests {
             is_intentional_duplicate: false,
         }
     }
+    fn context<'a>(
+        scoring: &'a OnChainLinkScoringSettings,
+        claims: &'a OnChainClaims,
+    ) -> MatchContext<'a> {
+        MatchContext {
+            scoring,
+            claims,
+            provider_id: None,
+            counterparty: None,
+            counterparty_seen: 0,
+            price_deviation: None,
+            linked_at: 7,
+        }
+    }
     fn match_with(tx: &ExchangeTransaction, on_chain: &[OnChainTransaction]) -> MatchResult {
-        match_transaction(
+        let scoring = OnChainLinkScoringSettings::default();
+        let claims = OnChainClaims::default();
+        match_transaction(tx, on_chain, &context(&scoring, &claims))
+    }
+    fn candidate_list(
+        tx: &ExchangeTransaction,
+        on_chain: &[OnChainTransaction],
+        search: &str,
+        scoring: &OnChainLinkScoringSettings,
+    ) -> Vec<OnChainLinkCandidate> {
+        let claims = OnChainClaims::default();
+        candidates(
             tx,
             on_chain,
-            &OnChainLinkScoringSettings::default(),
-            &OnChainClaims::default(),
-            7,
+            search,
+            &context(scoring, &claims),
+            &HashSet::new(),
         )
     }
     fn zero_weight_scoring() -> OnChainLinkScoringSettings {
@@ -873,6 +1265,14 @@ mod tests {
             tx_shape_weight: 0.0,
             unmatched_weight: 0.0,
             ambiguity_weight: 0.0,
+            counterparty_weight: 0.0,
+            counterparty_reuse_weight: 0.0,
+            provider_match_weight: 0.0,
+            wallet_destination_weight: 0.0,
+            price_plausibility_weight: 0.0,
+            fee_plausibility_weight: 0.0,
+            change_weight: 0.0,
+            pending_weight: 0.0,
             ..OnChainLinkScoringSettings::default()
         }
     }
@@ -902,13 +1302,8 @@ mod tests {
         tx.tx_hash = Some("match".into());
         let mut claims = OnChainClaims::default();
         claims.claim("match", false);
-        let result = match_transaction(
-            &tx,
-            &[chain],
-            &OnChainLinkScoringSettings::default(),
-            &claims,
-            7,
-        );
+        let scoring = OnChainLinkScoringSettings::default();
+        let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::HashMatch);
     }
     #[test]
@@ -969,7 +1364,10 @@ mod tests {
             BLOCK_TIME,
         );
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
-        assert_eq!(match_with(&tx, &[chain]).match_state, MatchState::Unmatched);
+        assert_eq!(
+            match_with(&tx, &[chain]).match_state,
+            MatchState::AmountDateMatch
+        );
     }
     #[test]
     fn fee_adjusted_deposit_matches() {
@@ -997,13 +1395,8 @@ mod tests {
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
         let mut claims = OnChainClaims::default();
         claims.claim("amount", false);
-        let result = match_transaction(
-            &tx,
-            &[chain],
-            &OnChainLinkScoringSettings::default(),
-            &claims,
-            7,
-        );
+        let scoring = OnChainLinkScoringSettings::default();
+        let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::Unmatched);
     }
     #[test]
@@ -1012,13 +1405,8 @@ mod tests {
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
         let mut claims = OnChainClaims::default();
         claims.claim("amount", true);
-        let result = match_transaction(
-            &tx,
-            &[chain],
-            &OnChainLinkScoringSettings::default(),
-            &claims,
-            7,
-        );
+        let scoring = OnChainLinkScoringSettings::default();
+        let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::AmountDateMatch);
     }
     #[test]
@@ -1028,13 +1416,8 @@ mod tests {
         tx.is_intentional_duplicate = true;
         let mut claims = OnChainClaims::default();
         claims.claim("amount", false);
-        let result = match_transaction(
-            &tx,
-            &[chain],
-            &OnChainLinkScoringSettings::default(),
-            &claims,
-            7,
-        );
+        let scoring = OnChainLinkScoringSettings::default();
+        let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::AmountDateMatch);
     }
     #[test]
@@ -1047,7 +1430,7 @@ mod tests {
         };
         let chain = vec![chain_tx("amount", 100_250, 0)];
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
-        let values = candidates(&tx, &chain, "", &scoring, &HashSet::new());
+        let values = candidate_list(&tx, &chain, "", &scoring);
         assert_eq!(values.len(), 1);
         let candidate = &values[0];
         assert!(candidate.likeliness.is_finite());
@@ -1057,7 +1440,8 @@ mod tests {
         assert!(candidate.scores.amount.is_finite());
         assert!(candidate.scores.timestamp.is_finite());
         assert_eq!(
-            match_transaction(&tx, &chain, &scoring, &OnChainClaims::default(), 7).match_state,
+            match_transaction(&tx, &chain, &context(&scoring, &OnChainClaims::default()))
+                .match_state,
             MatchState::AmountDateMatch,
         );
     }
@@ -1065,13 +1449,9 @@ mod tests {
     fn zero_weights_disable_amount_date_auto_matching() {
         let chain = chain_tx("amount", 100_250, 0);
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
-        let result = match_transaction(
-            &tx,
-            &[chain],
-            &zero_weight_scoring(),
-            &OnChainClaims::default(),
-            7,
-        );
+        let scoring = zero_weight_scoring();
+        let claims = OnChainClaims::default();
+        let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::Unmatched);
     }
     #[test]
@@ -1081,38 +1461,808 @@ mod tests {
             chain_tx("other", 200_000, 0),
         ];
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
-        let by_txid = candidates(
+        let by_txid = candidate_list(
             &tx,
             &chain,
             "AMOUNT",
             &OnChainLinkScoringSettings::default(),
-            &HashSet::new(),
         );
         assert_eq!(by_txid.len(), 1);
         assert_eq!(by_txid[0].txid, "amount");
-        let by_address = candidates(
+        let by_address = candidate_list(
             &tx,
             &chain,
             "bc1qtest",
             &OnChainLinkScoringSettings::default(),
-            &HashSet::new(),
         );
         assert_eq!(by_address.len(), 2);
     }
     #[test]
     fn buy_rows_are_not_linkable() {
         let tx = exchange_tx(ExchangeTxType::Buy, 100_000);
-        assert!(candidates(
+        assert!(candidate_list(
             &tx,
             &[chain_tx("one", 100_000, 0)],
             "",
             &OnChainLinkScoringSettings::default(),
-            &HashSet::new(),
         )
         .is_empty(),);
         assert_eq!(
             match_with(&tx, &[chain_tx("one", 100_000, 0)]).match_state,
             MatchState::Unmatched,
         );
+    }
+
+    struct MatchCase {
+        name: &'static str,
+        invariant: &'static str,
+        tx: ExchangeTransaction,
+        chain: Vec<OnChainTransaction>,
+        scoring: OnChainLinkScoringSettings,
+        claims: OnChainClaims,
+        expected_state: MatchState,
+        expected_txid: Option<&'static str>,
+        expected_source: Option<OnChainLinkSource>,
+        expected_likeliness_permille: Option<u16>,
+    }
+
+    fn run_match_case(case: MatchCase) {
+        let result =
+            match_transaction(&case.tx, &case.chain, &context(&case.scoring, &case.claims));
+        assert_eq!(
+            result.match_state, case.expected_state,
+            "{}",
+            case.invariant
+        );
+        assert_eq!(
+            result.matched_tx_id.as_deref(),
+            case.expected_txid,
+            "{}",
+            case.invariant
+        );
+        assert_eq!(
+            result.on_chain_link.as_ref().map(|link| link.source),
+            case.expected_source,
+            "{}",
+            case.invariant
+        );
+        if let (Some(expected), Some(txid)) =
+            (case.expected_likeliness_permille, case.expected_txid)
+        {
+            let candidates = self::candidate_list(&case.tx, &case.chain, "", &case.scoring);
+            let candidate = candidates
+                .iter()
+                .find(|candidate| candidate.txid == txid)
+                .unwrap_or_else(|| panic!("missing candidate for {}", case.name));
+            assert_eq!(
+                (candidate.likeliness * 1000.0).round() as u16,
+                expected,
+                "{}",
+                case.invariant
+            );
+        }
+    }
+
+    fn base_case(
+        name: &'static str,
+        invariant: &'static str,
+        tx: ExchangeTransaction,
+        chain: Vec<OnChainTransaction>,
+    ) -> MatchCase {
+        MatchCase {
+            name,
+            invariant,
+            tx,
+            chain,
+            scoring: OnChainLinkScoringSettings::default(),
+            claims: OnChainClaims::default(),
+            expected_state: MatchState::Unmatched,
+            expected_txid: None,
+            expected_source: None,
+            expected_likeliness_permille: None,
+        }
+    }
+
+    #[test]
+    fn characterization_linkability_matrix() {
+        for (tx_type, expected) in [
+            (ExchangeTxType::Buy, MatchState::Unmatched),
+            (ExchangeTxType::Sell, MatchState::Unmatched),
+            (ExchangeTxType::Reward, MatchState::Unmatched),
+            (ExchangeTxType::Unknown, MatchState::Unmatched),
+            (ExchangeTxType::Withdrawal, MatchState::AmountDateMatch),
+            (ExchangeTxType::Deposit, MatchState::AmountDateMatch),
+        ] {
+            let chain = if tx_type == ExchangeTxType::Deposit {
+                chain_transaction(
+                    "amount",
+                    vec![input(100_000, ADDRESS)],
+                    vec![output(100_000, EXTERNAL_ADDRESS)],
+                    BLOCK_TIME,
+                )
+            } else {
+                chain_tx("amount", 100_000, 0)
+            };
+            let tx = exchange_tx(tx_type, 100_000);
+            let mut case = base_case(
+                "linkability",
+                "only withdrawals and deposits are linkable",
+                tx,
+                vec![chain],
+            );
+            case.expected_state = expected;
+            if expected == MatchState::AmountDateMatch {
+                case.expected_txid = Some("amount");
+                case.expected_source = Some(OnChainLinkSource::AmountDate);
+                case.expected_likeliness_permille = Some(if tx_type == ExchangeTxType::Deposit {
+                    878
+                } else {
+                    892
+                });
+            }
+            run_match_case(case);
+        }
+    }
+
+    #[test]
+    fn characterization_hash_precedence() {
+        let chain = chain_tx("match", 100_000, 0);
+        let mut exact = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        exact.tx_hash = Some("match".into());
+        let mut case = base_case(
+            "hash exact",
+            "an exact hash is definitive",
+            exact,
+            vec![chain.clone()],
+        );
+        case.expected_state = MatchState::HashMatch;
+        case.expected_txid = Some("match");
+        case.expected_source = Some(OnChainLinkSource::Hash);
+        case.expected_likeliness_permille = Some(1000);
+        run_match_case(case);
+
+        let mut upper = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        upper.tx_hash = Some("MATCH".into());
+        let mut case = base_case(
+            "hash case",
+            "txid comparison is case-insensitive",
+            upper,
+            vec![chain.clone()],
+        );
+        case.expected_state = MatchState::HashMatch;
+        case.expected_txid = Some("match");
+        case.expected_source = Some(OnChainLinkSource::Hash);
+        run_match_case(case);
+
+        let mut claimed = OnChainClaims::default();
+        claimed.claim("match", false);
+        let mut shared = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        shared.tx_hash = Some("match".into());
+        let mut case = base_case(
+            "hash claimed",
+            "an exact hash ignores claims",
+            shared,
+            vec![chain.clone()],
+        );
+        case.claims = claimed;
+        case.expected_state = MatchState::HashMatch;
+        case.expected_txid = Some("match");
+        case.expected_source = Some(OnChainLinkSource::Hash);
+        run_match_case(case);
+
+        let mut uncached = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        uncached.tx_hash = Some("a".repeat(64));
+        let case = base_case(
+            "hash uncached",
+            "a valid-looking uncached txid is not guessed by amount/date",
+            uncached,
+            vec![chain_tx("amount", 100_000, 0)],
+        );
+        run_match_case(case);
+
+        let mut internal = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        internal.tx_hash = Some("internal-id".into());
+        let mut case = base_case(
+            "hash internal",
+            "a non-txid identifier falls back to amount/date",
+            internal,
+            vec![chain_tx("amount", 100_250, 0)],
+        );
+        case.expected_state = MatchState::AmountDateMatch;
+        case.expected_txid = Some("amount");
+        case.expected_source = Some(OnChainLinkSource::AmountDate);
+        case.expected_likeliness_permille = Some(665);
+        run_match_case(case);
+    }
+
+    #[test]
+    fn characterization_amount_boundaries() {
+        for (delta, expected) in [
+            (0_i64, MatchState::AmountDateMatch),
+            (2_500, MatchState::AmountDateMatch),
+            (2_501, MatchState::Unmatched),
+            (5_000, MatchState::Unmatched),
+        ] {
+            let mut chain = chain_tx("amount", 100_000 + delta, 0);
+            chain.fee_sats = 0;
+            let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+            let mut case = base_case(
+                "amount boundary",
+                "amount evidence needs a score of at least 0.5",
+                tx,
+                vec![chain],
+            );
+            case.expected_state = expected;
+            if expected == MatchState::AmountDateMatch {
+                case.expected_txid = Some("amount");
+                case.expected_source = Some(OnChainLinkSource::AmountDate);
+                case.expected_likeliness_permille = Some(if delta == 0 { 898 } else { 684 });
+            }
+            run_match_case(case);
+        }
+        let zero = exchange_tx(ExchangeTxType::Withdrawal, 0);
+        run_match_case(base_case(
+            "zero amount",
+            "zero ledger amounts never match",
+            zero,
+            vec![chain_tx("amount", 100_250, 0)],
+        ));
+        let mut non_btc = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        non_btc.currency = "USD".into();
+        run_match_case(base_case(
+            "non btc",
+            "non-BTC rows never match",
+            non_btc,
+            vec![chain_tx("amount", 100_000, 0)],
+        ));
+    }
+
+    #[test]
+    fn characterization_timestamp_boundaries() {
+        for (delta, expected) in [
+            (0_i64, MatchState::AmountDateMatch),
+            (604_800, MatchState::AmountDateMatch),
+            (1_000_000, MatchState::AmountDateMatch),
+            (1_100_000, MatchState::Unmatched),
+            (1_814_400, MatchState::Unmatched),
+            (1_814_401, MatchState::Unmatched),
+        ] {
+            let chain = chain_transaction(
+                "time",
+                Vec::new(),
+                vec![output(100_000, ADDRESS)],
+                BLOCK_TIME + delta,
+            );
+            let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+            let mut case = base_case(
+                "timestamp boundary",
+                "timestamp evidence needs 0.25 and a 3x cutoff",
+                tx,
+                vec![chain],
+            );
+            case.expected_state = expected;
+            if expected == MatchState::AmountDateMatch {
+                case.expected_txid = Some("time");
+                case.expected_source = Some(OnChainLinkSource::AmountDate);
+                case.expected_likeliness_permille = Some(match delta {
+                    0 => 892,
+                    604_800 => 852,
+                    _ => 816,
+                });
+            }
+            run_match_case(case);
+        }
+    }
+
+    #[test]
+    fn characterization_direction_evidence() {
+        let full = chain_tx("in", 100_000, 0);
+        let mut case = base_case(
+            "direction full",
+            "a withdrawal with net local inflow has full direction evidence",
+            exchange_tx(ExchangeTxType::Withdrawal, 100_000),
+            vec![full],
+        );
+        case.expected_state = MatchState::AmountDateMatch;
+        case.expected_txid = Some("in");
+        case.expected_source = Some(OnChainLinkSource::AmountDate);
+        case.expected_likeliness_permille = Some(892);
+        run_match_case(case);
+
+        let partial = chain_transaction(
+            "partial",
+            vec![input(100_000, ADDRESS)],
+            vec![output(100_000, ADDRESS)],
+            BLOCK_TIME,
+        );
+        let mut case = base_case(
+            "direction partial",
+            "zero net movement still keeps partial direction evidence",
+            exchange_tx(ExchangeTxType::Withdrawal, 100_000),
+            vec![partial],
+        );
+        case.expected_state = MatchState::AmountDateMatch;
+        case.expected_txid = Some("partial");
+        case.expected_source = Some(OnChainLinkSource::AmountDate);
+        case.expected_likeliness_permille = Some(922);
+        run_match_case(case);
+
+        let none = chain_transaction(
+            "none",
+            vec![input(100_000, ADDRESS)],
+            vec![output(100_000, EXTERNAL_ADDRESS)],
+            BLOCK_TIME,
+        );
+        let mut case = base_case(
+            "direction external",
+            "a withdrawal that pays an external address keeps partial direction evidence",
+            exchange_tx(ExchangeTxType::Withdrawal, 100_000),
+            vec![none],
+        );
+        case.expected_state = MatchState::AmountDateMatch;
+        case.expected_txid = Some("none");
+        case.expected_source = Some(OnChainLinkSource::AmountDate);
+        case.expected_likeliness_permille = Some(831);
+        run_match_case(case);
+    }
+
+    #[test]
+    fn characterization_fee_adjustment() {
+        let chain = chain_transaction(
+            "deposit",
+            vec![input(100_250, ADDRESS)],
+            vec![output(100_000, EXTERNAL_ADDRESS), output(250, ADDRESS)],
+            BLOCK_TIME,
+        );
+        let mut case = base_case(
+            "fee deposit",
+            "a deposit amount net of the on-chain fee still matches",
+            exchange_tx(ExchangeTxType::Deposit, 100_000),
+            vec![chain],
+        );
+        case.expected_state = MatchState::AmountDateMatch;
+        case.expected_txid = Some("deposit");
+        case.expected_source = Some(OnChainLinkSource::AmountDate);
+        case.expected_likeliness_permille = Some(908);
+        run_match_case(case);
+    }
+
+    #[test]
+    fn characterization_transaction_shape() {
+        let clean = chain_tx("clean", 100_000, 0);
+        let mut coinjoin_inputs = Vec::new();
+        for _ in 0..5 {
+            coinjoin_inputs.push(input(100_000, EXTERNAL_ADDRESS));
+        }
+        let coinjoin = chain_transaction(
+            "coinjoin",
+            coinjoin_inputs,
+            vec![
+                output(100_000, ADDRESS),
+                output(100_000, EXTERNAL_ADDRESS),
+                output(100_000, EXTERNAL_ADDRESS),
+                output(100_000, EXTERNAL_ADDRESS),
+                output(100_000, EXTERNAL_ADDRESS),
+            ],
+            BLOCK_TIME,
+        );
+        let mut batch_outputs = Vec::new();
+        for _ in 0..10 {
+            batch_outputs.push(output(10_000, EXTERNAL_ADDRESS));
+        }
+        let batch = chain_transaction("batch", Vec::new(), batch_outputs, BLOCK_TIME);
+
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let clean_candidate = self::candidate_list(
+            &tx,
+            std::slice::from_ref(&clean),
+            "",
+            &OnChainLinkScoringSettings::default(),
+        );
+        let coinjoin_candidate = self::candidate_list(
+            &tx,
+            std::slice::from_ref(&coinjoin),
+            "",
+            &OnChainLinkScoringSettings::default(),
+        );
+        let batch_candidate = self::candidate_list(
+            &tx,
+            std::slice::from_ref(&batch),
+            "",
+            &OnChainLinkScoringSettings::default(),
+        );
+        assert!(
+            coinjoin_candidate[0].likeliness < clean_candidate[0].likeliness,
+            "CoinJoin must be penalized"
+        );
+        assert!(
+            batch_candidate[0].likeliness < clean_candidate[0].likeliness,
+            "batch payouts must be penalized"
+        );
+        assert_eq!(
+            match_with(&tx, &[coinjoin]).match_state,
+            MatchState::AmountDateMatch
+        );
+    }
+
+    #[test]
+    fn characterization_claims() {
+        let chain = chain_tx("amount", 100_250, 0);
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let mut blocked = OnChainClaims::default();
+        blocked.claim("amount", false);
+        let mut case = base_case(
+            "claim blocked",
+            "a non-shareable claim blocks amount/date matching",
+            tx.clone(),
+            vec![chain.clone()],
+        );
+        case.claims = blocked;
+        run_match_case(case);
+
+        let mut shared = OnChainClaims::default();
+        shared.claim("amount", true);
+        let mut case = base_case(
+            "claim shared",
+            "a shareable claim allows amount/date matching",
+            tx.clone(),
+            vec![chain.clone()],
+        );
+        case.claims = shared;
+        case.expected_state = MatchState::AmountDateMatch;
+        case.expected_txid = Some("amount");
+        case.expected_source = Some(OnChainLinkSource::AmountDate);
+        case.expected_likeliness_permille = Some(883);
+        run_match_case(case);
+
+        let mut duplicate = tx.clone();
+        duplicate.is_intentional_duplicate = true;
+        let mut claims = OnChainClaims::default();
+        claims.claim("amount", false);
+        let mut case = base_case(
+            "current duplicate",
+            "the current intentional duplicate may share a claim",
+            duplicate,
+            vec![chain],
+        );
+        case.claims = claims;
+        case.expected_state = MatchState::AmountDateMatch;
+        case.expected_txid = Some("amount");
+        case.expected_source = Some(OnChainLinkSource::AmountDate);
+        case.expected_likeliness_permille = Some(883);
+        run_match_case(case);
+    }
+
+    #[test]
+    fn characterization_ambiguity() {
+        let chain = vec![chain_tx("one", 100_000, 0), chain_tx("two", 100_000, 0)];
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let mut case = base_case(
+            "ambiguous",
+            "two equally strong candidates stay unmatched",
+            tx,
+            chain,
+        );
+        case.expected_state = MatchState::Unmatched;
+        run_match_case(case);
+
+        let one = vec![chain_tx("one", 100_000, 0)];
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let candidates =
+            self::candidate_list(&tx, &one, "", &OnChainLinkScoringSettings::default());
+        assert_eq!(candidates[0].ambiguity, 1.0);
+    }
+
+    #[test]
+    fn characterization_settings_validation() {
+        let chain = vec![chain_tx("amount", 100_250, 0)];
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let mut zero = base_case(
+            "zero weights",
+            "zero weights disable automatic matching",
+            tx.clone(),
+            chain.clone(),
+        );
+        zero.scoring = zero_weight_scoring();
+        run_match_case(zero);
+
+        let mut invalid = base_case(
+            "invalid settings",
+            "non-finite settings still produce finite scores",
+            tx.clone(),
+            chain.clone(),
+        );
+        invalid.scoring = OnChainLinkScoringSettings {
+            hash_weight: f64::NAN,
+            amount_tolerance_sats: 0.0,
+            timestamp_tolerance_hours: f64::NAN,
+            ..OnChainLinkScoringSettings::default()
+        };
+        invalid.expected_state = MatchState::AmountDateMatch;
+        invalid.expected_txid = Some("amount");
+        invalid.expected_source = Some(OnChainLinkSource::AmountDate);
+        invalid.expected_likeliness_permille = Some(883);
+        run_match_case(invalid);
+
+        let mut negative = base_case(
+            "negative settings",
+            "negative weights normalize to zero",
+            tx,
+            chain,
+        );
+        negative.scoring = OnChainLinkScoringSettings {
+            amount_weight: -1.0,
+            ..OnChainLinkScoringSettings::default()
+        };
+        negative.expected_state = MatchState::AmountDateMatch;
+        negative.expected_txid = Some("amount");
+        negative.expected_source = Some(OnChainLinkSource::AmountDate);
+        negative.expected_likeliness_permille = Some(873);
+        run_match_case(negative);
+    }
+
+    #[test]
+    fn characterization_candidate_order_and_search() {
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let chain = vec![
+            chain_tx("medium", 102_000, 0),
+            chain_tx("best", 100_000, 0),
+            chain_tx("worst", 104_000, 0),
+        ];
+        let ordered = self::candidate_list(&tx, &chain, "", &OnChainLinkScoringSettings::default());
+        let txids: Vec<&str> = ordered
+            .iter()
+            .map(|candidate| candidate.txid.as_str())
+            .collect();
+        assert_eq!(txids, ["best", "medium", "worst"]);
+
+        let filtered =
+            self::candidate_list(&tx, &chain, "WORST", &OnChainLinkScoringSettings::default());
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].txid, "worst");
+        assert!(
+            (filtered[0].likeliness - ordered[2].likeliness).abs() < f64::EPSILON,
+            "search must not change likeliness"
+        );
+    }
+    #[test]
+    fn characterization_counterparty_policy() {
+        let tolerance = 604_800_i64;
+        let external_chain = |delta: i64| {
+            chain_transaction(
+                "withdrawal",
+                Vec::new(),
+                vec![output(100_000, EXTERNAL_ADDRESS)],
+                BLOCK_TIME + delta,
+            )
+        };
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+
+        let unfamiliar = external_chain(tolerance * 3 / 2);
+        let scoring = OnChainLinkScoringSettings::default();
+        let claims = OnChainClaims::default();
+        let ctx = MatchContext {
+            scoring: &scoring,
+            claims: &claims,
+            provider_id: None,
+            counterparty: Some(EXTERNAL_ADDRESS),
+            counterparty_seen: 0,
+            price_deviation: None,
+            linked_at: 7,
+        };
+        assert_eq!(
+            match_transaction(&tx, &[unfamiliar], &ctx).match_state,
+            MatchState::Unmatched,
+            "an unfamiliar counterparty needs a closer timestamp"
+        );
+
+        let familiar = external_chain(tolerance * 3 / 2);
+        let ctx = MatchContext {
+            counterparty_seen: 2,
+            ..ctx
+        };
+        assert_eq!(
+            match_transaction(&tx, &[familiar], &ctx).match_state,
+            MatchState::AmountDateMatch,
+            "a reused counterparty is enough"
+        );
+
+        let close = external_chain(tolerance * 2 / 5);
+        let ctx = MatchContext {
+            counterparty_seen: 0,
+            ..ctx
+        };
+        assert_eq!(
+            match_transaction(&tx, &[close], &ctx).match_state,
+            MatchState::AmountDateMatch,
+            "a close timestamp earns an unfamiliar match"
+        );
+
+        let mismatch = chain_transaction(
+            "mismatch",
+            Vec::new(),
+            vec![output(100_000, "bc1qothercounterparty")],
+            BLOCK_TIME + tolerance * 3 / 2,
+        );
+        let ctx = MatchContext {
+            counterparty_seen: 0,
+            ..ctx
+        };
+        assert_eq!(
+            match_transaction(&tx, &[mismatch], &ctx).match_state,
+            MatchState::Unmatched,
+            "a candidate without the counterparty needs a close timestamp"
+        );
+
+        let deposit_chain = chain_transaction(
+            "deposit",
+            vec![input(100_000, ADDRESS)],
+            vec![output(100_000, EXTERNAL_ADDRESS)],
+            BLOCK_TIME + tolerance * 3 / 2,
+        );
+        let deposit = exchange_tx(ExchangeTxType::Deposit, 100_000);
+        let ctx = MatchContext {
+            counterparty: Some(ADDRESS),
+            ..ctx
+        };
+        assert_eq!(
+            match_transaction(&deposit, &[deposit_chain], &ctx).match_state,
+            MatchState::AmountDateMatch,
+            "an owned wallet counterparty is enough"
+        );
+
+        let mut exchange_input = input(100_000, EXTERNAL_ADDRESS);
+        exchange_input.role = AddressRole::LocalExchange;
+        exchange_input.provider_id = Some(7);
+        let provider_chain = chain_transaction(
+            "provider",
+            vec![exchange_input],
+            vec![output(100_000, EXTERNAL_ADDRESS)],
+            BLOCK_TIME + tolerance * 3 / 2,
+        );
+        let ctx = MatchContext {
+            provider_id: Some(7),
+            ..ctx
+        };
+        assert_eq!(
+            match_transaction(&tx, &[provider_chain], &ctx).match_state,
+            MatchState::AmountDateMatch,
+            "a same-provider exchange input is enough"
+        );
+    }
+
+    #[test]
+    fn characterization_consolidation_lowers_likeliness() {
+        let mut exchange_input = input(300_000, EXTERNAL_ADDRESS);
+        exchange_input.role = AddressRole::LocalExchange;
+        exchange_input.provider_id = Some(1);
+        let mut change = output(100_000, EXTERNAL_ADDRESS);
+        change.role = AddressRole::LocalExchange;
+        change.provider_id = Some(1);
+        let consolidation =
+            chain_transaction("sweep", vec![exchange_input], vec![change], BLOCK_TIME);
+        let normal = chain_tx("normal", 100_000, 0);
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let scoring = OnChainLinkScoringSettings::default();
+        let claims = OnChainClaims::default();
+        let ctx = MatchContext {
+            scoring: &scoring,
+            claims: &claims,
+            provider_id: Some(1),
+            counterparty: None,
+            counterparty_seen: 0,
+            price_deviation: None,
+            linked_at: 7,
+        };
+        let sweep = candidates(&tx, &[consolidation], "", &ctx, &HashSet::new());
+        let plain = candidates(&tx, &[normal], "", &ctx, &HashSet::new());
+        assert!(sweep[0].consolidation);
+        assert!(sweep[0].likeliness < plain[0].likeliness);
+    }
+    #[test]
+    fn characterization_pending_price_fee_and_change() {
+        let scoring = OnChainLinkScoringSettings::default();
+        let claims = OnChainClaims::default();
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let chain = chain_transaction(
+            "pending",
+            Vec::new(),
+            vec![output(100_000, EXTERNAL_ADDRESS)],
+            BLOCK_TIME + 604_800 * 3 / 2,
+        );
+        let ctx = MatchContext {
+            scoring: &scoring,
+            claims: &claims,
+            provider_id: None,
+            counterparty: None,
+            counterparty_seen: 0,
+            price_deviation: None,
+            linked_at: 7,
+        };
+        assert_eq!(
+            match_transaction(&tx, std::slice::from_ref(&chain), &ctx).match_state,
+            MatchState::AmountDateMatch
+        );
+        let mut pending = chain.clone();
+        pending.confirmed = false;
+        assert_eq!(
+            match_transaction(&tx, &[pending], &ctx).match_state,
+            MatchState::Unmatched,
+            "a pending candidate needs stronger time evidence"
+        );
+
+        let clean = chain_tx("clean", 100_000, 0);
+        let without_price =
+            candidates(&tx, std::slice::from_ref(&clean), "", &ctx, &HashSet::new());
+        let priced_ctx = MatchContext {
+            price_deviation: Some(0.5),
+            ..ctx
+        };
+        let with_bad_price = candidates(
+            &tx,
+            std::slice::from_ref(&clean),
+            "",
+            &priced_ctx,
+            &HashSet::new(),
+        );
+        assert!(with_bad_price[0].likeliness < without_price[0].likeliness);
+
+        let mut exchange_input = input(500_000, EXTERNAL_ADDRESS);
+        exchange_input.role = AddressRole::LocalExchange;
+        exchange_input.provider_id = Some(1);
+        let good_fee = chain_transaction(
+            "good-fee",
+            vec![exchange_input.clone()],
+            vec![output(299_860, EXTERNAL_ADDRESS), output(200_000, ADDRESS)],
+            BLOCK_TIME,
+        );
+        let mut bad_fee = good_fee.clone();
+        bad_fee.fee_sats = 10_000;
+        let good = candidates(
+            &tx,
+            std::slice::from_ref(&good_fee),
+            "",
+            &ctx,
+            &HashSet::new(),
+        );
+        let bad = candidates(
+            &tx,
+            std::slice::from_ref(&bad_fee),
+            "",
+            &ctx,
+            &HashSet::new(),
+        );
+        assert!(bad[0].likeliness < good[0].likeliness);
+        assert!(bad[0].fee_ratio.is_some_and(|ratio| ratio > 2.0));
+
+        let with_change = chain_transaction(
+            "change",
+            vec![input(100_000, ADDRESS)],
+            vec![output(100_000, EXTERNAL_ADDRESS), output(50_000, ADDRESS)],
+            BLOCK_TIME,
+        );
+        let no_change = chain_transaction(
+            "no-change",
+            vec![input(150_000, ADDRESS)],
+            vec![output(100_000, EXTERNAL_ADDRESS)],
+            BLOCK_TIME,
+        );
+        let changed = candidates(
+            &tx,
+            std::slice::from_ref(&with_change),
+            "",
+            &ctx,
+            &HashSet::new(),
+        );
+        let plain = candidates(
+            &tx,
+            std::slice::from_ref(&no_change),
+            "",
+            &ctx,
+            &HashSet::new(),
+        );
+        assert!(changed[0].change);
+        assert!(changed[0].scores.change > 0.0);
+        assert!(changed[0].likeliness > plain[0].likeliness);
     }
 }
