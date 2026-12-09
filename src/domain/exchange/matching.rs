@@ -2,9 +2,8 @@
 //! On-chain reconciliation scoring for exchange ledger rows.
 //!
 //! The module is pure: callers provide one exchange ledger row and the cached
-//! confirmed on-chain transactions, and receive either scored candidates or
-//! the result of an automatic match. No database, clock, or network access
-//! happens here.
+//! on-chain transactions, and receive either scored candidates or the result
+//! of an automatic match. No database, clock, or network access happens here.
 //!
 //! # Scoring
 //!
@@ -17,6 +16,9 @@
 //! - timestamp proximity;
 //! - the flow direction expected for a withdrawal or deposit;
 //! - the transaction shape (CoinJoin and batch transactions are penalized);
+//! - a validated counterparty and its reuse on the account;
+//! - provider ownership, a local wallet destination, and change;
+//! - fiat-price and fee plausibility, and whether the candidate is confirmed;
 //! - whether the candidate is already linked to another ledger row;
 //! - ambiguity when the best candidate is close to the second best.
 //!
@@ -33,7 +35,10 @@
 //! 2. Exactly one unclaimed candidate has strong amount/date evidence: the
 //!    direction must match the exchange transaction type, the best amount
 //!    score must reach `MIN_AMOUNT_EVIDENCE`, and the timestamp score must
-//!    reach `MIN_TIMESTAMP_EVIDENCE`.
+//!    reach `MIN_TIMESTAMP_EVIDENCE`. A present counterparty adds an
+//!    ownership/familiarity gate, and an unfamiliar external counterparty
+//!    needs `MIN_TIMESTAMP_EVIDENCE_STRONG`. Pending candidates need the same
+//!    stronger amount and time floor.
 //!
 //! Amount/date matching is one-to-one. A transaction claimed by another row is
 //! skipped unless either row is marked as an intentional duplicate. A valid
@@ -177,6 +182,8 @@ pub struct OnChainLinkCandidate {
     pub wallet_destination: bool,
     /// Every output stays with the same owner (a sweep).
     pub consolidation: bool,
+    /// An output returns to an input address.
+    pub change: bool,
     /// Whether the candidate is confirmed.
     pub confirmed: bool,
     /// Relative fiat-price error of the ledger row, when known.
@@ -848,6 +855,7 @@ fn score_candidate(
         provider_match,
         wallet_destination,
         consolidation,
+        change: on_chain.change_address_count > 0,
         confirmed: on_chain.confirmed,
         price_deviation: ctx.price_deviation,
         fee_ratio,
@@ -985,7 +993,7 @@ fn auto_match_qualifies(candidate: &OnChainLinkCandidate, has_counterparty: bool
     {
         return false;
     }
-    if !has_counterparty || !candidate.counterparty_match {
+    if !has_counterparty {
         return true;
     }
     let owned = candidate.counterparty_owned
@@ -1518,16 +1526,6 @@ mod tests {
             "{}",
             case.invariant
         );
-        if let Some(txid) = case.expected_txid {
-            let scored = self::candidate_list(&case.tx, &case.chain, "", &case.scoring);
-            if let Some(candidate) = scored.iter().find(|candidate| candidate.txid == txid) {
-                eprintln!(
-                    "SCORE {} => {}",
-                    case.name,
-                    (candidate.likeliness * 1000.0).round() as u16
-                );
-            }
-        }
         if let (Some(expected), Some(txid)) =
             (case.expected_likeliness_permille, case.expected_txid)
         {
@@ -2080,6 +2078,22 @@ mod tests {
             "a close timestamp earns an unfamiliar match"
         );
 
+        let mismatch = chain_transaction(
+            "mismatch",
+            Vec::new(),
+            vec![output(100_000, "bc1qothercounterparty")],
+            BLOCK_TIME + tolerance * 3 / 2,
+        );
+        let ctx = MatchContext {
+            counterparty_seen: 0,
+            ..ctx
+        };
+        assert_eq!(
+            match_transaction(&tx, &[mismatch], &ctx).match_state,
+            MatchState::Unmatched,
+            "a candidate without the counterparty needs a close timestamp"
+        );
+
         let deposit_chain = chain_transaction(
             "deposit",
             vec![input(100_000, ADDRESS)],
@@ -2247,11 +2261,8 @@ mod tests {
             &ctx,
             &HashSet::new(),
         );
+        assert!(changed[0].change);
         assert!(changed[0].scores.change > 0.0);
-        eprintln!(
-            "changed {:?} plain {:?}",
-            changed[0].scores, plain[0].scores
-        );
         assert!(changed[0].likeliness > plain[0].likeliness);
     }
 }

@@ -254,6 +254,9 @@ fn candidate_evidence_labels(candidate: &OnChainLinkCandidateView) -> Vec<&'stat
     if candidate.wallet_destination {
         labels.push("Wallet destination");
     }
+    if candidate.change {
+        labels.push("Change");
+    }
     if candidate.consolidation {
         labels.push("Consolidation");
     }
@@ -285,6 +288,7 @@ mod tests {
             provider_match: false,
             wallet_destination: false,
             consolidation: false,
+            change: false,
             confirmed: true,
             price_deviation: None,
         }
@@ -298,6 +302,7 @@ mod tests {
         value.counterparty_owned = true;
         value.provider_match = true;
         value.wallet_destination = true;
+        value.change = true;
         value.consolidation = true;
         value.confirmed = false;
         assert_eq!(
@@ -306,6 +311,7 @@ mod tests {
                 "Counterparty owned",
                 "Provider",
                 "Wallet destination",
+                "Change",
                 "Consolidation",
                 "Pending",
             ]

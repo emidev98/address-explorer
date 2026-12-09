@@ -392,6 +392,7 @@ pub struct OnChainLinkCandidateView {
     pub provider_match: bool,
     pub wallet_destination: bool,
     pub consolidation: bool,
+    pub change: bool,
     pub confirmed: bool,
     pub price_deviation: Option<f64>,
 }
