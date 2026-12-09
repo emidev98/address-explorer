@@ -95,6 +95,8 @@ transports, see [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 - [Architecture](docs/ARCHITECTURE.md) — build, deployment, and transport
   diagrams.
+- [Coding patterns](docs/CODING_PATTERNS.md) — approved code shapes and the
+  review checklist.
 - [Encryption](docs/ENCRYPTION.md) — database encryption, password handling,
   inactivity locking, and recovery limits.
 - [Building](docs/BUILDING.md) — toolchains, commands, bundle matrix, and

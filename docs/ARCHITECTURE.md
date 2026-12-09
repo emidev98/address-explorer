@@ -390,6 +390,7 @@ and commit-barrier rules.
 
 - [`CONTRIBUTING.md`](../CONTRIBUTING.md) — code rules, architecture layers,
   SQLite conventions, tests, and review checklist.
+- [`CODING_PATTERNS.md`](CODING_PATTERNS.md) — approved code shapes and review rules.
 - [`BUILDING.md`](BUILDING.md) — toolchain, commands, bundle matrix, and
   troubleshooting.
 - [`DEPLOYMENT.md`](DEPLOYMENT.md) — PWA hosting, server tarball/container,

@@ -35,6 +35,9 @@ specific topics instead of duplicating them here:
 - [`docs/release.md`](docs/release.md) — release validation, artifacts, Vercel,
   and changelog.
 - [`docs/installation.md`](docs/installation.md) — installing published builds.
+- [`docs/CODING_PATTERNS.md`](docs/CODING_PATTERNS.md) — normative catalogue of approved code shapes and the review checklist.
+
+[`docs/CODING_PATTERNS.md`](docs/CODING_PATTERNS.md) is normative for code shape and is subordinate to this guide. Where the catalogue and this guide disagree, this guide wins. Added code that introduces a shape the catalogue does not cover MUST link an approved `[pattern]` issue in the pull request.
 
 ## 3. Supported stack and repository layout
 
@@ -1360,6 +1363,7 @@ Every pull request **SHOULD** be small enough to review as one logical change. A
 
 Before requesting review, contributors **MUST**:
 
+- [ ] Cite the governing pattern ID in `## Investigation` → `Pattern reused` (`PAT-<AREA>-NNN`), or link an approved `[pattern]` issue for a new pattern.
 - [ ] Format Rust and RSX code with `cargo fmt --all` and `dx fmt` after the last change.
 - [ ] Run `dx check` for the affected targets, the Cargo test commands, and Clippy for the affected workspace.
 - [ ] Add or update tests and documentation where needed.
@@ -1455,6 +1459,7 @@ update the fresh-database and upgrade tests in `src/data/migrations.rs`.
 Contributors **MUST** use documentation matching the versions pinned by the repository.
 
 - [Address Explorer architecture](docs/architecture.md)
+- [Coding patterns](docs/CODING_PATTERNS.md)
 - [Address Explorer database ERD](docs/DATABASE.md)
 - [Address Explorer build guide](docs/BUILDING.md)
 - [Dioxus 0.7 documentation](https://dioxuslabs.com/learn/0.7/)
