@@ -869,6 +869,7 @@ pub struct MatchContextRow {
     pub counterparty: Option<String>,
     pub counterparty_seen: u32,
     pub provider_id: Option<i64>,
+    pub price_deviation: Option<f64>,
 }
 fn role_from_str(value: &str) -> AddressRole {
     match value {
@@ -886,12 +887,14 @@ pub fn load_match_context(
     connection
         .query_row(
             "SELECT e.counterparty_address, e.provider_id,
-                    COALESCE(c.seen_count, 0)
+                    COALESCE(c.seen_count, 0), p.price_deviation
              FROM v_exchange_ledger_enriched e
              LEFT JOIN v_exchange_account_counterparties c
                ON c.exchange_id = e.exchange_id
               AND c.counterparty_address = e.counterparty_address
               AND c.tx_type = e.tx_type
+             LEFT JOIN v_exchange_ledger_price p
+               ON p.transaction_id = e.transaction_id
              WHERE e.transaction_id = ?1",
             [transaction_id],
             |row| {
@@ -899,6 +902,7 @@ pub fn load_match_context(
                     counterparty: row.get(0)?,
                     provider_id: row.get(1)?,
                     counterparty_seen: row.get::<_, i64>(2)? as u32,
+                    price_deviation: row.get(3)?,
                 })
             },
         )
@@ -937,18 +941,19 @@ pub fn load_match_candidates(
     let connection = database.connection()?;
     let mut statement = connection.prepare(
         "SELECT transaction_id, txid, fee, block_time, fee_rate_sat_vb,
+                relevant_time, confirmed,
                 input_count, output_count, max_equal_outputs,
                 wallet_received_sats, wallet_spent_sats,
                 exchange_received_sats, exchange_spent_sats,
                 external_received_sats, external_spent_sats,
                 change_address_count
          FROM v_transaction_flow
-         WHERE confirmed = 1
-           AND block_time BETWEEN ?1 AND ?2
+         WHERE ((confirmed = 1 AND block_time BETWEEN ?1 AND ?2)
+             OR (confirmed = 0 AND relevant_time >= unixepoch('now', '-24 hours')))
            AND (wallet_received_sats + wallet_spent_sats
                 + exchange_received_sats + exchange_spent_sats
                 + external_received_sats + external_spent_sats) > 0
-         ORDER BY block_time DESC, transaction_id ASC
+         ORDER BY relevant_time DESC, transaction_id ASC
          LIMIT ?3",
     )?;
     let rows = statement.query_map(
@@ -962,17 +967,19 @@ pub fn load_match_candidates(
                 txid: row.get(1)?,
                 fee_sats: row.get(2)?,
                 block_time: row.get(3)?,
+                relevant_time: row.get(5)?,
+                confirmed: row.get::<_, i64>(6)? == 1,
                 fee_rate_sat_vb: row.get(4)?,
-                input_count: row.get::<_, i64>(5)? as usize,
-                output_count: row.get::<_, i64>(6)? as usize,
-                max_equal_outputs: row.get::<_, i64>(7)? as usize,
-                wallet_received_sats: row.get(8)?,
-                wallet_spent_sats: row.get(9)?,
-                exchange_received_sats: row.get(10)?,
-                exchange_spent_sats: row.get(11)?,
-                external_received_sats: row.get(12)?,
-                external_spent_sats: row.get(13)?,
-                change_address_count: row.get::<_, i64>(14)? as usize,
+                input_count: row.get::<_, i64>(7)? as usize,
+                output_count: row.get::<_, i64>(8)? as usize,
+                max_equal_outputs: row.get::<_, i64>(9)? as usize,
+                wallet_received_sats: row.get(10)?,
+                wallet_spent_sats: row.get(11)?,
+                exchange_received_sats: row.get(12)?,
+                exchange_spent_sats: row.get(13)?,
+                external_received_sats: row.get(14)?,
+                external_spent_sats: row.get(15)?,
+                change_address_count: row.get::<_, i64>(16)? as usize,
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 local_addresses: Vec::new(),
@@ -1078,6 +1085,7 @@ pub fn load_on_chain_transaction(
     let mut transaction = connection
         .query_row(
             "SELECT transaction_id, txid, fee, block_time, fee_rate_sat_vb,
+                    relevant_time, confirmed,
                     input_count, output_count, max_equal_outputs,
                     wallet_received_sats, wallet_spent_sats,
                     exchange_received_sats, exchange_spent_sats,
@@ -1094,17 +1102,19 @@ pub fn load_on_chain_transaction(
                     txid: row.get(1)?,
                     fee_sats: row.get(2)?,
                     block_time: row.get(3)?,
+                    relevant_time: row.get(5)?,
+                    confirmed: row.get::<_, i64>(6)? == 1,
                     fee_rate_sat_vb: row.get(4)?,
-                    input_count: row.get::<_, i64>(5)? as usize,
-                    output_count: row.get::<_, i64>(6)? as usize,
-                    max_equal_outputs: row.get::<_, i64>(7)? as usize,
-                    wallet_received_sats: row.get(8)?,
-                    wallet_spent_sats: row.get(9)?,
-                    exchange_received_sats: row.get(10)?,
-                    exchange_spent_sats: row.get(11)?,
-                    external_received_sats: row.get(12)?,
-                    external_spent_sats: row.get(13)?,
-                    change_address_count: row.get::<_, i64>(14)? as usize,
+                    input_count: row.get::<_, i64>(7)? as usize,
+                    output_count: row.get::<_, i64>(8)? as usize,
+                    max_equal_outputs: row.get::<_, i64>(9)? as usize,
+                    wallet_received_sats: row.get(10)?,
+                    wallet_spent_sats: row.get(11)?,
+                    exchange_received_sats: row.get(12)?,
+                    exchange_spent_sats: row.get(13)?,
+                    external_received_sats: row.get(14)?,
+                    external_spent_sats: row.get(15)?,
+                    change_address_count: row.get::<_, i64>(16)? as usize,
                     inputs: Vec::new(),
                     outputs: Vec::new(),
                     local_addresses: Vec::new(),

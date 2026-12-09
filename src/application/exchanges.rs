@@ -279,10 +279,16 @@ impl ExchangeService {
         let mut duplicates = 0;
         let mut auto_linked = 0;
         let now = civil_time::now_epoch_seconds();
-        for parsed in btc_rows {
+        for mut parsed in btc_rows {
             if existing_fingerprints.contains(&parsed.fingerprint) {
                 duplicates += 1;
                 continue;
+            }
+            if status_is_failed(&parsed.raw_data) || !network_is_onchain(&parsed.raw_data) {
+                continue;
+            }
+            if parsed.tx_hash.is_none() {
+                parsed.tx_hash = extract_txid(&parsed.raw_data, parsed.description.as_deref());
             }
             existing_fingerprints.insert(parsed.fingerprint.clone());
             let mut write = write_from_parsed(&parsed);
@@ -311,8 +317,12 @@ impl ExchangeService {
                 is_manually_edited: false,
                 is_intentional_duplicate: false,
             };
-            let counterparty = extract_counterparty(parsed.tx_type, &parsed.raw_data)
-                .and_then(|address| validate_bitcoin_address(&address).ok());
+            let counterparty = extract_counterparty(
+                parsed.tx_type,
+                &parsed.raw_data,
+                parsed.description.as_deref(),
+            )
+            .and_then(|address| validate_bitcoin_address(&address).ok());
             let counterparty_seen = counterparty.as_deref().map_or(Ok(0), |address| {
                 exchange_repository::counterparty_seen(
                     &self.database,
@@ -340,6 +350,7 @@ impl ExchangeService {
                     provider_id: account.provider_id,
                     counterparty: counterparty.as_deref(),
                     counterparty_seen,
+                    price_deviation: None,
                     linked_at: now,
                 },
             );
@@ -603,6 +614,7 @@ impl ExchangeService {
                     provider_id: provider_id.or(context.provider_id),
                     counterparty: counterparty.as_deref(),
                     counterparty_seen: context.counterparty_seen,
+                    price_deviation: context.price_deviation,
                     linked_at: now,
                 },
             );
@@ -672,6 +684,7 @@ impl ExchangeService {
                 provider_id: account.provider_id,
                 counterparty: counterparty.as_deref(),
                 counterparty_seen: context.counterparty_seen,
+                price_deviation: context.price_deviation,
                 linked_at: civil_time::now_epoch_seconds(),
             },
             &linked,
@@ -855,19 +868,56 @@ fn parse_for_request(
     }
     Ok((Vec::new(), None, None))
 }
+fn raw_field<'a>(raw_data: &'a BTreeMap<String, String>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| raw_data.get(*key))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+fn status_is_failed(raw_data: &BTreeMap<String, String>) -> bool {
+    raw_field(raw_data, &["Status", "State", "status"])
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|status| {
+            ["fail", "cancel", "revert"]
+                .iter()
+                .any(|word| status.contains(word))
+        })
+}
+fn network_is_onchain(raw_data: &BTreeMap<String, String>) -> bool {
+    raw_field(raw_data, &["Network", "network"]).is_none_or(|network| {
+        matches!(
+            network.to_ascii_lowercase().as_str(),
+            "btc" | "bitcoin" | "on-chain" | "onchain"
+        )
+    })
+}
+fn extract_txid(raw_data: &BTreeMap<String, String>, description: Option<&str>) -> Option<String> {
+    raw_data
+        .values()
+        .map(String::as_str)
+        .chain(description)
+        .flat_map(|value| value.split(|character: char| !character.is_ascii_hexdigit()))
+        .find(|token| token.len() == 64)
+        .map(str::to_string)
+}
 fn extract_counterparty(
     tx_type: ExchangeTxType,
     raw_data: &BTreeMap<String, String>,
+    description: Option<&str>,
 ) -> Option<String> {
     let keys: &[&str] = match tx_type {
         ExchangeTxType::Withdrawal => &["Address", "address", "Destination Address", "To Address"],
         ExchangeTxType::Deposit => &["Source Address", "From Address", "Address", "address"],
         _ => return None,
     };
-    keys.iter()
-        .find_map(|key| raw_data.get(*key))
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
+    if let Some(value) = raw_field(raw_data, keys) {
+        return Some(value.to_string());
+    }
+    description?
+        .split(|character: char| character.is_whitespace() || character == ',')
+        .find(|token| validate_bitcoin_address(token).is_ok())
+        .map(str::to_string)
 }
 fn write_from_parsed(parsed: &ParsedExchangeTx) -> exchange_repository::ExchangeTransactionWrite {
     ExchangeTransactionWriteBuilder::new(
@@ -999,6 +1049,14 @@ fn candidate_view(
         fee_sats: candidate.fee_sats,
         block_time: candidate.block_time,
         is_already_linked: candidate.is_already_linked,
+        counterparty_address: candidate.counterparty_address,
+        counterparty_match: candidate.counterparty_match,
+        counterparty_owned: candidate.counterparty_owned,
+        provider_match: candidate.provider_match,
+        wallet_destination: candidate.wallet_destination,
+        consolidation: candidate.consolidation,
+        confirmed: candidate.confirmed,
+        price_deviation: candidate.price_deviation,
     }
 }
 fn transaction_link_txid(transaction: &ExchangeTransaction) -> Option<String> {
@@ -1552,5 +1610,61 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.on_chain_link.unwrap().linked_at, 1);
+    }
+    #[test]
+    fn import_extraction_validates_status_network_txid_and_address() {
+        let mut raw = BTreeMap::new();
+        raw.insert("Status".to_string(), "Failed".to_string());
+        assert!(status_is_failed(&raw));
+        raw.insert("Status".to_string(), "Completed".to_string());
+        assert!(!status_is_failed(&raw));
+        raw.insert("Network".to_string(), "Lightning".to_string());
+        assert!(!network_is_onchain(&raw));
+        raw.insert("Network".to_string(), "Bitcoin".to_string());
+        assert!(network_is_onchain(&raw));
+
+        let txid = "a".repeat(64);
+        raw.insert("Transaction ID".to_string(), txid.clone());
+        assert_eq!(extract_txid(&raw, None), Some(txid.clone()));
+
+        let mut counterparty = BTreeMap::new();
+        counterparty.insert("Address".to_string(), TEST_ADDRESS.to_string());
+        assert_eq!(
+            extract_counterparty(ExchangeTxType::Withdrawal, &counterparty, None),
+            Some(TEST_ADDRESS.to_string())
+        );
+        assert_eq!(
+            extract_counterparty(
+                ExchangeTxType::Deposit,
+                &BTreeMap::new(),
+                Some("from bc1qinvalid to somewhere")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn import_skips_failed_rows_and_extracts_description_txid() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let txid = "b".repeat(64);
+        seed_on_chain_transaction(&database, on_chain_tx(&txid, 100_250, TEST_BLOCK_TIME));
+        let service = ExchangeService::connect(database);
+        let mut mapping = import_mapping();
+        mapping.description = "Description".into();
+        let csv = format!(
+            "Date,Amount,Currency,Type,Status,Network,Address,Description\n\
+             2023-11-14 22:13:20,0.001,BTC,Withdrawal,Failed,Bitcoin,{TEST_ADDRESS},{txid}\n\
+             2023-11-14 22:13:21,0.001,BTC,Withdrawal,Completed,Lightning,{TEST_ADDRESS},{txid}\n\
+             2023-11-14 22:13:22,0.001,BTC,Withdrawal,Completed,Bitcoin,{TEST_ADDRESS},{txid}\n"
+        );
+        let summary = block_on(service.import_data(None, Some("Test"), None, &csv, Some(&mapping))) // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.inserted, 1);
+        assert_eq!(summary.auto_linked, 1);
+        let rows =
+            exchange_repository::list_account_transactions(&service.database, summary.exchange_id)
+                .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(rows[0].tx_hash.as_deref(), Some(txid.as_str()));
+        assert_eq!(rows[0].match_state, MatchState::HashMatch);
     }
 }
