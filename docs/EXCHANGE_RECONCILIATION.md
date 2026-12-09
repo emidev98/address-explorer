@@ -38,10 +38,12 @@ Only withdrawals and deposits are linkable. Buy/sell rows stay unmatched.
 
 ## 2. Evidence
 
-The loader selects confirmed candidates inside a bounded window around the
-ledger row plus pending candidates from the last 24 hours. It caps at 5,000
-rows, orders by recency, dedupes by txid, and keeps the lowest cached id. Each
-candidate carries role, provider, movement, fee-rate, change, and price context.
+The loader selects rows with any wallet, exchange, or external movement:
+confirmed candidates inside a bounded window around the ledger row, plus
+pending candidates from the last 24 hours. It caps at 5,000 rows, orders
+provider-related rows first and then by recency, dedupes by txid, and keeps the
+lowest cached id. The window uses `idx_transactions_block_time`. Each candidate
+carries role, provider, movement, fee-rate, change, and price context.
 
 | Signal | Source | Notes |
 | --- | --- | --- |
@@ -149,7 +151,9 @@ state `→ Unmatched` when evidence disappears, `ManualMatch → Unmatched` on c
 - Missing price, rate, or fee is neutral, never a reject.
 - Wrong checksum, failed status, and non-BTC network are skipped.
 - Candidate cap is 5,000; the window is 3× the timestamp tolerance.
-- The link dialog shows evidence chips and at most 10 candidates.
+- The link dialog shows evidence chips (counterparty, provider, wallet
+  destination, change, consolidation, pending, price) and at most 10
+  candidates.
 - Only `Withdrawal` and `Deposit` rows are linkable.
 
 ## 8. Source index
