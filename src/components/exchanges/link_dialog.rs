@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::exchange::OnChainLinkCandidateView;
 use dioxus::prelude::*;
 /// Manual on-chain linking modal.
 #[component]
@@ -169,7 +170,17 @@ pub fn ExchangeLinkDialog(
                                                             }
                                                         }
                                                     }
-                                                    td { "{candidate.likeliness:.3}" }
+                                                    td {
+                                                        div { class: "md3-exchange-evidence",
+                                                            "{candidate.likeliness:.3}"
+                                                            for label in candidate_evidence_labels(&candidate) {
+                                                                span { class: "md3-exchange-chip", "{label}" }
+                                                            }
+                                                            if let Some(deviation) = candidate.price_deviation {
+                                                                span { class: "md3-exchange-chip", "Price ±{deviation * 100.0:.0}%" }
+                                                            }
+                                                        }
+                                                    }
                                                     td { "{format_tx_hash(&candidate.txid)}" }
                                                     td { "{civil_time::format_datetime(candidate.block_time)}" }
                                                     td {
@@ -224,5 +235,86 @@ pub fn ExchangeLinkDialog(
                 },
             }
         }
+    }
+}
+
+/// Evidence chips for one candidate, in stable display order.
+fn candidate_evidence_labels(candidate: &OnChainLinkCandidateView) -> Vec<&'static str> {
+    let mut labels = Vec::new();
+    if candidate.counterparty_match {
+        labels.push(if candidate.counterparty_owned {
+            "Counterparty owned"
+        } else {
+            "Counterparty"
+        });
+    }
+    if candidate.provider_match {
+        labels.push("Provider");
+    }
+    if candidate.wallet_destination {
+        labels.push("Wallet destination");
+    }
+    if candidate.change {
+        labels.push("Change");
+    }
+    if candidate.consolidation {
+        labels.push("Consolidation");
+    }
+    if !candidate.confirmed {
+        labels.push("Pending");
+    }
+    labels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn candidate() -> OnChainLinkCandidateView {
+        OnChainLinkCandidateView {
+            txid: "tx".into(),
+            local_addresses: Vec::new(),
+            source: crate::domain::exchange::OnChainLinkSource::AmountDate,
+            likeliness: 0.5,
+            amount_delta_sats: None,
+            timestamp_delta_seconds: 0,
+            known_movement_sats: 0,
+            fee_sats: 0,
+            block_time: 0,
+            is_already_linked: false,
+            counterparty_address: None,
+            counterparty_match: false,
+            counterparty_owned: false,
+            provider_match: false,
+            wallet_destination: false,
+            consolidation: false,
+            change: false,
+            confirmed: true,
+            price_deviation: None,
+        }
+    }
+
+    #[test]
+    fn evidence_labels_follow_the_candidate_flags() {
+        let mut value = candidate();
+        assert!(candidate_evidence_labels(&value).is_empty());
+        value.counterparty_match = true;
+        value.counterparty_owned = true;
+        value.provider_match = true;
+        value.wallet_destination = true;
+        value.change = true;
+        value.consolidation = true;
+        value.confirmed = false;
+        assert_eq!(
+            candidate_evidence_labels(&value),
+            [
+                "Counterparty owned",
+                "Provider",
+                "Wallet destination",
+                "Change",
+                "Consolidation",
+                "Pending",
+            ]
+        );
     }
 }

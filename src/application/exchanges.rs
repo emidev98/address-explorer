@@ -7,10 +7,11 @@ use crate::data::repositories::{
     exchanges as exchange_repository, settings as settings_repository,
 };
 use crate::data::{Database, DatabaseError};
+use crate::domain::address::validate_bitcoin_address;
 use crate::domain::civil_time;
 use crate::domain::exchange::{
     csv::{self, ParsedExchangeTx},
-    matching::{self, OnChainClaims, OnChainLinkCandidate, OnChainTransaction},
+    matching::{self, MatchContext, OnChainClaims, OnChainLinkCandidate},
     ExchangeAccount, ExchangeAccountDetail, ExchangeAccountList, ExchangeAccountTableQuery,
     ExchangeDuplicateChoice, ExchangeDuplicateInfo, ExchangeKpiMetric, ExchangeKpiTransaction,
     ExchangeKpis, ExchangeLinkOutcome, ExchangeReconcileBatchSummary, ExchangeReconcileFailure,
@@ -21,7 +22,7 @@ use crate::domain::exchange::{
 };
 use crate::domain::price::{fiat_to_sats, sats_to_fiat, USD_SYMBOL};
 use crate::domain::table::{SortDirection, TablePage};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 const MAX_CSV_BYTES: usize = 25 * 1024 * 1024;
 const MAX_CSV_ROWS: usize = 200_000;
 const MAX_PAGE_SIZE: u32 = 100;
@@ -268,8 +269,8 @@ impl ExchangeService {
             linked_txids,
             shareable_txids,
         } = exchange_repository::existing_identities(&self.database, account.id)?;
-        let on_chain = exchange_repository::load_on_chain_transactions(&self.database)?;
         let scoring = settings_repository::load_on_chain_link_scoring(&self.database)?;
+        let scoring = scoring.normalized();
         let mut claims = OnChainClaims::from_linked_txids(&linked_txids);
         for txid in &shareable_txids {
             claims.claim(txid.clone(), true);
@@ -277,11 +278,18 @@ impl ExchangeService {
         let mut writes = Vec::new();
         let mut duplicates = 0;
         let mut auto_linked = 0;
+        let mut batch_counterparties: HashMap<(String, String), u32> = HashMap::new();
         let now = civil_time::now_epoch_seconds();
-        for parsed in btc_rows {
+        for mut parsed in btc_rows {
             if existing_fingerprints.contains(&parsed.fingerprint) {
                 duplicates += 1;
                 continue;
+            }
+            if status_is_failed(&parsed.raw_data) || !network_is_onchain(&parsed.raw_data) {
+                continue;
+            }
+            if parsed.tx_hash.is_none() {
+                parsed.tx_hash = extract_txid(&parsed.raw_data, parsed.description.as_deref());
             }
             existing_fingerprints.insert(parsed.fingerprint.clone());
             let mut write = write_from_parsed(&parsed);
@@ -310,7 +318,51 @@ impl ExchangeService {
                 is_manually_edited: false,
                 is_intentional_duplicate: false,
             };
-            let result = matching::match_transaction(&temporary, &on_chain, &scoring, &claims, now);
+            let counterparty = extract_counterparty(
+                parsed.tx_type,
+                &parsed.raw_data,
+                parsed.description.as_deref(),
+            )
+            .and_then(|address| validate_bitcoin_address(&address).ok());
+            let counterparty_seen = match counterparty.as_deref() {
+                Some(address) => {
+                    let prior = exchange_repository::counterparty_seen(
+                        &self.database,
+                        account.id,
+                        parsed.tx_type,
+                        address,
+                    )?;
+                    let key = (parsed.tx_type.as_str().to_string(), address.to_string());
+                    let seen_in_batch = batch_counterparties.entry(key).or_insert(0);
+                    let seen = prior.saturating_add(*seen_in_batch).saturating_add(1);
+                    *seen_in_batch = seen_in_batch.saturating_add(1);
+                    seen
+                }
+                None => 0,
+            };
+            let (from_time, to_time) = matching::candidate_window(parsed.timestamp, &scoring);
+            let on_chain = exchange_repository::load_match_candidates(
+                &self.database,
+                &exchange_repository::MatchLoadScope {
+                    provider_id: account.provider_id,
+                    from_time,
+                    to_time,
+                },
+                exchange_repository::MATCH_CANDIDATE_CAP,
+            )?;
+            let result = matching::match_transaction(
+                &temporary,
+                &on_chain,
+                &MatchContext {
+                    scoring: &scoring,
+                    claims: &claims,
+                    provider_id: account.provider_id,
+                    counterparty: counterparty.as_deref(),
+                    counterparty_seen,
+                    price_deviation: None,
+                    linked_at: now,
+                },
+            );
             let state = result.match_state;
             if let Some(link) = result.on_chain_link {
                 write.match_state = state;
@@ -474,10 +526,9 @@ impl ExchangeService {
         Ok(transaction)
     }
     pub async fn reconcile(&self, exchange_id: i64) -> Result<(), ExchangeServiceError> {
-        self.get_account(exchange_id)?;
-        let on_chain = exchange_repository::load_on_chain_transactions(&self.database)?;
+        let account = self.get_account(exchange_id)?;
         let scoring = settings_repository::load_on_chain_link_scoring(&self.database)?;
-        self.reconcile_account(exchange_id, &on_chain, &scoring)
+        self.reconcile_account(exchange_id, account.provider_id, &scoring.normalized())
     }
     /// Reconcile several exchange accounts in one request.
     ///
@@ -489,12 +540,12 @@ impl ExchangeService {
         ids: &[i64],
     ) -> Result<ExchangeReconcileBatchSummary, ExchangeServiceError> {
         let ids = normalize_bulk_ids(ids, "exchange")?;
-        let on_chain = exchange_repository::load_on_chain_transactions(&self.database)?;
         let scoring = settings_repository::load_on_chain_link_scoring(&self.database)?;
+        let scoring = scoring.normalized();
         let mut summary = ExchangeReconcileBatchSummary::default();
         for exchange_id in ids {
-            let name = match self.get_account(exchange_id) {
-                Ok(account) => account.name,
+            let account = match self.get_account(exchange_id) {
+                Ok(account) => account,
                 Err(ExchangeServiceError::AccountNotFound) => {
                     summary.failed.push(ExchangeReconcileFailure {
                         exchange_id,
@@ -505,7 +556,8 @@ impl ExchangeService {
                 }
                 Err(error) => return Err(error),
             };
-            match self.reconcile_account(exchange_id, &on_chain, &scoring) {
+            let name = account.name;
+            match self.reconcile_account(exchange_id, account.provider_id, &scoring) {
                 Ok(()) => summary.reconciled += 1,
                 Err(error) => summary.failed.push(ExchangeReconcileFailure {
                     exchange_id,
@@ -519,11 +571,30 @@ impl ExchangeService {
     fn reconcile_account(
         &self,
         exchange_id: i64,
-        on_chain: &[OnChainTransaction],
+        provider_id: Option<i64>,
         scoring: &OnChainLinkScoringSettings,
     ) -> Result<(), ExchangeServiceError> {
         let transactions =
             exchange_repository::list_account_transactions(&self.database, exchange_id)?;
+        let (from_time, to_time) = match (
+            transactions.iter().map(|row| row.timestamp).min(),
+            transactions.iter().map(|row| row.timestamp).max(),
+        ) {
+            (Some(first), Some(last)) => (
+                matching::candidate_window(first, scoring).0,
+                matching::candidate_window(last, scoring).1,
+            ),
+            _ => (0, 0),
+        };
+        let on_chain = exchange_repository::load_match_candidates(
+            &self.database,
+            &exchange_repository::MatchLoadScope {
+                provider_id,
+                from_time,
+                to_time,
+            },
+            exchange_repository::MATCH_CANDIDATE_CAP,
+        )?;
         let mut claims = OnChainClaims::new();
         for transaction in &transactions {
             if transaction.match_state == MatchState::ManualMatch {
@@ -538,8 +609,24 @@ impl ExchangeService {
             if transaction.match_state == MatchState::ManualMatch {
                 continue;
             }
-            let mut result =
-                matching::match_transaction(&transaction, on_chain, scoring, &claims, now);
+            let context = exchange_repository::load_match_context(&self.database, transaction.id)?;
+            let counterparty = context
+                .counterparty
+                .as_deref()
+                .and_then(|address| validate_bitcoin_address(address).ok());
+            let mut result = matching::match_transaction(
+                &transaction,
+                &on_chain,
+                &MatchContext {
+                    scoring,
+                    claims: &claims,
+                    provider_id: provider_id.or(context.provider_id),
+                    counterparty: counterparty.as_deref(),
+                    counterparty_seen: context.counterparty_seen,
+                    price_deviation: context.price_deviation,
+                    linked_at: now,
+                },
+            );
             if let (Some(existing), Some(next)) =
                 (&transaction.on_chain_link, result.on_chain_link.as_mut())
             {
@@ -578,14 +665,42 @@ impl ExchangeService {
         if let Some(txid) = transaction_link_txid(&transaction) {
             linked.remove(&txid);
         }
-        let on_chain = exchange_repository::load_on_chain_transactions(&self.database)?;
         let scoring = settings_repository::load_on_chain_link_scoring(&self.database)?;
-        Ok(
-            matching::candidates(&transaction, &on_chain, search, &scoring, &linked)
-                .into_iter()
-                .map(|candidate| candidate_view(&self.database, candidate))
-                .collect(),
+        let scoring = scoring.normalized();
+        let account = self.get_account(transaction.exchange_id)?;
+        let context = exchange_repository::load_match_context(&self.database, transaction.id)?;
+        let counterparty = context
+            .counterparty
+            .as_deref()
+            .and_then(|address| validate_bitcoin_address(address).ok());
+        let (from_time, to_time) = matching::candidate_window(transaction.timestamp, &scoring);
+        let on_chain = exchange_repository::load_match_candidates(
+            &self.database,
+            &exchange_repository::MatchLoadScope {
+                provider_id: account.provider_id,
+                from_time,
+                to_time,
+            },
+            exchange_repository::MATCH_CANDIDATE_CAP,
+        )?;
+        Ok(matching::candidates(
+            &transaction,
+            &on_chain,
+            search,
+            &MatchContext {
+                scoring: &scoring,
+                claims: &OnChainClaims::new(),
+                provider_id: account.provider_id,
+                counterparty: counterparty.as_deref(),
+                counterparty_seen: context.counterparty_seen,
+                price_deviation: context.price_deviation,
+                linked_at: civil_time::now_epoch_seconds(),
+            },
+            &linked,
         )
+        .into_iter()
+        .map(|candidate| candidate_view(&self.database, candidate))
+        .collect())
     }
     pub fn link(
         &self,
@@ -600,10 +715,7 @@ impl ExchangeService {
                 "Only deposits and withdrawals can be linked.".to_string(),
             ));
         }
-        let on_chain = exchange_repository::load_on_chain_transactions(&self.database)?;
-        let candidate = on_chain
-            .iter()
-            .find(|candidate| candidate.txid == txid)
+        let candidate = exchange_repository::load_on_chain_transaction(&self.database, txid)?
             .ok_or_else(|| {
                 ExchangeServiceError::Validation("On-chain transaction not found.".into())
             })?;
@@ -765,6 +877,59 @@ fn parse_for_request(
     }
     Ok((Vec::new(), None, None))
 }
+fn raw_field<'a>(raw_data: &'a BTreeMap<String, String>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter()
+        .find_map(|key| raw_data.get(*key))
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+}
+fn status_is_failed(raw_data: &BTreeMap<String, String>) -> bool {
+    raw_field(raw_data, &["Status", "State", "status"])
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|status| {
+            ["fail", "cancel", "revert"]
+                .iter()
+                .any(|word| status.contains(word))
+        })
+}
+fn network_is_onchain(raw_data: &BTreeMap<String, String>) -> bool {
+    raw_field(raw_data, &["Network", "network"]).is_none_or(|network| {
+        matches!(
+            network.to_ascii_lowercase().as_str(),
+            "btc" | "bitcoin" | "on-chain" | "onchain"
+        )
+    })
+}
+fn extract_txid(raw_data: &BTreeMap<String, String>, description: Option<&str>) -> Option<String> {
+    raw_data
+        .values()
+        .map(String::as_str)
+        .chain(description)
+        .flat_map(|value| value.split(|character: char| !character.is_ascii_hexdigit()))
+        .find(|token| token.len() == 64)
+        .map(str::to_string)
+}
+fn first_valid_address(value: &str) -> Option<String> {
+    value
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .find(|token| validate_bitcoin_address(token).is_ok())
+        .map(str::to_string)
+}
+fn extract_counterparty(
+    tx_type: ExchangeTxType,
+    raw_data: &BTreeMap<String, String>,
+    description: Option<&str>,
+) -> Option<String> {
+    let keys: &[&str] = match tx_type {
+        ExchangeTxType::Withdrawal => &["Address", "address", "Destination Address", "To Address"],
+        ExchangeTxType::Deposit => &["Source Address", "From Address", "Address", "address"],
+        _ => return None,
+    };
+    raw_field(raw_data, keys)
+        .and_then(first_valid_address)
+        .or_else(|| description.and_then(first_valid_address))
+}
 fn write_from_parsed(parsed: &ParsedExchangeTx) -> exchange_repository::ExchangeTransactionWrite {
     ExchangeTransactionWriteBuilder::new(
         parsed.fingerprint.clone(),
@@ -895,6 +1060,15 @@ fn candidate_view(
         fee_sats: candidate.fee_sats,
         block_time: candidate.block_time,
         is_already_linked: candidate.is_already_linked,
+        counterparty_address: candidate.counterparty_address,
+        counterparty_match: candidate.counterparty_match,
+        counterparty_owned: candidate.counterparty_owned,
+        provider_match: candidate.provider_match,
+        wallet_destination: candidate.wallet_destination,
+        consolidation: candidate.consolidation,
+        change: candidate.change,
+        confirmed: candidate.confirmed,
+        price_deviation: candidate.price_deviation,
     }
 }
 fn transaction_link_txid(transaction: &ExchangeTransaction) -> Option<String> {
@@ -1051,7 +1225,7 @@ mod tests {
     use crate::clients::mempool::bitcoin::types::{Tx, TxStatus, TxVin, Vout};
     use crate::data::repositories::transactions as transaction_repository;
     use crate::domain::address::StoredAddress;
-    const TEST_ADDRESS: &str = "bc1qtestimport";
+    const TEST_ADDRESS: &str = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
     const TEST_BLOCK_TIME: i64 = 1_700_000_000;
     fn on_chain_tx(txid: &str, output_value: i64, block_time: i64) -> Tx {
         Tx {
@@ -1448,5 +1622,136 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.on_chain_link.unwrap().linked_at, 1);
+    }
+    #[test]
+    fn import_extraction_validates_status_network_txid_and_address() {
+        let mut raw = BTreeMap::new();
+        raw.insert("Status".to_string(), "Failed".to_string());
+        assert!(status_is_failed(&raw));
+        raw.insert("Status".to_string(), "Completed".to_string());
+        assert!(!status_is_failed(&raw));
+        raw.insert("Network".to_string(), "Lightning".to_string());
+        assert!(!network_is_onchain(&raw));
+        raw.insert("Network".to_string(), "Bitcoin".to_string());
+        assert!(network_is_onchain(&raw));
+
+        let txid = "a".repeat(64);
+        raw.insert("Transaction ID".to_string(), txid.clone());
+        assert_eq!(extract_txid(&raw, None), Some(txid.clone()));
+
+        let mut counterparty = BTreeMap::new();
+        counterparty.insert("Address".to_string(), TEST_ADDRESS.to_string());
+        assert_eq!(
+            extract_counterparty(ExchangeTxType::Withdrawal, &counterparty, None),
+            Some(TEST_ADDRESS.to_string())
+        );
+        assert_eq!(
+            extract_counterparty(
+                ExchangeTxType::Deposit,
+                &BTreeMap::new(),
+                Some("from bc1qinvalid to somewhere")
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn import_skips_failed_rows_and_extracts_description_txid() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let txid = "b".repeat(64);
+        seed_on_chain_transaction(&database, on_chain_tx(&txid, 100_250, TEST_BLOCK_TIME));
+        let service = ExchangeService::connect(database);
+        let mut mapping = import_mapping();
+        mapping.description = "Description".into();
+        let csv = format!(
+            "Date,Amount,Currency,Type,Status,Network,Address,Description\n\
+             2023-11-14 22:13:20,0.001,BTC,Withdrawal,Failed,Bitcoin,{TEST_ADDRESS},{txid}\n\
+             2023-11-14 22:13:21,0.001,BTC,Withdrawal,Completed,Lightning,{TEST_ADDRESS},{txid}\n\
+             2023-11-14 22:13:22,0.001,BTC,Withdrawal,Completed,Bitcoin,{TEST_ADDRESS},{txid}\n"
+        );
+        let summary = block_on(service.import_data(None, Some("Test"), None, &csv, Some(&mapping))) // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.inserted, 1);
+        assert_eq!(summary.auto_linked, 1);
+        let rows =
+            exchange_repository::list_account_transactions(&service.database, summary.exchange_id)
+                .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(rows[0].tx_hash.as_deref(), Some(txid.as_str()));
+        assert_eq!(rows[0].match_state, MatchState::HashMatch);
+    }
+
+    #[test]
+    fn import_counts_counterparty_reuse_across_the_batch() {
+        const EXTERNAL_COUNTERPARTY: &str = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: TEST_ADDRESS.into(),
+                wallet_id: Some(1),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let transaction = Tx {
+            txid: "c".repeat(64),
+            version: 2,
+            locktime: 0,
+            vin: vec![TxVin {
+                txid: "funding".into(),
+                vout: 0,
+                prevout: Some(Vout {
+                    scriptpubkey: String::new(),
+                    scriptpubkey_asm: String::new(),
+                    scriptpubkey_type: "v0_p2wpkh".into(),
+                    scriptpubkey_address: Some(TEST_ADDRESS.into()),
+                    value: 100_250,
+                }),
+                scriptsig: String::new(),
+                scriptsig_asm: String::new(),
+                is_coinbase: false,
+                sequence: 0,
+            }],
+            vout: vec![Vout {
+                scriptpubkey: String::new(),
+                scriptpubkey_asm: String::new(),
+                scriptpubkey_type: "v0_p2wpkh".into(),
+                scriptpubkey_address: Some(EXTERNAL_COUNTERPARTY.into()),
+                value: 100_000,
+            }],
+            size: 100,
+            weight: 400,
+            fee: 250,
+            status: TxStatus {
+                confirmed: true,
+                block_height: Some(1),
+                block_hash: Some("block".into()),
+                block_time: Some(TEST_BLOCK_TIME),
+            },
+        };
+        transaction_repository::sync_transactions(&database, TEST_ADDRESS, &[transaction], false)
+            .unwrap(); // allow-unwrap: test setup.
+        let service = ExchangeService::connect(database);
+        let mapping = import_mapping();
+        let first = TEST_BLOCK_TIME + 907_200;
+        let csv = format!(
+            "Date,Amount,Currency,Type,Address\n\
+             {},0.001,BTC,Withdrawal,{EXTERNAL_COUNTERPARTY}\n\
+             {},0.001,BTC,Withdrawal,{EXTERNAL_COUNTERPARTY}\n",
+            civil_time::format_datetime(first),
+            civil_time::format_datetime(first + 1),
+        );
+        let summary =
+            block_on(service.import_data(None, Some("Reuse"), None, &csv, Some(&mapping))) // allow-unwrap: test setup.
+                .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.inserted, 2);
+        assert_eq!(summary.auto_linked, 1);
+        let rows =
+            exchange_repository::list_account_transactions(&service.database, summary.exchange_id)
+                .unwrap(); // allow-unwrap: test setup.
+        let first_row = rows.iter().find(|row| row.timestamp == first).unwrap(); // allow-unwrap: test setup.
+        let second_row = rows.iter().find(|row| row.timestamp == first + 1).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(first_row.match_state, MatchState::Unmatched);
+        assert_eq!(second_row.match_state, MatchState::AmountDateMatch);
     }
 }
