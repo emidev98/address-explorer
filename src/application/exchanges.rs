@@ -22,7 +22,7 @@ use crate::domain::exchange::{
 };
 use crate::domain::price::{fiat_to_sats, sats_to_fiat, USD_SYMBOL};
 use crate::domain::table::{SortDirection, TablePage};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 const MAX_CSV_BYTES: usize = 25 * 1024 * 1024;
 const MAX_CSV_ROWS: usize = 200_000;
 const MAX_PAGE_SIZE: u32 = 100;
@@ -278,6 +278,7 @@ impl ExchangeService {
         let mut writes = Vec::new();
         let mut duplicates = 0;
         let mut auto_linked = 0;
+        let mut batch_counterparties: HashMap<(String, String), u32> = HashMap::new();
         let now = civil_time::now_epoch_seconds();
         for mut parsed in btc_rows {
             if existing_fingerprints.contains(&parsed.fingerprint) {
@@ -323,14 +324,22 @@ impl ExchangeService {
                 parsed.description.as_deref(),
             )
             .and_then(|address| validate_bitcoin_address(&address).ok());
-            let counterparty_seen = counterparty.as_deref().map_or(Ok(0), |address| {
-                exchange_repository::counterparty_seen(
-                    &self.database,
-                    account.id,
-                    parsed.tx_type,
-                    address,
-                )
-            })?;
+            let counterparty_seen = match counterparty.as_deref() {
+                Some(address) => {
+                    let prior = exchange_repository::counterparty_seen(
+                        &self.database,
+                        account.id,
+                        parsed.tx_type,
+                        address,
+                    )?;
+                    let key = (parsed.tx_type.as_str().to_string(), address.to_string());
+                    let seen_in_batch = batch_counterparties.entry(key).or_insert(0);
+                    let seen = prior.saturating_add(*seen_in_batch).saturating_add(1);
+                    *seen_in_batch = seen_in_batch.saturating_add(1);
+                    seen
+                }
+                None => 0,
+            };
             let (from_time, to_time) = matching::candidate_window(parsed.timestamp, &scoring);
             let on_chain = exchange_repository::load_match_candidates(
                 &self.database,
@@ -901,6 +910,12 @@ fn extract_txid(raw_data: &BTreeMap<String, String>, description: Option<&str>) 
         .find(|token| token.len() == 64)
         .map(str::to_string)
 }
+fn first_valid_address(value: &str) -> Option<String> {
+    value
+        .split(|character: char| !character.is_ascii_alphanumeric())
+        .find(|token| validate_bitcoin_address(token).is_ok())
+        .map(str::to_string)
+}
 fn extract_counterparty(
     tx_type: ExchangeTxType,
     raw_data: &BTreeMap<String, String>,
@@ -911,13 +926,9 @@ fn extract_counterparty(
         ExchangeTxType::Deposit => &["Source Address", "From Address", "Address", "address"],
         _ => return None,
     };
-    if let Some(value) = raw_field(raw_data, keys) {
-        return Some(value.to_string());
-    }
-    description?
-        .split(|character: char| character.is_whitespace() || character == ',')
-        .find(|token| validate_bitcoin_address(token).is_ok())
-        .map(str::to_string)
+    raw_field(raw_data, keys)
+        .and_then(first_valid_address)
+        .or_else(|| description.and_then(first_valid_address))
 }
 fn write_from_parsed(parsed: &ParsedExchangeTx) -> exchange_repository::ExchangeTransactionWrite {
     ExchangeTransactionWriteBuilder::new(
@@ -1055,6 +1066,7 @@ fn candidate_view(
         provider_match: candidate.provider_match,
         wallet_destination: candidate.wallet_destination,
         consolidation: candidate.consolidation,
+        change: candidate.change,
         confirmed: candidate.confirmed,
         price_deviation: candidate.price_deviation,
     }
@@ -1213,7 +1225,7 @@ mod tests {
     use crate::clients::mempool::bitcoin::types::{Tx, TxStatus, TxVin, Vout};
     use crate::data::repositories::transactions as transaction_repository;
     use crate::domain::address::StoredAddress;
-    const TEST_ADDRESS: &str = "bc1qtestimport";
+    const TEST_ADDRESS: &str = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
     const TEST_BLOCK_TIME: i64 = 1_700_000_000;
     fn on_chain_tx(txid: &str, output_value: i64, block_time: i64) -> Tx {
         Tx {
@@ -1666,5 +1678,80 @@ mod tests {
                 .unwrap(); // allow-unwrap: test setup.
         assert_eq!(rows[0].tx_hash.as_deref(), Some(txid.as_str()));
         assert_eq!(rows[0].match_state, MatchState::HashMatch);
+    }
+
+    #[test]
+    fn import_counts_counterparty_reuse_across_the_batch() {
+        const EXTERNAL_COUNTERPARTY: &str = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: TEST_ADDRESS.into(),
+                wallet_id: Some(1),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let transaction = Tx {
+            txid: "c".repeat(64),
+            version: 2,
+            locktime: 0,
+            vin: vec![TxVin {
+                txid: "funding".into(),
+                vout: 0,
+                prevout: Some(Vout {
+                    scriptpubkey: String::new(),
+                    scriptpubkey_asm: String::new(),
+                    scriptpubkey_type: "v0_p2wpkh".into(),
+                    scriptpubkey_address: Some(TEST_ADDRESS.into()),
+                    value: 100_250,
+                }),
+                scriptsig: String::new(),
+                scriptsig_asm: String::new(),
+                is_coinbase: false,
+                sequence: 0,
+            }],
+            vout: vec![Vout {
+                scriptpubkey: String::new(),
+                scriptpubkey_asm: String::new(),
+                scriptpubkey_type: "v0_p2wpkh".into(),
+                scriptpubkey_address: Some(EXTERNAL_COUNTERPARTY.into()),
+                value: 100_000,
+            }],
+            size: 100,
+            weight: 400,
+            fee: 250,
+            status: TxStatus {
+                confirmed: true,
+                block_height: Some(1),
+                block_hash: Some("block".into()),
+                block_time: Some(TEST_BLOCK_TIME),
+            },
+        };
+        transaction_repository::sync_transactions(&database, TEST_ADDRESS, &[transaction], false)
+            .unwrap(); // allow-unwrap: test setup.
+        let service = ExchangeService::connect(database);
+        let mapping = import_mapping();
+        let first = TEST_BLOCK_TIME + 907_200;
+        let csv = format!(
+            "Date,Amount,Currency,Type,Address\n\
+             {},0.001,BTC,Withdrawal,{EXTERNAL_COUNTERPARTY}\n\
+             {},0.001,BTC,Withdrawal,{EXTERNAL_COUNTERPARTY}\n",
+            civil_time::format_datetime(first),
+            civil_time::format_datetime(first + 1),
+        );
+        let summary =
+            block_on(service.import_data(None, Some("Reuse"), None, &csv, Some(&mapping))) // allow-unwrap: test setup.
+                .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.inserted, 2);
+        assert_eq!(summary.auto_linked, 1);
+        let rows =
+            exchange_repository::list_account_transactions(&service.database, summary.exchange_id)
+                .unwrap(); // allow-unwrap: test setup.
+        let first_row = rows.iter().find(|row| row.timestamp == first).unwrap(); // allow-unwrap: test setup.
+        let second_row = rows.iter().find(|row| row.timestamp == first + 1).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(first_row.match_state, MatchState::Unmatched);
+        assert_eq!(second_row.match_state, MatchState::AmountDateMatch);
     }
 }
