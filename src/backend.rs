@@ -606,6 +606,28 @@ pub fn hard_reload() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+
+    /// Restore an environment variable even when an assertion panics.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<OsString>,
+    }
+    impl EnvGuard {
+        fn set(key: &'static str, value: &std::path::Path) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(previous) => std::env::set_var(self.key, previous),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
 
     #[test]
     fn validate_base_url_normalizes_trailing_slashes() {
@@ -658,7 +680,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
-        std::env::set_var("BACKEND_CONFIG_PATH", &path);
+        let _env_guard = EnvGuard::set("BACKEND_CONFIG_PATH", &path);
 
         let remote = BackendConfig::with_mode(
             BackendMode::Remote,
@@ -677,6 +699,5 @@ mod tests {
         assert_eq!(loaded.base_url.as_deref(), Some("https://example.com"));
 
         let _ = std::fs::remove_file(&path);
-        std::env::remove_var("BACKEND_CONFIG_PATH");
     }
 }

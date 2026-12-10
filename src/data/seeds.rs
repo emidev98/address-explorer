@@ -216,16 +216,15 @@ mod tests {
     use crate::data::Database;
     use crate::domain::address::validate_bitcoin_address;
     use crate::domain::civil_time::epoch_seconds;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TEST_COUNTER: AtomicU64 = AtomicU64::new(0);
     struct TempPricingFile(PathBuf);
     impl TempPricingFile {
         fn write(contents: &str) -> Self {
+            let counter = TEST_COUNTER.fetch_add(1, Ordering::Relaxed);
             let path = std::env::temp_dir().join(format!(
-                "address-explorer-seed-test-{}-{unique}.bin",
+                "address-explorer-seed-test-{}-{counter}.bin",
                 std::process::id(),
-                unique = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|duration| duration.as_nanos())
-                    .unwrap_or(0),
             ));
             fs::write(&path, contents).unwrap();
             Self(path)
