@@ -73,6 +73,41 @@ impl HttpClient {
         let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(serde_json::from_slice(&bytes)?)
     }
+    pub async fn get_query<T: DeserializeOwned, Q>(
+        &self,
+        path: &str,
+        query: &Q,
+    ) -> Result<T, MempoolError>
+    where
+        Q: serde::Serialize + ?Sized,
+    {
+        let response = self
+            .client()?
+            .get(self.url(path))
+            .query(query)
+            .send()
+            .await?;
+        let response = error_for_status(response)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    /// GET with repeated key/value pairs, for array parameters that
+    /// `serde_urlencoded` cannot encode inside a struct.
+    pub async fn get_query_pairs<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, MempoolError> {
+        let response = self
+            .client()?
+            .get(self.url(path))
+            .query(query)
+            .send()
+            .await?;
+        let response = error_for_status(response)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
     pub async fn post_text(&self, path: &str, body: String) -> Result<String, MempoolError> {
         let response = self
             .client()?

@@ -1,6 +1,12 @@
 use crate::clients::mempool::bitcoin::types::{Address, AddressTxsUtxo, Tx};
 use crate::clients::mempool::error::MempoolError;
 use crate::clients::mempool::http::{encode_path_segment, encode_txid, HttpClient};
+use serde::Serialize;
+#[derive(Serialize)]
+struct TxsQuery<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_txid: Option<&'a str>,
+}
 #[derive(Clone)]
 pub struct Addresses {
     http: HttpClient,
@@ -19,14 +25,18 @@ impl Addresses {
         after_txid: Option<&str>,
     ) -> Result<Vec<Tx>, MempoolError> {
         let address = encode_path_segment(address);
-        if let Some(after) = after_txid {
-            let after = encode_txid(after)?;
-            self.http
-                .get(&format!("/address/{address}/txs?after_txid={after}"))
-                .await
-        } else {
-            self.http.get(&format!("/address/{address}/txs")).await
-        }
+        let after_txid = match after_txid {
+            Some(after) => Some(encode_txid(after)?),
+            None => None,
+        };
+        self.http
+            .get_query(
+                &format!("/address/{address}/txs"),
+                &TxsQuery {
+                    after_txid: after_txid.as_deref(),
+                },
+            )
+            .await
     }
     pub async fn get_address_txs_chain(&self, address: &str) -> Result<Vec<Tx>, MempoolError> {
         let address = encode_path_segment(address);
