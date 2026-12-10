@@ -439,56 +439,40 @@ pub enum ExchangeLinkOutcome {
 }
 /// Relative weights, tolerances, and minimum of the on-chain link score.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct OnChainLinkScoringSettings {
     /// Minimum rounded score for an automatic amount/date match, in
     /// `0.0..=1.0`. The default `0.9` requires strong core evidence without
     /// demanding incidental properties. Exact hashes bypass it.
-    #[serde(default = "default_min_match_score")]
     pub min_match_score: f64,
     /// Weight of the best amount match, scaled by how specific that match is.
-    #[serde(default = "default_amount_evidence_weight")]
     pub amount_evidence_weight: f64,
     /// Weight of the timestamp proximity.
-    #[serde(default = "default_timestamp_proximity_weight")]
     pub timestamp_proximity_weight: f64,
     /// Weight of the flow tier (provider, wallet, exchange, or external flow).
-    #[serde(default = "default_flow_tier_weight")]
     pub flow_tier_weight: f64,
     /// Weight of the counterparty tier (owned, familiar, or external match).
-    #[serde(default = "default_counterparty_tier_weight")]
     pub counterparty_tier_weight: f64,
     pub amount_tolerance_sats: f64,
     pub timestamp_tolerance_hours: f64,
 }
-fn default_min_match_score() -> f64 {
-    0.9
-}
-fn default_amount_evidence_weight() -> f64 {
-    0.4
-}
-fn default_timestamp_proximity_weight() -> f64 {
-    0.25
-}
-fn default_flow_tier_weight() -> f64 {
-    0.2
-}
-fn default_counterparty_tier_weight() -> f64 {
-    0.15
-}
 impl Default for OnChainLinkScoringSettings {
     fn default() -> Self {
-        Self {
-            min_match_score: default_min_match_score(),
-            amount_evidence_weight: default_amount_evidence_weight(),
-            timestamp_proximity_weight: default_timestamp_proximity_weight(),
-            flow_tier_weight: default_flow_tier_weight(),
-            counterparty_tier_weight: default_counterparty_tier_weight(),
-            amount_tolerance_sats: 5_000.0,
-            timestamp_tolerance_hours: 168.0,
-        }
+        Self::DEFAULT
     }
 }
 impl OnChainLinkScoringSettings {
+    /// Every default lives here; serde fills missing fields and
+    /// [`Self::normalized`] falls back to the tolerances.
+    const DEFAULT: Self = Self {
+        min_match_score: 0.9,
+        amount_evidence_weight: 0.4,
+        timestamp_proximity_weight: 0.25,
+        flow_tier_weight: 0.2,
+        counterparty_tier_weight: 0.15,
+        amount_tolerance_sats: 5_000.0,
+        timestamp_tolerance_hours: 168.0,
+    };
     /// Whether every value is already in the range [`Self::normalized`]
     /// keeps: finite, non-negative weights and finite, positive tolerances.
     /// The settings screen uses this to auto-save only valid edits instead of
@@ -526,12 +510,11 @@ impl OnChainLinkScoringSettings {
                 fallback
             }
         }
-        let defaults = Self::default();
         Self {
             min_match_score: if self.min_match_score.is_finite() {
                 self.min_match_score.clamp(0.0, 1.0)
             } else {
-                defaults.min_match_score
+                Self::DEFAULT.min_match_score
             },
             amount_evidence_weight: non_negative(self.amount_evidence_weight),
             timestamp_proximity_weight: non_negative(self.timestamp_proximity_weight),
@@ -539,11 +522,11 @@ impl OnChainLinkScoringSettings {
             counterparty_tier_weight: non_negative(self.counterparty_tier_weight),
             amount_tolerance_sats: positive(
                 self.amount_tolerance_sats,
-                defaults.amount_tolerance_sats,
+                Self::DEFAULT.amount_tolerance_sats,
             ),
             timestamp_tolerance_hours: positive(
                 self.timestamp_tolerance_hours,
-                defaults.timestamp_tolerance_hours,
+                Self::DEFAULT.timestamp_tolerance_hours,
             ),
         }
     }
@@ -552,15 +535,11 @@ impl OnChainLinkScoringSettings {
 mod tests {
     use super::*;
     #[test]
-    fn default_scoring_uses_calibrated_values() {
-        let settings = OnChainLinkScoringSettings::default();
-        assert_eq!(settings.min_match_score, 0.9);
-        assert_eq!(settings.amount_evidence_weight, 0.4);
-        assert_eq!(settings.timestamp_proximity_weight, 0.25);
-        assert_eq!(settings.flow_tier_weight, 0.2);
-        assert_eq!(settings.counterparty_tier_weight, 0.15);
-        assert_eq!(settings.amount_tolerance_sats, 5_000.0);
-        assert_eq!(settings.timestamp_tolerance_hours, 168.0);
+    fn default_scoring_is_the_single_constant() {
+        assert_eq!(
+            OnChainLinkScoringSettings::default(),
+            OnChainLinkScoringSettings::DEFAULT
+        );
     }
     #[test]
     fn scoring_normalization_rejects_negative_weights_and_zero_tolerances() {
@@ -580,7 +559,7 @@ mod tests {
             }
             .normalized()
             .min_match_score,
-            0.9,
+            OnChainLinkScoringSettings::DEFAULT.min_match_score,
         );
         assert_eq!(
             OnChainLinkScoringSettings {
@@ -592,8 +571,14 @@ mod tests {
             0.0,
         );
         assert_eq!(settings.amount_evidence_weight, 0.0);
-        assert_eq!(settings.amount_tolerance_sats, 5_000.0);
-        assert_eq!(settings.timestamp_tolerance_hours, 168.0);
+        assert_eq!(
+            settings.amount_tolerance_sats,
+            OnChainLinkScoringSettings::DEFAULT.amount_tolerance_sats
+        );
+        assert_eq!(
+            settings.timestamp_tolerance_hours,
+            OnChainLinkScoringSettings::DEFAULT.timestamp_tolerance_hours
+        );
     }
     #[test]
     fn scoring_validity_matches_the_normalized_ranges() {
@@ -661,10 +646,18 @@ mod tests {
             object.insert(key.to_string(), serde_json::json!(99.0));
         }
         let decoded: OnChainLinkScoringSettings = serde_json::from_value(value).unwrap(); // allow-unwrap: test setup.
-        assert_eq!(decoded, OnChainLinkScoringSettings::default());
-        assert_eq!(decoded.min_match_score, 0.9);
-        assert_eq!(decoded.amount_tolerance_sats, 5_000.0);
-        assert_eq!(decoded.timestamp_tolerance_hours, 168.0);
+        assert_eq!(decoded, OnChainLinkScoringSettings::DEFAULT);
+    }
+    #[test]
+    fn missing_scoring_json_uses_the_defaults() {
+        let decoded: OnChainLinkScoringSettings = serde_json::from_str("{}").unwrap(); // allow-unwrap: test setup.
+        assert_eq!(decoded, OnChainLinkScoringSettings::DEFAULT);
+    }
+    #[test]
+    fn scoring_json_round_trips_the_defaults() {
+        let json = serde_json::to_string(&OnChainLinkScoringSettings::DEFAULT).unwrap(); // allow-unwrap: test setup.
+        let decoded: OnChainLinkScoringSettings = serde_json::from_str(&json).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(decoded, OnChainLinkScoringSettings::DEFAULT);
     }
     #[test]
     fn csv_mapping_is_complete_only_with_required_fields() {
