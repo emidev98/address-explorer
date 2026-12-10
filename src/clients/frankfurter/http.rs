@@ -6,7 +6,7 @@ use serde::de::DeserializeOwned;
 /// GET-oriented HTTP client for the Frankfurter v2 API.
 #[derive(Clone)]
 pub struct HttpClient {
-    client: Client,
+    client: Result<Client, String>,
     base_url: String,
     max_response_bytes: usize,
 }
@@ -20,12 +20,17 @@ impl HttpClient {
         if let Some(timeout) = config.timeout {
             builder = builder.timeout(timeout);
         }
-        let client = builder.build().unwrap_or_else(|_| Client::new());
+        let client = builder.build().map_err(|error| error.to_string());
         Self {
             client,
             base_url,
             max_response_bytes: config.max_response_bytes.max(1),
         }
+    }
+    fn client(&self) -> Result<&Client, FrankfurterError> {
+        self.client
+            .as_ref()
+            .map_err(|error| FrankfurterError::Build(error.clone()))
     }
     fn url(&self, path: &str) -> String {
         let base = self.base_url.trim_end_matches('/');
@@ -36,7 +41,7 @@ impl HttpClient {
         }
     }
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, FrankfurterError> {
-        let request = self.client.get(self.url(path));
+        let request = self.client()?.get(self.url(path));
         self.request_json(request).await
     }
     /// GET with URL-encoded query parameter pairs; a pair with an empty or
@@ -46,12 +51,12 @@ impl HttpClient {
         path: &str,
         params: &[(&'static str, String)],
     ) -> Result<T, FrankfurterError> {
-        let request = self.client.get(self.url(path)).query(params);
+        let request = self.client()?.get(self.url(path)).query(params);
         self.request_json(request).await
     }
     pub async fn get_text(&self, path: &str) -> Result<String, FrankfurterError> {
         let response = self
-            .client
+            .client()?
             .get(self.url(path))
             .send()
             .await?
