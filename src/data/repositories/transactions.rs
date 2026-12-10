@@ -115,6 +115,49 @@ pub fn oldest_confirmed_txid(
         .optional()
         .map_err(Into::into)
 }
+/// Store one confirmed wallet transaction with a single output.
+///
+/// Application service tests need a persisted relation without driving a
+/// mempool fetch through the full indexing path.
+#[cfg(test)]
+pub(crate) fn insert_wallet_transaction(
+    database: &Database,
+    address: &str,
+    txid: &str,
+    output_address: &str,
+) -> Result<(), DatabaseError> {
+    let mut connection = database.connection()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute(
+        "INSERT INTO transactions (
+            address, txid, version, locktime, size, weight, fee, confirmed, block_time
+         ) VALUES (?1, ?2, 2, 0, 100, 400, 1000, 1, 1700000000)",
+        params![address, txid],
+    )?;
+    let transaction_id = transaction.last_insert_rowid();
+    transaction.execute(
+        "INSERT INTO transaction_outputs (
+            transaction_id, output_index, scriptpubkey, scriptpubkey_asm,
+            scriptpubkey_type, scriptpubkey_address, value
+         ) VALUES (?1, 0, '0014abcd', 'OP_0 OP_PUSHBYTES_20 abcd',
+            'v0_p2wpkh', ?2, 1000)",
+        params![transaction_id, output_address],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+/// Stored txids of one address, oldest row first.
+#[cfg(test)]
+pub(crate) fn stored_txids(
+    database: &Database,
+    address: &str,
+) -> Result<Vec<String>, DatabaseError> {
+    let connection = database.connection()?;
+    let mut statement =
+        connection.prepare("SELECT txid FROM transactions WHERE address = ?1 ORDER BY id")?;
+    let rows = statement.query_map([address], |row| row.get(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
 /// `(provider address, txid)` pairs whose stored transaction inputs or
 /// outputs reference an address of the exchange provider.
 ///

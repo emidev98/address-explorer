@@ -5,6 +5,7 @@
 //! provider are read, and the complete inputs/outputs of those transactions
 //! are then loaded as context. Ownership metadata is resolved in batches, so
 //! building the graph never makes one query per address.
+use super::placeholders;
 use crate::data::{Database, DatabaseError};
 use crate::domain::exchange::{ExchangeTxType, MatchState};
 use crate::domain::flow::{
@@ -278,7 +279,7 @@ fn load_focus_owners(
     let rows = statement.query_map(params_from_iter(params), owner_from_row)?;
     let mut values = BTreeMap::new();
     for row in rows {
-        let owner = row.map_err(|error| DatabaseError::new(error.to_string()))?;
+        let owner = row?;
         values.insert(owner.address.clone(), owner);
     }
     Ok(values)
@@ -310,7 +311,7 @@ fn load_owners(
         let params = chunk.iter().map(|address| Value::Text(address.clone()));
         let rows = statement.query_map(params_from_iter(params), owner_from_row)?;
         for row in rows {
-            let owner = row.map_err(|error| DatabaseError::new(error.to_string()))?;
+            let owner = row?;
             values.insert(owner.address.clone(), owner);
         }
     }
@@ -477,7 +478,7 @@ fn focus_txids(
         let mut statement = connection.prepare(&sql)?;
         let rows = statement.query_map(params_from_iter(params), |row| row.get::<_, String>(0))?;
         for row in rows {
-            txids.insert(row.map_err(|error| DatabaseError::new(error.to_string()))?);
+            txids.insert(row?);
         }
     }
     Ok(txids)
@@ -517,7 +518,7 @@ fn load_transactions(
             })
         })?;
         for row in mapped {
-            rows.push(row.map_err(|error| DatabaseError::new(error.to_string()))?);
+            rows.push(row?);
         }
     }
     let mut inputs_by_transaction: HashMap<i64, Vec<FlowInput>> = HashMap::new();
@@ -553,8 +554,7 @@ fn load_transactions(
             ))
         })?;
         for row in mapped {
-            let (transaction_id, input) =
-                row.map_err(|error| DatabaseError::new(error.to_string()))?;
+            let (transaction_id, input) = row?;
             inputs_by_transaction
                 .entry(transaction_id)
                 .or_default()
@@ -580,8 +580,7 @@ fn load_transactions(
             ))
         })?;
         for row in mapped {
-            let (transaction_id, output) =
-                row.map_err(|error| DatabaseError::new(error.to_string()))?;
+            let (transaction_id, output) = row?;
             outputs_by_transaction
                 .entry(transaction_id)
                 .or_default()
@@ -612,15 +611,12 @@ fn push_in(sql: &mut String, params: &mut Vec<Value>, column: &str, values: Vec<
     sql.push_str(&format!(" AND {column} IN ({placeholders})"));
     params.extend(values);
 }
-fn placeholders(count: usize) -> String {
-    vec!["?"; count].join(",")
-}
 fn collect_rows<T>(
     rows: rusqlite::MappedRows<'_, impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>>,
 ) -> Result<Vec<T>, DatabaseError> {
     let mut values = Vec::new();
     for row in rows {
-        values.push(row.map_err(|error| DatabaseError::new(error.to_string()))?);
+        values.push(row?);
     }
     Ok(values)
 }

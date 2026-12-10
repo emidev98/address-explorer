@@ -181,7 +181,7 @@ pub fn list_accounts(
     })?;
     let mut items = Vec::new();
     for row in rows {
-        items.push(row.map_err(|error| DatabaseError::new(error.to_string()))?);
+        items.push(row?);
     }
     let total = connection.query_row(
         "SELECT COUNT(*) FROM exchange_accounts a
@@ -381,7 +381,7 @@ pub fn list_transactions(
     )?;
     let mut items = Vec::new();
     for row in rows {
-        items.push(row.map_err(|error| DatabaseError::new(error.to_string()))?);
+        items.push(row?);
     }
     let total = connection.query_row(
         "SELECT COUNT(*) FROM exchange_transactions WHERE exchange_id = ?1",
@@ -403,7 +403,7 @@ pub fn list_account_transactions(
     let rows = statement.query_map([exchange_id], transaction_from_row)?;
     let mut items = Vec::new();
     for row in rows {
-        items.push(row.map_err(|error| DatabaseError::new(error.to_string()))?);
+        items.push(row?);
     }
     Ok(items)
 }
@@ -450,7 +450,7 @@ pub fn list_kpi_transactions(
     })?;
     let mut items = Vec::new();
     for row in rows {
-        items.push(row.map_err(|error| DatabaseError::new(error.to_string()))?);
+        items.push(row?);
     }
     Ok(items)
 }
@@ -609,7 +609,7 @@ pub fn save_transaction(
                 write.fee_currency,
                 write.tx_hash,
                 write.description,
-                serde_json::to_string(&write.raw_data).unwrap_or_else(|_| "{}".to_string()),
+                serde_json::to_string(&write.raw_data)?,
                 write.match_state.as_str(),
                 write.matched_tx_id,
                 write.on_chain_link.as_ref().map(|link| link.txid.as_str()),
@@ -618,10 +618,11 @@ pub fn save_transaction(
                     .as_ref()
                     .map(|link| link.source.as_str()),
                 write.on_chain_link.as_ref().map(|link| link.linked_at),
-                write.on_chain_link.as_ref().map(|link| {
-                    serde_json::to_string(&link.local_addresses)
-                        .unwrap_or_else(|_| "[]".to_string())
-                }),
+                write
+                    .on_chain_link
+                    .as_ref()
+                    .map(|link| serde_json::to_string(&link.local_addresses))
+                    .transpose()?,
                 i64::from(write.is_manually_edited),
                 i64::from(write.is_intentional_duplicate),
                 now,
@@ -654,7 +655,7 @@ pub fn save_transaction(
                 write.fee_currency,
                 write.tx_hash,
                 write.description,
-                serde_json::to_string(&write.raw_data).unwrap_or_else(|_| "{}".to_string()),
+                serde_json::to_string(&write.raw_data)?,
                 write.match_state.as_str(),
                 write.matched_tx_id,
                 write.on_chain_link.as_ref().map(|link| link.txid.as_str()),
@@ -663,10 +664,11 @@ pub fn save_transaction(
                     .as_ref()
                     .map(|link| link.source.as_str()),
                 write.on_chain_link.as_ref().map(|link| link.linked_at),
-                write.on_chain_link.as_ref().map(|link| {
-                    serde_json::to_string(&link.local_addresses)
-                        .unwrap_or_else(|_| "[]".to_string())
-                }),
+                write
+                    .on_chain_link
+                    .as_ref()
+                    .map(|link| serde_json::to_string(&link.local_addresses))
+                    .transpose()?,
                 i64::from(write.is_manually_edited),
                 i64::from(write.is_intentional_duplicate),
                 now,
@@ -775,7 +777,7 @@ pub fn insert_imported_transactions(
                 write.fee_currency,
                 write.tx_hash,
                 write.description,
-                serde_json::to_string(&write.raw_data).unwrap_or_else(|_| "{}".to_string()),
+                serde_json::to_string(&write.raw_data)?,
                 write.match_state.as_str(),
                 write.matched_tx_id,
                 write.on_chain_link.as_ref().map(|link| link.txid.as_str()),
@@ -784,10 +786,11 @@ pub fn insert_imported_transactions(
                     .as_ref()
                     .map(|link| link.source.as_str()),
                 write.on_chain_link.as_ref().map(|link| link.linked_at),
-                write.on_chain_link.as_ref().map(|link| {
-                    serde_json::to_string(&link.local_addresses)
-                        .unwrap_or_else(|_| "[]".to_string())
-                }),
+                write
+                    .on_chain_link
+                    .as_ref()
+                    .map(|link| serde_json::to_string(&link.local_addresses))
+                    .transpose()?,
                 i64::from(write.is_manually_edited),
                 i64::from(write.is_intentional_duplicate),
                 last_imported_at,
@@ -838,8 +841,7 @@ pub fn existing_identities(
     let mut linked = HashSet::new();
     let mut shareable = HashSet::new();
     for row in rows {
-        let (fingerprint, txid, intentional_duplicate) =
-            row.map_err(|error| DatabaseError::new(error.to_string()))?;
+        let (fingerprint, txid, intentional_duplicate) = row?;
         fingerprints.insert(fingerprint);
         if let Some(txid) = txid {
             if intentional_duplicate == 1 {
@@ -1048,7 +1050,7 @@ pub fn load_match_candidates(
     let mut index_by_txid: HashMap<String, usize> = HashMap::new();
     let mut values: Vec<OnChainTransaction> = Vec::new();
     for row in rows {
-        let transaction = row.map_err(|error| DatabaseError::new(error.to_string()))?;
+        let transaction = row?;
         if let Some(&index) = index_by_txid.get(&transaction.txid) {
             if transaction.transaction_id < values[index].transaction_id {
                 values[index] = transaction;
@@ -1088,7 +1090,7 @@ pub fn load_match_candidates(
             ))
         })?;
         for row in rows {
-            let (id, input) = row.map_err(|error| DatabaseError::new(error.to_string()))?;
+            let (id, input) = row?;
             if let Some(index) = index_by_id.get(&id) {
                 values[*index].inputs.push(input);
             }
@@ -1114,7 +1116,7 @@ pub fn load_match_candidates(
             ))
         })?;
         for row in rows {
-            let (id, output) = row.map_err(|error| DatabaseError::new(error.to_string()))?;
+            let (id, output) = row?;
             if let Some(index) = index_by_id.get(&id) {
                 values[*index].outputs.push(output);
             }
@@ -1262,9 +1264,8 @@ pub fn set_link(
             link.map(|link| link.txid.as_str()),
             link.map(|link| link.source.as_str()),
             link.map(|link| link.linked_at),
-            link.map(|link| {
-                serde_json::to_string(&link.local_addresses).unwrap_or_else(|_| "[]".to_string())
-            }),
+            link.map(|link| serde_json::to_string(&link.local_addresses))
+                .transpose()?,
             now,
         ],
     )?;
@@ -1315,10 +1316,9 @@ pub fn update_match_states(
                 link.as_ref().map(|link| link.txid.as_str()),
                 link.as_ref().map(|link| link.source.as_str()),
                 link.as_ref().map(|link| link.linked_at),
-                link.as_ref().map(|link| {
-                    serde_json::to_string(&link.local_addresses)
-                        .unwrap_or_else(|_| "[]".to_string())
-                }),
+                link.as_ref()
+                    .map(|link| serde_json::to_string(&link.local_addresses))
+                    .transpose()?,
                 now,
             ],
         )?;
