@@ -3,7 +3,7 @@ use crate::api::settings::{get_on_chain_link_scoring_api, save_on_chain_link_sco
 use crate::components::{use_toast, PageHeader, Toast};
 use crate::domain::exchange::OnChainLinkScoringSettings;
 use dioxus::prelude::*;
-/// Exchange settings: weights and tolerances for on-chain linking.
+/// Exchange settings: weights, minimum, and tolerances for on-chain linking.
 #[component]
 pub fn SettingsOnChainLinking() -> Element {
     let mut toast = use_toast();
@@ -29,7 +29,7 @@ pub fn SettingsOnChainLinking() -> Element {
                     "On-chain Linking"
                 }
                 p { class: "text-body-medium text-on-surface-variant",
-                    "Weights are relative: higher values give that signal more influence in the 0 to 1 likelihood score. The minimum match score is the only automatic-link gate; exact hashes bypass it."
+                    "Weights are relative and order candidates. The minimum plus a 0.05 lead over the next candidate decides automatic links. Price deviations over 10% and impossible fees reject; pending and CoinJoin candidates need 0.05 more. Exact hashes bypass everything."
                 }
             }
             div { class: "md3-scoring-grid",
@@ -40,14 +40,13 @@ pub fn SettingsOnChainLinking() -> Element {
                             input {
                                 class: "md3-input",
                                 r#type: "number",
-                                min: if field == ScoringField::MinLikeliness { "0" } else { "" },
-                                max: if field == ScoringField::MinLikeliness { "1" } else { "" },
-                                step: if field == ScoringField::MinLikeliness { "0.001" } else { "0.01" },
-                                inputmode: if field == ScoringField::MinLikeliness { "decimal" } else { "" },
+                                min: if field == ScoringField::MinMatchScore { "0" } else { "" },
+                                max: if field == ScoringField::MinMatchScore { "1" } else { "" },
+                                step: if field == ScoringField::MinMatchScore { "0.001" } else { "0.01" },
+                                inputmode: if field == ScoringField::MinMatchScore { "decimal" } else { "" },
                                 aria_label: label,
                                 value: "{scoring_value(&scoring(), field)}",
-                                aria_invalid: (!
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        scoring_field_is_valid(& scoring(), field)).to_string(),
+                                aria_invalid: (!scoring_field_is_valid(&scoring(), field)).to_string(),
                                 oninput: move |event| {
                                     let Ok(value) = event.value().parse::<f64>() else {
                                         return;
@@ -100,117 +99,39 @@ pub fn SettingsOnChainLinking() -> Element {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScoringField {
-    MinLikeliness,
-    HashWeight,
-    AmountWeight,
-    PaymentOutputWeight,
-    FeeAdjustedAmountWeight,
-    TimestampWeight,
-    DirectionWeight,
-    TxShapeWeight,
-    UnmatchedWeight,
-    AmbiguityWeight,
-    CounterpartyWeight,
-    CounterpartyReuseWeight,
-    ProviderMatchWeight,
-    WalletDestinationWeight,
-    PricePlausibilityWeight,
-    FeePlausibilityWeight,
-    ChangeWeight,
-    PendingWeight,
+    MinMatchScore,
+    AmountEvidenceWeight,
+    TimestampProximityWeight,
+    FlowTierWeight,
+    CounterpartyTierWeight,
     AmountToleranceSats,
     TimestampToleranceHours,
 }
-const SCORING_FIELDS: [(ScoringField, &str, &str); 20] = [
+const SCORING_FIELDS: [(ScoringField, &str, &str); 7] = [
     (
-        ScoringField::MinLikeliness,
+        ScoringField::MinMatchScore,
         "Minimum match score",
-        "A candidate must score at least this much. 1.000 requires a perfect, unambiguous score; lower values link more. Equal top scores stay unmatched. Applies on the next import or reconcile.",
+        "A candidate must score at least this much. 1.000 needs perfect core evidence; lower values link more. The best must also lead the next candidate by 0.05. Applies on the next import or reconcile.",
     ),
     (
-        ScoringField::HashWeight,
-        "Hash mismatch penalty",
-        "Penalty when the ledger row has a txid that does not match a candidate. Exact hashes always win.",
+        ScoringField::AmountEvidenceWeight,
+        "Amount evidence weight",
+        "How closely the ledger amount matches a specific output, fee-netted amount, aggregate, or net movement.",
     ),
     (
-        ScoringField::AmountWeight,
-        "Balance weight",
-        "Broad BTC movement visible through your local addresses.",
-    ),
-    (
-        ScoringField::PaymentOutputWeight,
-        "Payment output weight",
-        "The most direction-specific output.",
-    ),
-    (
-        ScoringField::FeeAdjustedAmountWeight,
-        "Fee-adjusted weight",
-        "Amount matches that account for network fees.",
-    ),
-    (
-        ScoringField::TimestampWeight,
+        ScoringField::TimestampProximityWeight,
         "Timestamp weight",
         "How close the block time is to the exchange timestamp.",
     ),
     (
-        ScoringField::DirectionWeight,
-        "Direction weight",
-        "Whether the flow matches the exchange transaction type.",
+        ScoringField::FlowTierWeight,
+        "Flow weight",
+        "Whether the candidate matches the expected withdrawal or deposit flow, including provider and wallet ownership.",
     ),
     (
-        ScoringField::TxShapeWeight,
-        "Transaction shape weight",
-        "Ordinary transaction structure versus CoinJoin/batches.",
-    ),
-    (
-        ScoringField::UnmatchedWeight,
-        "Unmatched weight",
-        "Boost for candidates not already linked.",
-    ),
-    (
-        ScoringField::AmbiguityWeight,
-        "Ambiguity weight",
-        "How clearly the best candidate separates from the next.",
-    ),
-    (
-        ScoringField::CounterpartyWeight,
+        ScoringField::CounterpartyTierWeight,
         "Counterparty weight",
-        "Exact counterparty address on the expected input or output side.",
-    ),
-    (
-        ScoringField::CounterpartyReuseWeight,
-        "Counterparty reuse weight",
-        "The account already used this counterparty for the same type.",
-    ),
-    (
-        ScoringField::ProviderMatchWeight,
-        "Provider match weight",
-        "The candidate touches an exchange address of the same provider.",
-    ),
-    (
-        ScoringField::WalletDestinationWeight,
-        "Wallet destination weight",
-        "A withdrawal pays one of your own wallet addresses.",
-    ),
-    (
-        ScoringField::PricePlausibilityWeight,
-        "Price plausibility weight",
-        "The implied BTC price must agree with the stored price series.",
-    ),
-    (
-        ScoringField::FeePlausibilityWeight,
-        "Fee plausibility weight",
-        "The on-chain fee is plausible for the spent balance.",
-    ),
-    (
-        ScoringField::ChangeWeight,
-        "Change weight",
-        "An output returns to an input address.",
-    ),
-    (
-        ScoringField::PendingWeight,
-        "Pending weight",
-        "Prefer confirmed candidates over pending ones.",
+        "Exact counterparty address, with extra confidence when it is owned or already used for this type.",
     ),
     (
         ScoringField::AmountToleranceSats,
@@ -225,54 +146,24 @@ const SCORING_FIELDS: [(ScoringField, &str, &str); 20] = [
 ];
 fn scoring_value(settings: &OnChainLinkScoringSettings, field: ScoringField) -> f64 {
     match field {
-        ScoringField::MinLikeliness => settings.min_likeliness,
-        ScoringField::HashWeight => settings.hash_weight,
-        ScoringField::AmountWeight => settings.amount_weight,
-        ScoringField::PaymentOutputWeight => settings.payment_output_weight,
-        ScoringField::FeeAdjustedAmountWeight => settings.fee_adjusted_amount_weight,
-        ScoringField::TimestampWeight => settings.timestamp_weight,
-        ScoringField::DirectionWeight => settings.direction_weight,
-        ScoringField::TxShapeWeight => settings.tx_shape_weight,
-        ScoringField::UnmatchedWeight => settings.unmatched_weight,
-        ScoringField::AmbiguityWeight => settings.ambiguity_weight,
-        ScoringField::CounterpartyWeight => settings.counterparty_weight,
-        ScoringField::CounterpartyReuseWeight => settings.counterparty_reuse_weight,
-        ScoringField::ProviderMatchWeight => settings.provider_match_weight,
-        ScoringField::WalletDestinationWeight => settings.wallet_destination_weight,
-        ScoringField::PricePlausibilityWeight => settings.price_plausibility_weight,
-        ScoringField::FeePlausibilityWeight => settings.fee_plausibility_weight,
-        ScoringField::ChangeWeight => settings.change_weight,
-        ScoringField::PendingWeight => settings.pending_weight,
+        ScoringField::MinMatchScore => settings.min_match_score,
+        ScoringField::AmountEvidenceWeight => settings.amount_evidence_weight,
+        ScoringField::TimestampProximityWeight => settings.timestamp_proximity_weight,
+        ScoringField::FlowTierWeight => settings.flow_tier_weight,
+        ScoringField::CounterpartyTierWeight => settings.counterparty_tier_weight,
         ScoringField::AmountToleranceSats => settings.amount_tolerance_sats,
         ScoringField::TimestampToleranceHours => settings.timestamp_tolerance_hours,
     }
 }
 fn set_scoring_value(settings: &mut OnChainLinkScoringSettings, field: ScoringField, value: f64) {
     match field {
-        ScoringField::MinLikeliness => settings.min_likeliness = value,
-        ScoringField::HashWeight => settings.hash_weight = value,
-        ScoringField::AmountWeight => settings.amount_weight = value,
-        ScoringField::PaymentOutputWeight => settings.payment_output_weight = value,
-        ScoringField::FeeAdjustedAmountWeight => {
-            settings.fee_adjusted_amount_weight = value;
-        }
-        ScoringField::TimestampWeight => settings.timestamp_weight = value,
-        ScoringField::DirectionWeight => settings.direction_weight = value,
-        ScoringField::TxShapeWeight => settings.tx_shape_weight = value,
-        ScoringField::UnmatchedWeight => settings.unmatched_weight = value,
-        ScoringField::AmbiguityWeight => settings.ambiguity_weight = value,
-        ScoringField::CounterpartyWeight => settings.counterparty_weight = value,
-        ScoringField::CounterpartyReuseWeight => settings.counterparty_reuse_weight = value,
-        ScoringField::ProviderMatchWeight => settings.provider_match_weight = value,
-        ScoringField::WalletDestinationWeight => settings.wallet_destination_weight = value,
-        ScoringField::PricePlausibilityWeight => settings.price_plausibility_weight = value,
-        ScoringField::FeePlausibilityWeight => settings.fee_plausibility_weight = value,
-        ScoringField::ChangeWeight => settings.change_weight = value,
-        ScoringField::PendingWeight => settings.pending_weight = value,
+        ScoringField::MinMatchScore => settings.min_match_score = value,
+        ScoringField::AmountEvidenceWeight => settings.amount_evidence_weight = value,
+        ScoringField::TimestampProximityWeight => settings.timestamp_proximity_weight = value,
+        ScoringField::FlowTierWeight => settings.flow_tier_weight = value,
+        ScoringField::CounterpartyTierWeight => settings.counterparty_tier_weight = value,
         ScoringField::AmountToleranceSats => settings.amount_tolerance_sats = value,
-        ScoringField::TimestampToleranceHours => {
-            settings.timestamp_tolerance_hours = value;
-        }
+        ScoringField::TimestampToleranceHours => settings.timestamp_tolerance_hours = value,
     }
 }
 /// Whether one scoring field is within the range the domain accepts, so the
@@ -283,7 +174,7 @@ fn scoring_field_is_valid(settings: &OnChainLinkScoringSettings, field: ScoringF
         ScoringField::AmountToleranceSats | ScoringField::TimestampToleranceHours => {
             value.is_finite() && value > 0.0
         }
-        ScoringField::MinLikeliness => value.is_finite() && (0.0..=1.0).contains(&value),
+        ScoringField::MinMatchScore => value.is_finite() && (0.0..=1.0).contains(&value),
         _ => value.is_finite() && value >= 0.0,
     }
 }

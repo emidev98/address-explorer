@@ -14,8 +14,9 @@ The engine has three parts:
 | Subsets | `v_*` views (`0023_reconciliation_views.sql`) | Read-only role, flow, counterparty, reuse, and price projections |
 
 Weights, tolerances, and the minimum match score are settings
-(`Settings → On-chain Linking`). Exact hashes bypass all weights and the
-minimum.
+(`Settings → On-chain Linking`). Exact hashes bypass all gates. The score
+measures four evidence families only; price, fee, pending, and CoinJoin are
+policy gates.
 
 ## 1. Data flow
 
@@ -48,22 +49,19 @@ carries role, provider, movement, fee-rate, change, and price context.
 
 | Signal | Source | Notes |
 | --- | --- | --- |
-| Exact hash | `tx_hash` | Definitive; ignores claims |
-| Counterparty | validated `address`/`source` from `raw_data`/description | Deposit = input, withdrawal = output |
-| Counterparty reuse | `v_exchange_account_counterparties` | Same account + type, ≥ 2 uses |
-| Provider match | role views | Any input/output of the account provider |
-| Wallet destination | role views | Withdrawal pays a local wallet |
-| Direction | role views | Same-provider spend, wallet spend/receive, external fallback |
-| Amount | ledger amount vs wallet/exchange/external aggregates | Tolerance default 5,000 sats |
-| Fee netting | ledger fee + on-chain fee | Sign-aware, no ± probe |
+| Exact hash | `tx_hash` | Definitive; ignores claims and every gate |
+| Counterparty tier | validated `address`/`source` from `raw_data`/description | Deposit = input, withdrawal = output; owned > reused ≥ 2 > external match |
+| Flow tier | role views | Same-provider spend, wallet spend/receive, exchange spend, external fallback |
+| Amount | ledger amount vs single outputs, fee-netted values, aggregates, net movement | Provenance scale: single output > fee-adjusted > aggregate > change > net movement; tolerance default 5,000 sats |
 | Timestamp | ledger time vs block time | Gaussian, 168 h default, 3× cutoff |
-| Transaction shape | input/output counts, equal outputs | CoinJoin, batch, consolidation penalties |
-| Price plausibility | `v_exchange_ledger_price` | Implied vs stored USD price; neutral when absent |
-| Fee plausibility | actual vs implied on-chain fee | Neutral when not computable |
-| Change | input/output address overlap | Small positive signal |
-| Pending | `confirmed = 0` | Penalized by weight; no separate floor |
+| Price plausibility | `v_exchange_ledger_price` | Rejects above 10 % deviation; neutral when absent |
+| Fee plausibility | actual vs implied on-chain fee | Rejects outside `0.25..=4.0`; neutral when not computable |
+| Pending | `confirmed = 0` | Needs `0.05` above the minimum |
+| CoinJoin | input/output counts, equal outputs | Needs `0.05` above the minimum |
+| Already linked | claims | Filtered from automatic matching; badge in the picker |
+| Change, batch, consolidation | role and count views | Badges and tie-breaks, no score |
 
-Weak candidates are capped at `0.999`; exact hashes score `1.0`.
+Exact hashes score `1.0`; amount/date candidates are rounded to three decimals.
 
 ## 3. Automatic matching
 
@@ -74,15 +72,19 @@ flowchart TD
     TYPE -->|Yes| HASH{Exact cached txid?}
     HASH -->|Yes| HM[HashMatch]
     HASH -->|64-hex but uncached| UNM
-    HASH -->|No or non-txid| SCAN[Score every unclaimed windowed candidate]
-    SCAN --> THRESHOLD{"Unique highest score<br/>at or above the minimum?"}
-    THRESHOLD -->|Yes, unique| AM[AmountDateMatch]
-    THRESHOLD -->|Equal top or below| UNM
+    HASH -->|No or non-txid| P{"Price and fee plausible?"}
+    P -->|No| UNM
+    P -->|Yes| SCAN[Score every unclaimed windowed candidate]
+    SCAN --> THRESHOLD{"Best above min<br/>plus pending/CoinJoin bonus?"}
+    THRESHOLD -->|No| UNM
+    THRESHOLD -->|Yes| MARGIN{"Leads second candidate<br/>by 0.05?"}
+    MARGIN -->|No| UNM
+    MARGIN -->|Yes| AM[AmountDateMatch]
 ```
 
-The minimum match score is the only automatic gate; the score already reflects
-direction, ownership/familiarity, provider, amount, timestamp, and pending
-evidence. Equal top scores (to the displayed three decimals) stay unmatched.
+The minimum plus the `0.05` separation margin decides. Pending and CoinJoin
+candidates need `0.05` more, clamped at `1.0`. Price and fee gates reject;
+missing price or fee is neutral. Equal or close top scores stay unmatched.
 
 Amount/date matching is one-to-one per account. Claims seed from manual links,
 then from matches made in the same pass. A claimed transaction is skipped unless
@@ -132,7 +134,7 @@ summarized.
 | --- | --- | --- |
 | `Unmatched` | No link or weak/ambiguous evidence | recomputed |
 | `HashMatch` | Ledger txid equals a cached txid | recomputed |
-| `AmountDateMatch` | Unique highest score at or above the minimum | recomputed |
+| `AmountDateMatch` | Unique best score above the minimum and margin | recomputed |
 | `ManualMatch` | Human choice | skipped |
 
 Transitions: `Unmatched → HashMatch/AmountDateMatch/ManualMatch`, any automatic
@@ -160,8 +162,10 @@ never changes ledger amounts, fees, dates, or the match state.
 ## 7. Failures and limits
 
 - A valid-looking uncached txid stays unmatched instead of falling back.
-- Two equal top scores stay unmatched.
+- Two equal top scores, or a lead below `0.05`, stay unmatched.
 - Missing price, rate, or fee is neutral, never a reject.
+- Price deviations above `10 %` and fees outside `0.25..=4.0` reject.
+- Pending and CoinJoin candidates need `0.05` above the minimum.
 - Wrong checksum, failed status, and non-BTC network are skipped.
 - Candidate cap is 5,000; the window is 3× the timestamp tolerance.
 - The link dialog shows evidence chips (counterparty, provider, wallet
@@ -173,7 +177,7 @@ never changes ledger amounts, fees, dates, or the match state.
 
 | What | Where |
 | --- | --- |
-| Minimum, weights, scoring, selection | `src/domain/exchange/matching.rs` |
+| Minimum, weights, scoring, gates, selection | `src/domain/exchange/matching.rs` |
 | Orchestration, import validation, claims | `src/application/exchanges.rs` |
 | Candidate/context loaders | `src/data/repositories/exchanges.rs` |
 | Read-only views | `src/data/migrations/0023_reconciliation_views.sql` |

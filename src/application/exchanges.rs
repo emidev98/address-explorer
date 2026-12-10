@@ -1426,9 +1426,9 @@ mod tests {
             description: None,
         }
     }
-    fn set_minimum(service: &ExchangeService, min_likeliness: f64) {
+    fn set_minimum(service: &ExchangeService, min_match_score: f64) {
         let scoring = OnChainLinkScoringSettings {
-            min_likeliness,
+            min_match_score,
             ..OnChainLinkScoringSettings::default()
         };
         let saved = settings_repository::save_on_chain_link_scoring(&service.database, &scoring);
@@ -1882,7 +1882,7 @@ mod tests {
             .unwrap(); // allow-unwrap: test setup.
         let service = ExchangeService::connect(database);
         // Between the unfamiliar first row and the reused second row.
-        set_minimum(&service, 0.8);
+        set_minimum(&service, 0.7);
         let mapping = import_mapping();
         let first = TEST_BLOCK_TIME + 907_200;
         let csv = format!(
