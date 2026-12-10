@@ -159,4 +159,4 @@ new public name **MUST** be added explicitly.
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
 | `src/data/repositories/transactions.rs:4-7` | Repository imports the mempool `Tx` wire type. | PAT-CLIENT-007 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
-| `src/clients/mempool/bitcoin` and `src/clients/mempool/liquid` path builders | Only mempool encodes path segments. | PAT-CLIENT-006 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
+| `src/clients/frankfurter` and `src/clients/coinmetrics` path builders | Only mempool encodes path segments. | PAT-CLIENT-006 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
