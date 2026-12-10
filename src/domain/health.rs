@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// path changes incompatibly. The server rejects API requests from clients
 /// with a different version, and clients reject remote servers whose version
 /// does not match.
-pub const API_VERSION: u32 = 9;
+pub const API_VERSION: u32 = 10;
 
 /// HTTP header carrying [`API_VERSION`] on API requests.
 pub const API_VERSION_HEADER: &str = "x-address-explorer-api-version";

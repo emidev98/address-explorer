@@ -11,6 +11,7 @@ pub fn ExchangeLinkDialog(
     let mut toast = use_toast();
     let mut search = use_signal(String::new);
     let mut loading = use_signal(|| false);
+    let mut indexing = use_signal(|| false);
     let mut duplicate = use_signal(|| Option::<(String, ExchangeDuplicateInfo)>::None);
     let tx_id = transaction.id;
     let current_txid = transaction
@@ -18,7 +19,7 @@ pub fn ExchangeLinkDialog(
         .as_ref()
         .map(|link| link.txid.clone())
         .or_else(|| transaction.matched_tx_id.clone());
-    let candidates = use_resource(move || {
+    let mut candidates = use_resource(move || {
         let search = search();
         async move {
             exchange_link_candidates_api(tx_id, search)
@@ -27,7 +28,7 @@ pub fn ExchangeLinkDialog(
         }
     });
     let link = use_callback(move |(txid, allow_duplicate): (String, bool)| {
-        if *loading.read() {
+        if *loading.read() || *indexing.read() {
             return;
         }
         loading.set(true);
@@ -50,7 +51,7 @@ pub fn ExchangeLinkDialog(
         });
     });
     let clear = move |_| {
-        if *loading.read() {
+        if *loading.read() || *indexing.read() {
             return;
         }
         loading.set(true);
@@ -63,6 +64,29 @@ pub fn ExchangeLinkDialog(
                 Err(error) => {
                     loading.set(false);
                     toast.error(format!("Could not clear the on-chain link: {error}"));
+                }
+            }
+        });
+    };
+    let index = move |_| {
+        if *loading.read() || *indexing.read() {
+            return;
+        }
+        indexing.set(true);
+        spawn(async move {
+            match index_exchange_link_gap_api(tx_id).await {
+                Ok(summary) => {
+                    let restart = summary.fetched > 0;
+                    let (kind, message) = gap_index_toast(&summary);
+                    toast.show(kind, message);
+                    indexing.set(false);
+                    if restart {
+                        candidates.restart();
+                    }
+                }
+                Err(error) => {
+                    indexing.set(false);
+                    toast.error(format!("Could not index the on-chain window: {error}"));
                 }
             }
         });
@@ -107,9 +131,27 @@ pub fn ExchangeLinkDialog(
                 Some(Ok(list)) if list.is_empty() => rsx! {
                     p { class: "text-body-medium text-on-surface-variant",
                         if search().trim().is_empty() {
-                            "No cached candidates found. Sync or add the address that owns the on-chain transaction, then try again."
+                            "No cached candidates found."
                         } else {
                             "No cached on-chain transaction matches this search."
+                        }
+                    }
+                    if search().trim().is_empty()
+                        && matches!(
+                            transaction.tx_type,
+                            ExchangeTxType::Deposit | ExchangeTxType::Withdrawal
+                        )
+                    {
+                        button {
+                            r#type: "button",
+                            class: "md3-button-tonal",
+                            disabled: *indexing.read(),
+                            onclick: index,
+                            if *indexing.read() {
+                                "Indexing…"
+                            } else {
+                                "Index 1h on-chain window"
+                            }
                         }
                     }
                 },
@@ -213,7 +255,7 @@ pub fn ExchangeLinkDialog(
                     r#type: "button",
                     class: "md3-button-tonal",
                     disabled: current_txid.is_none()
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        || * loading.read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            || * loading.read(),
                     onclick: clear,
                     "Clear link"
                 }
@@ -222,7 +264,7 @@ pub fn ExchangeLinkDialog(
         if let Some((txid, info)) = duplicate() {
             ConfirmDialog {
                 title: "Reuse on-chain transaction"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
                 message: format!(
                     "This on-chain transaction is already linked to another exchange row: {}. Link this row to the same transaction too?",
                     duplicate_summary(&info),
@@ -316,5 +358,160 @@ mod tests {
                 "Pending",
             ]
         );
+    }
+}
+
+/// Toast tone and text of one gap index outcome.
+///
+/// Partial failures, a rate limit, or the page cap downgrade a success to
+/// information so the caveat is visible; failures on every address are an
+/// error.
+fn gap_index_toast(summary: &ExchangeGapIndexSummary) -> (ToastKind, String) {
+    let all_failed = summary.addresses > 0
+        && summary.fetched == 0
+        && summary.failures.len() >= summary.addresses;
+    if all_failed {
+        let mut message = "Indexing failed for every address.".to_string();
+        for failure in &summary.failures {
+            message.push_str(&format!(" {}: {}.", failure.address, failure.error));
+        }
+        return (ToastKind::Error, message);
+    }
+    let (mut kind, mut message) = match summary.source {
+        ExchangeGapIndexSource::Exact if summary.inserted > 0 => (
+            ToastKind::Success,
+            "Indexed the transaction from its exact hash.".to_string(),
+        ),
+        ExchangeGapIndexSource::Exact => (
+            ToastKind::Info,
+            "That transaction is already cached.".to_string(),
+        ),
+        ExchangeGapIndexSource::Window if summary.inserted > 0 => (
+            ToastKind::Success,
+            format!(
+                "Indexed {} confirmed transaction(s) in the 1h window, {} newly stored.",
+                summary.fetched, summary.inserted,
+            ),
+        ),
+        ExchangeGapIndexSource::Window if summary.fetched > 0 => (
+            ToastKind::Info,
+            format!(
+                "All {} confirmed transactions in the 1h window are already cached.",
+                summary.fetched,
+            ),
+        ),
+        ExchangeGapIndexSource::Window => (
+            ToastKind::Info,
+            "No confirmed transaction was found in the 1h window.".to_string(),
+        ),
+    };
+    if !summary.failures.is_empty() {
+        kind = if kind == ToastKind::Success {
+            ToastKind::Info
+        } else {
+            kind
+        };
+        message.push_str(&format!(" {} address(es) failed:", summary.failures.len()));
+        for failure in &summary.failures {
+            message.push_str(&format!(" {}: {};", failure.address, failure.error));
+        }
+    }
+    if summary.rate_limited {
+        kind = ToastKind::Info;
+        message.push_str(" The rate limit ended the walk; retry later.");
+    }
+    if summary.truncated {
+        kind = ToastKind::Info;
+        message.push_str(" The 100-page cap was reached; the window may be partial.");
+    }
+    (kind, message)
+}
+
+#[cfg(test)]
+mod gap_index_tests {
+    use super::*;
+    use crate::domain::exchange::ExchangeGapIndexFailure;
+
+    fn summary(
+        source: ExchangeGapIndexSource,
+        addresses: usize,
+        fetched: usize,
+        inserted: usize,
+    ) -> ExchangeGapIndexSummary {
+        ExchangeGapIndexSummary {
+            source,
+            addresses,
+            fetched,
+            inserted,
+            rate_limited: false,
+            truncated: false,
+            failures: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn exact_success_and_already_cached_have_distinct_toasts() {
+        let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Exact, 1, 1, 1));
+        assert_eq!(kind, ToastKind::Success);
+        assert!(text.contains("exact hash"));
+        let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Exact, 1, 1, 0));
+        assert_eq!(kind, ToastKind::Info);
+        assert!(text.contains("already cached"));
+    }
+
+    #[test]
+    fn window_success_cached_and_empty_have_distinct_toasts() {
+        let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 2, 1));
+        assert_eq!(kind, ToastKind::Success);
+        assert!(text.contains("2 confirmed"));
+        let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 2, 0));
+        assert_eq!(kind, ToastKind::Info);
+        assert!(text.contains("already cached"));
+        let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 0, 0));
+        assert_eq!(kind, ToastKind::Info);
+        assert!(text.contains("No confirmed transaction"));
+    }
+
+    #[test]
+    fn partial_failures_rate_limit_and_truncation_add_warnings() {
+        let mut partial = summary(ExchangeGapIndexSource::Window, 2, 1, 1);
+        partial.failures.push(ExchangeGapIndexFailure {
+            address: "bc1qother".to_string(),
+            error: "boom".to_string(),
+        });
+        let (kind, text) = gap_index_toast(&partial);
+        assert_eq!(kind, ToastKind::Info);
+        assert!(text.contains("bc1qother: boom"));
+
+        let mut limited = summary(ExchangeGapIndexSource::Window, 1, 0, 0);
+        limited.rate_limited = true;
+        let (kind, text) = gap_index_toast(&limited);
+        assert_eq!(kind, ToastKind::Info);
+        assert!(text.contains("rate limit"));
+
+        let mut cut = summary(ExchangeGapIndexSource::Window, 1, 0, 0);
+        cut.truncated = true;
+        let (kind, text) = gap_index_toast(&cut);
+        assert_eq!(kind, ToastKind::Info);
+        assert!(text.contains("100-page cap"));
+    }
+
+    #[test]
+    fn every_address_failing_is_an_error() {
+        let mut failed = summary(ExchangeGapIndexSource::Window, 2, 0, 0);
+        failed.failures = vec![
+            ExchangeGapIndexFailure {
+                address: "bc1qa".to_string(),
+                error: "one".to_string(),
+            },
+            ExchangeGapIndexFailure {
+                address: "bc1qb".to_string(),
+                error: "two".to_string(),
+            },
+        ];
+        let (kind, text) = gap_index_toast(&failed);
+        assert_eq!(kind, ToastKind::Error);
+        assert!(text.contains("every address"));
+        assert!(text.contains("bc1qb: two"));
     }
 }

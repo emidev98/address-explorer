@@ -337,6 +337,15 @@ fn round_score(value: f64) -> f64 {
 fn absolute_sats(value: i64) -> i64 {
     i64::try_from(value.unsigned_abs()).unwrap_or(i64::MAX)
 }
+/// Normalize a user or wire txid: trimmed, lowercase, exactly 64 hex digits.
+pub fn normalize_txid(value: &str) -> Option<String> {
+    let value = value.trim().to_ascii_lowercase();
+    looks_like_txid(&value).then_some(value)
+}
+/// The row's txid when it is a valid uncached-lookup candidate.
+pub fn exact_txid(tx: &ExchangeTransaction) -> Option<String> {
+    tx.tx_hash.as_deref().and_then(normalize_txid)
+}
 fn normalized_txid(tx: &ExchangeTransaction) -> Option<String> {
     tx.tx_hash
         .as_deref()
@@ -1291,6 +1300,23 @@ mod tests {
             min_likeliness: 0.0,
             ..OnChainLinkScoringSettings::default()
         }
+    }
+    #[test]
+    fn txid_normalization_accepts_only_64_hex() {
+        let txid = "a".repeat(64);
+        assert_eq!(normalize_txid(&txid), Some(txid.clone()));
+        assert_eq!(
+            normalize_txid(&format!("  {}  ", txid.to_uppercase())),
+            Some(txid.clone()),
+        );
+        assert_eq!(normalize_txid(""), None);
+        assert_eq!(normalize_txid("internal-id"), None);
+        assert_eq!(normalize_txid(&"g".repeat(64)), None);
+
+        let mut tx = exchange_tx(ExchangeTxType::Withdrawal, 1);
+        assert_eq!(exact_txid(&tx), None);
+        tx.tx_hash = Some(txid.clone());
+        assert_eq!(exact_txid(&tx), Some(txid));
     }
     #[test]
     fn exact_hash_wins() {

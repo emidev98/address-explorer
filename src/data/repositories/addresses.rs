@@ -350,6 +350,27 @@ pub fn overview_totals(
         .query_row(&sql, [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
         .map_err(Into::into)
 }
+/// Insert an unclassified address only when it is not stored yet.
+///
+/// Unlike [`insert_address`], this never touches statistics, balance, or the
+/// owner of an existing row. Returns whether a row was inserted.
+pub fn insert_address_if_missing(
+    database: &Database,
+    address: &str,
+) -> Result<bool, DatabaseError> {
+    let connection = database.connection()?;
+    let inserted = connection.execute(
+        "INSERT INTO addresses (
+            address, chain_funded_txo_count, chain_funded_txo_sum,
+            chain_spent_txo_count, chain_spent_txo_sum, chain_tx_count,
+            mempool_funded_txo_count, mempool_funded_txo_sum,
+            mempool_spent_txo_count, mempool_spent_txo_sum, mempool_tx_count
+        ) VALUES (?1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        ON CONFLICT(address) DO NOTHING",
+        [address],
+    )?;
+    Ok(inserted == 1)
+}
 /// Update the description and owner classification of a stored address.
 /// Both owner ids are written as given (either may clear the previous
 /// classification); the either-or invariant stays enforced by the migration
@@ -620,6 +641,24 @@ mod tests {
         assert_eq!(stored.description.as_deref(), Some("Binance hot wallet 3"));
         assert_eq!(stored.exchange_id, Some(1));
         assert_eq!(stored.wallet_id, None);
+    }
+    #[test]
+    fn insert_if_missing_keeps_existing_stats_and_owner() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let mut stored = address("bc1qexisting");
+        stored.exchange_id = Some(1);
+        stored.description = Some("Existing".to_string());
+        stored.chain_tx_count = 7;
+        stored.chain_funded_txo_sum = 1_000;
+        insert_address(&database, &stored).unwrap(); // allow-unwrap: test setup.
+        assert!(!insert_address_if_missing(&database, "bc1qexisting").unwrap()); // allow-unwrap: test setup.
+        let unchanged = get_address(&database, "bc1qexisting").unwrap().unwrap(); // allow-unwrap: test setup.
+        assert_eq!(unchanged.exchange_id, Some(1));
+        assert_eq!(unchanged.description.as_deref(), Some("Existing"));
+        assert_eq!(unchanged.chain_tx_count, 7);
+        assert_eq!(unchanged.chain_funded_txo_sum, 1_000);
+        assert!(insert_address_if_missing(&database, "bc1qnew").unwrap()); // allow-unwrap: test setup.
+        assert!(get_address(&database, "bc1qnew").unwrap().is_some()); // allow-unwrap: test setup.
     }
     #[test]
     fn rate_limited_marker_round_trips_and_survives_stats_refreshes() {

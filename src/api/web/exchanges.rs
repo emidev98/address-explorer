@@ -2,9 +2,10 @@
 
 use crate::domain::exchange::{
     ExchangeAccount, ExchangeAccountDetail, ExchangeAccountList, ExchangeAccountTableQuery,
-    ExchangeLinkOutcome, ExchangeReconcileBatchSummary, ExchangeTransaction,
-    ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest, ExchangeTransactionTableQuery,
-    ImportDataMapping, ImportDataPreview, ImportDataSummary, OnChainLinkCandidateView,
+    ExchangeGapIndexSummary, ExchangeLinkOutcome, ExchangeReconcileBatchSummary,
+    ExchangeTransaction, ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest,
+    ExchangeTransactionTableQuery, ImportDataMapping, ImportDataPreview, ImportDataSummary,
+    OnChainLinkCandidateView,
 };
 use crate::domain::table::TablePage;
 use dioxus_fullstack_core::ServerFnError;
@@ -167,5 +168,17 @@ pub async fn clear_exchange_transaction_link_api(
         "exchanges.clear_link",
         &path,
         { "transaction_id": transaction_id }
+    )
+}
+
+pub async fn index_exchange_link_gap_api(
+    transaction_id: i64,
+) -> Result<ExchangeGapIndexSummary, ServerFnError> {
+    let path = format!("/api/exchanges/transactions/{transaction_id}/index-gap");
+    crate::web_post_body_with_timeout!(
+        "exchanges.index_gap",
+        &path,
+        { "transaction_id": transaction_id },
+        crate::api::remote::LINK_GAP_INDEX_TIMEOUT
     )
 }

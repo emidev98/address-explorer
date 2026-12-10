@@ -878,6 +878,22 @@ fn role_from_str(value: &str) -> AddressRole {
         _ => AddressRole::External,
     }
 }
+/// Stored addresses of one exchange provider, alphabetically, capped.
+pub fn list_provider_addresses(
+    database: &Database,
+    provider_id: i64,
+    limit: usize,
+) -> Result<Vec<String>, DatabaseError> {
+    let connection = database.connection()?;
+    let mut statement = connection.prepare(
+        "SELECT address FROM addresses
+         WHERE exchange_id = ?1
+         ORDER BY address
+         LIMIT ?2",
+    )?;
+    let rows = statement.query_map(params![provider_id, limit as i64], |row| row.get(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
 /// Load the ledger row's counterparty, its reuse count, and provider.
 pub fn load_match_context(
     database: &Database,
@@ -1365,6 +1381,29 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap()
+    }
+    #[test]
+    fn provider_addresses_are_alphabetical_and_capped() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        for value in ["bc1qc", "bc1qa", "bc1qb"] {
+            let stored = address(value, Some(1));
+            address_repository::insert_address(&database, &stored).unwrap(); // allow-unwrap: test setup.
+        }
+        address_repository::insert_address(&database, &address("bc1qd", Some(2))).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            list_provider_addresses(&database, 1, 2).unwrap(), // allow-unwrap: test setup.
+            ["bc1qa".to_string(), "bc1qb".to_string()],
+        );
+        assert_eq!(
+            list_provider_addresses(&database, 1, 10).unwrap(), // allow-unwrap: test setup.
+            [
+                "bc1qa".to_string(),
+                "bc1qb".to_string(),
+                "bc1qc".to_string()
+            ],
+        );
+        let none = list_provider_addresses(&database, 3, 10).unwrap(); // allow-unwrap: test setup.
+        assert!(none.is_empty());
     }
     #[test]
     fn ledger_balance_uses_type_direction_and_subtracts_btc_fees() {

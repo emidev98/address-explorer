@@ -396,6 +396,35 @@ pub struct OnChainLinkCandidateView {
     pub confirmed: bool,
     pub price_deviation: Option<f64>,
 }
+/// How an on-chain gap index run found its transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExchangeGapIndexSource {
+    /// The row named an uncached but valid txid that was fetched exactly.
+    Exact,
+    /// The one-hour address windows after the row were walked.
+    Window,
+}
+/// One address whose gap walk failed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangeGapIndexFailure {
+    pub address: String,
+    pub error: String,
+}
+/// Outcome of indexing the on-chain gap after one ledger row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExchangeGapIndexSummary {
+    pub source: ExchangeGapIndexSource,
+    /// Number of addresses visited by the window walk; one for the exact path.
+    pub addresses: usize,
+    /// Confirmed transactions fetched inside the window.
+    pub fetched: usize,
+    /// Transactions that were not already cached.
+    pub inserted: usize,
+    pub rate_limited: bool,
+    pub truncated: bool,
+    pub failures: Vec<ExchangeGapIndexFailure>,
+}
 /// Address displayed inside one candidate row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExchangeCandidateAddress {

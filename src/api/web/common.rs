@@ -25,6 +25,26 @@ pub async fn call<T: DeserializeOwned>(
     }
 }
 
+pub async fn call_with_timeout<T: DeserializeOwned>(
+    endpoint: &str,
+    payload: Value,
+    remote: RemoteRequest<'_>,
+    timeout: std::time::Duration,
+) -> Result<T, ServerFnError> {
+    if crate::backend::is_remote() {
+        crate::api::remote::call_with_timeout(
+            remote.method,
+            remote.path,
+            remote.query,
+            remote.body,
+            timeout,
+        )
+        .await
+    } else {
+        crate::web::worker::call(endpoint, payload).await
+    }
+}
+
 #[macro_export]
 macro_rules! web_post_body {
     ($endpoint:literal, $path:expr, $args:tt) => {{
@@ -38,6 +58,25 @@ macro_rules! web_post_body {
                 query: None,
                 body: Some(payload),
             },
+        )
+        .await
+    }};
+}
+
+#[macro_export]
+macro_rules! web_post_body_with_timeout {
+    ($endpoint:literal, $path:expr, $args:tt, $timeout:expr) => {{
+        let payload = serde_json::json!($args);
+        $crate::api::web::common::call_with_timeout(
+            $endpoint,
+            payload.clone(),
+            $crate::api::web::common::RemoteRequest {
+                method: reqwest::Method::POST,
+                path: $path,
+                query: None,
+                body: Some(payload),
+            },
+            $timeout,
         )
         .await
     }};

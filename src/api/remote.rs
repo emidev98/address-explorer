@@ -23,6 +23,8 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 /// server, so it needs a much larger budget than ordinary API calls.
 #[cfg(not(target_arch = "wasm32"))]
 pub const DATA_TRANSFER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// A gap index can walk twenty address histories on a serialized worker.
+pub const LINK_GAP_INDEX_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Call a remote API endpoint using the configured backend URL.
 pub async fn call<T>(

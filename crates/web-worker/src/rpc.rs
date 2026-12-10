@@ -50,6 +50,7 @@ pub fn is_write(endpoint: &str) -> bool {
             | "exchanges.reconcile_many"
             | "exchanges.link"
             | "exchanges.clear_link"
+            | "exchanges.index_gap"
             | "prices.sync"
             | "prices.ensure_currency_history"
             | "prices.update"
@@ -405,6 +406,15 @@ pub async fn dispatch(
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
                     .clear_link(transaction_id)
+                    .map_err(|error| error.to_string())?,
+            )
+        }
+        "exchanges.index_gap" => {
+            let transaction_id: i64 = arg(&payload, "transaction_id")?;
+            encode(
+                application::exchanges::ExchangeService::connect(database.clone())
+                    .index_link_gap(transaction_id)
+                    .await
                     .map_err(|error| error.to_string())?,
             )
         }
