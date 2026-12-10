@@ -1,6 +1,6 @@
 [package]
 name = "address-explorer"
-version = "0.0.5"
+version = "0.0.6"
 authors = ["emidev98 <eharastasan@gmail.com>"]
 edition = "2021"
 default-run = "address-explorer"
