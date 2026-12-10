@@ -198,7 +198,6 @@ controllers and must be registered as deviations.
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
 | `src/api/data.rs:10-20,35-45` | Hand-written forwarding instead of the timeout macro. | PAT-API-002, PAT-API-007 | [#77](https://github.com/emidev98/address-explorer/issues/77) |
-| `src/api/encryption.rs:24-55,178-219` | Controller owns crypto queue, backoff, and token issuance. | PAT-API-003, PAT-API-012 | [#77](https://github.com/emidev98/address-explorer/issues/77) |
 | `src/api/web/exchanges.rs:155-159` vs `src/api/exchanges.rs:208-213` | Path argument repeated in the worker body but absent from native. | PAT-API-005 | [#77](https://github.com/emidev98/address-explorer/issues/77) |
 | `src/api/tls.rs:6-9` | No web wrapper for `/api/tls/ca`. | PAT-API-005 | [#77](https://github.com/emidev98/address-explorer/issues/77) |
 | `src/api/web/common.rs:100-116` | `web_post_query!` has no call site. | PAT-API-005 | [#77](https://github.com/emidev98/address-explorer/issues/77) |
