@@ -131,3 +131,50 @@ mod tests {
         assert_eq!(batch.rate_limited_count(), 0);
     }
 }
+
+/// One transaction as persisted by the repository, detached from the mempool
+/// wire model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub struct TransactionRecord {
+    pub txid: String,
+    pub version: i64,
+    pub locktime: i64,
+    pub vin: Vec<TransactionInput>,
+    pub vout: Vec<TransactionOutput>,
+    pub size: i64,
+    pub weight: i64,
+    pub fee: i64,
+    pub status: TransactionStatus,
+}
+/// One spent output of a transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub struct TransactionInput {
+    pub txid: String,
+    pub vout: i64,
+    pub prevout: Option<TransactionOutput>,
+    pub scriptsig: String,
+    pub scriptsig_asm: String,
+    pub is_coinbase: bool,
+    pub sequence: i64,
+}
+/// One output of a transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub struct TransactionOutput {
+    pub scriptpubkey: String,
+    pub scriptpubkey_asm: String,
+    pub scriptpubkey_type: String,
+    pub scriptpubkey_address: Option<String>,
+    pub value: i64,
+}
+/// Confirmation metadata of a transaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(not(feature = "server"), allow(dead_code))]
+pub struct TransactionStatus {
+    pub confirmed: bool,
+    pub block_height: Option<i64>,
+    pub block_hash: Option<String>,
+    pub block_time: Option<i64>,
+}
