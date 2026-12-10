@@ -909,15 +909,16 @@ The exchange ledger is independent from the on-chain transaction store.
   from `ExchangeFiatService`. BTC/XBT fees stay in satoshis. See Section 3.1.
 - **Matching.** Exact txid hashes are definitive and return the `hash_match`
   state. Otherwise, only withdrawals and deposits are considered. Amount/date
-  matching is one-to-one, requires direction and strong amount/timestamp
-  evidence, and stays unmatched when it cannot establish exactly one unclaimed
-  candidate. A valid-looking txid that is not cached stays unmatched instead of
-  guessing by amount/date.
-- **Scoring.** Candidate likeliness is a rounded `0..=1` value. The weights and
-  tolerances are persisted through **Settings → On-chain Linking**; exact hash
-  matches bypass scoring. Weights are relative, non-negative values and
-  tolerances must remain positive. A manual link is an explicit user action and
-  may use a weaker candidate.
+  matching is one-to-one, scores every unclaimed candidate in the window, and
+  links the unique highest score at or above the configured minimum; equal top
+  scores stay unmatched. A valid-looking txid that is not cached stays
+  unmatched instead of guessing by amount/date.
+- **Scoring.** Candidate likeliness is a rounded `0..=1` value. The weights,
+  tolerances, and minimum match score are persisted through **Settings →
+  On-chain Linking**; exact hash matches bypass scoring and the minimum. The
+  minimum is `0..=1` and defaults to `1.0`. Weights are relative, non-negative
+  values and tolerances must remain positive. A manual link is an explicit user
+  action and may use a weaker candidate.
 - **Duplicates.** An intentional duplicate may share a claim where the matching
   rules allow it. The duplicate dialog **MUST** offer replace, keep both, or
   cancel; silently overwriting or silently creating a second row is forbidden.

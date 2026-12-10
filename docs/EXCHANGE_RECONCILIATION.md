@@ -13,8 +13,9 @@ The engine has three parts:
 | Orchestration | `src/application/exchanges.rs` | Loads context, validates addresses, seeds claims, persists |
 | Subsets | `v_*` views (`0023_reconciliation_views.sql`) | Read-only role, flow, counterparty, reuse, and price projections |
 
-Weights and tolerances are settings (`Settings → On-chain Linking`). Exact hashes
-bypass all weights.
+Weights, tolerances, and the minimum match score are settings
+(`Settings → On-chain Linking`). Exact hashes bypass all weights and the
+minimum.
 
 ## 1. Data flow
 
@@ -60,7 +61,7 @@ carries role, provider, movement, fee-rate, change, and price context.
 | Price plausibility | `v_exchange_ledger_price` | Implied vs stored USD price; neutral when absent |
 | Fee plausibility | actual vs implied on-chain fee | Neutral when not computable |
 | Change | input/output address overlap | Small positive signal |
-| Pending | `confirmed = 0` | Penalized; needs stronger amount/time |
+| Pending | `confirmed = 0` | Penalized by weight; no separate floor |
 
 Weak candidates are capped at `0.999`; exact hashes score `1.0`.
 
@@ -73,22 +74,15 @@ flowchart TD
     TYPE -->|Yes| HASH{Exact cached txid?}
     HASH -->|Yes| HM[HashMatch]
     HASH -->|64-hex but uncached| UNM
-    HASH -->|No or non-txid| SCAN[Scan windowed candidates]
-    SCAN --> STRONG{"Direction + strong amount<br/>+ timestamp ≥ 0.25"}
-    STRONG -->|No| UNM
-    STRONG -->|Yes| CP{Counterparty present?}
-    CP -->|No| COUNT
-    CP -->|Owned/familiar| COUNT
-    CP -->|Unfamiliar| T{"timestamp ≥ 0.5"}
-    T -->|No| UNM
-    T -->|Yes| COUNT
-    COUNT{Exactly one qualifies?} -->|Yes| AM[AmountDateMatch]
-    COUNT -->|No| UNM
+    HASH -->|No or non-txid| SCAN[Score every unclaimed windowed candidate]
+    SCAN --> THRESHOLD{"Unique highest score<br/>at or above the minimum?"}
+    THRESHOLD -->|Yes, unique| AM[AmountDateMatch]
+    THRESHOLD -->|Equal top or below| UNM
 ```
 
-A counterparty is owned or familiar when it is a local wallet, a same-provider
-exchange address, a reused account counterparty, or a wallet destination. Pending
-candidates need amount evidence ≥ `0.6` and timestamp ≥ `0.5`.
+The minimum match score is the only automatic gate; the score already reflects
+direction, ownership/familiarity, provider, amount, timestamp, and pending
+evidence. Equal top scores (to the displayed three decimals) stay unmatched.
 
 Amount/date matching is one-to-one per account. Claims seed from manual links,
 then from matches made in the same pass. A claimed transaction is skipped unless
@@ -138,7 +132,7 @@ summarized.
 | --- | --- | --- |
 | `Unmatched` | No link or weak/ambiguous evidence | recomputed |
 | `HashMatch` | Ledger txid equals a cached txid | recomputed |
-| `AmountDateMatch` | One strong conditional candidate | recomputed |
+| `AmountDateMatch` | Unique highest score at or above the minimum | recomputed |
 | `ManualMatch` | Human choice | skipped |
 
 Transitions: `Unmatched → HashMatch/AmountDateMatch/ManualMatch`, any automatic
@@ -147,7 +141,7 @@ state `→ Unmatched` when evidence disappears, `ManualMatch → Unmatched` on c
 ## 7. Failures and limits
 
 - A valid-looking uncached txid stays unmatched instead of falling back.
-- Two qualifying candidates stay unmatched.
+- Two equal top scores stay unmatched.
 - Missing price, rate, or fee is neutral, never a reject.
 - Wrong checksum, failed status, and non-BTC network are skipped.
 - Candidate cap is 5,000; the window is 3× the timestamp tolerance.
@@ -160,7 +154,7 @@ state `→ Unmatched` when evidence disappears, `ManualMatch → Unmatched` on c
 
 | What | Where |
 | --- | --- |
-| Thresholds, scoring, conditional rules | `src/domain/exchange/matching.rs` |
+| Minimum, weights, scoring, selection | `src/domain/exchange/matching.rs` |
 | Orchestration, import validation, claims | `src/application/exchanges.rs` |
 | Candidate/context loaders | `src/data/repositories/exchanges.rs` |
 | Read-only views | `src/data/migrations/0023_reconciliation_views.sql` |

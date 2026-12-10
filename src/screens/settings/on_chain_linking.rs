@@ -29,7 +29,7 @@ pub fn SettingsOnChainLinking() -> Element {
                     "On-chain Linking"
                 }
                 p { class: "text-body-medium text-on-surface-variant",
-                    "Weights are relative: higher values give that signal more influence in the 0 to 1 likelihood score. Imported rows auto-link only when the best candidate scores exactly 1.000."
+                    "Weights are relative: higher values give that signal more influence in the 0 to 1 likelihood score. The minimum match score is the only automatic-link gate; exact hashes bypass it."
                 }
             }
             div { class: "md3-scoring-grid",
@@ -40,7 +40,11 @@ pub fn SettingsOnChainLinking() -> Element {
                             input {
                                 class: "md3-input",
                                 r#type: "number",
-                                step: "0.01",
+                                min: if field == ScoringField::MinLikeliness { "0" } else { "" },
+                                max: if field == ScoringField::MinLikeliness { "1" } else { "" },
+                                step: if field == ScoringField::MinLikeliness { "0.001" } else { "0.01" },
+                                inputmode: if field == ScoringField::MinLikeliness { "decimal" } else { "" },
+                                aria_label: label,
                                 value: "{scoring_value(&scoring(), field)}",
                                 aria_invalid: (!
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         scoring_field_is_valid(& scoring(), field)).to_string(),
@@ -56,7 +60,7 @@ pub fn SettingsOnChainLinking() -> Element {
                                         scoring_saving,
                                         toast,
                                         next,
-                                        "On-chain linking weights saved.",
+                                        "On-chain linking settings saved.",
                                     );
                                 },
                             }
@@ -76,19 +80,19 @@ pub fn SettingsOnChainLinking() -> Element {
                                 scoring_saving,
                                 toast,
                                 OnChainLinkScoringSettings::default(),
-                                "On-chain linking weights reset.",
+                                "On-chain linking settings reset.",
                             );
                         },
                         "Reset"
                     }
                     span { class: "text-body-small text-on-surface-variant",
-                        "Restore the default weights and tolerances."
+                        "Restore the default settings, including the minimum match score."
                     }
                 }
             }
             if !scoring().is_valid() {
                 p { class: "text-body-small md3-settings-error",
-                    "Weights must be zero or greater and tolerances greater than zero. Changes are saved automatically once every value is valid."
+                    "Weights and the minimum match score must be within their allowed range and tolerances greater than zero. Changes are saved automatically once every value is valid."
                 }
             }
         }
@@ -96,6 +100,7 @@ pub fn SettingsOnChainLinking() -> Element {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ScoringField {
+    MinLikeliness,
     HashWeight,
     AmountWeight,
     PaymentOutputWeight,
@@ -116,7 +121,12 @@ enum ScoringField {
     AmountToleranceSats,
     TimestampToleranceHours,
 }
-const SCORING_FIELDS: [(ScoringField, &str, &str); 19] = [
+const SCORING_FIELDS: [(ScoringField, &str, &str); 20] = [
+    (
+        ScoringField::MinLikeliness,
+        "Minimum match score",
+        "A candidate must score at least this much. 1.000 requires a perfect, unambiguous score; lower values link more. Equal top scores stay unmatched. Applies on the next import or reconcile.",
+    ),
     (
         ScoringField::HashWeight,
         "Hash mismatch penalty",
@@ -215,6 +225,7 @@ const SCORING_FIELDS: [(ScoringField, &str, &str); 19] = [
 ];
 fn scoring_value(settings: &OnChainLinkScoringSettings, field: ScoringField) -> f64 {
     match field {
+        ScoringField::MinLikeliness => settings.min_likeliness,
         ScoringField::HashWeight => settings.hash_weight,
         ScoringField::AmountWeight => settings.amount_weight,
         ScoringField::PaymentOutputWeight => settings.payment_output_weight,
@@ -238,6 +249,7 @@ fn scoring_value(settings: &OnChainLinkScoringSettings, field: ScoringField) -> 
 }
 fn set_scoring_value(settings: &mut OnChainLinkScoringSettings, field: ScoringField, value: f64) {
     match field {
+        ScoringField::MinLikeliness => settings.min_likeliness = value,
         ScoringField::HashWeight => settings.hash_weight = value,
         ScoringField::AmountWeight => settings.amount_weight = value,
         ScoringField::PaymentOutputWeight => settings.payment_output_weight = value,
@@ -271,6 +283,7 @@ fn scoring_field_is_valid(settings: &OnChainLinkScoringSettings, field: ScoringF
         ScoringField::AmountToleranceSats | ScoringField::TimestampToleranceHours => {
             value.is_finite() && value > 0.0
         }
+        ScoringField::MinLikeliness => value.is_finite() && (0.0..=1.0).contains(&value),
         _ => value.is_finite() && value >= 0.0,
     }
 }

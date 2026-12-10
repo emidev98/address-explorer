@@ -1293,6 +1293,17 @@ mod tests {
             description: None,
         }
     }
+    fn set_minimum(service: &ExchangeService, min_likeliness: f64) {
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness,
+            ..OnChainLinkScoringSettings::default()
+        };
+        let saved = settings_repository::save_on_chain_link_scoring(&service.database, &scoring);
+        saved.unwrap(); // allow-unwrap: test setup.
+    }
+    fn set_loose_minimum(service: &ExchangeService) {
+        set_minimum(service, 0.0);
+    }
     fn save_withdrawal(
         service: &ExchangeService,
         exchange_id: i64,
@@ -1500,6 +1511,7 @@ mod tests {
             on_chain_tx("import-tx", 100_250, TEST_BLOCK_TIME),
         );
         let service = ExchangeService::connect(database);
+        set_loose_minimum(&service);
         let mapping = import_mapping();
         let csv = "Date,Amount,Currency,Type\n2023-11-14 22:13:20,0.001,BTC,Withdrawal\n";
         let summary =
@@ -1544,6 +1556,7 @@ mod tests {
             on_chain_tx("shared-tx", 100_250, TEST_BLOCK_TIME),
         );
         let service = ExchangeService::connect(database);
+        set_loose_minimum(&service);
         let account = service.create_account("Test", None).unwrap();
         save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
         save_withdrawal(&service, account.id, TEST_BLOCK_TIME + 1);
@@ -1564,6 +1577,7 @@ mod tests {
         let database = Database::open_in_memory().unwrap();
         seed_on_chain_transaction(&database, on_chain_tx("batch-tx", 100_250, TEST_BLOCK_TIME));
         let service = ExchangeService::connect(database);
+        set_loose_minimum(&service);
         let first = service.create_account("First", None).unwrap();
         let second = service.create_account("Second", None).unwrap();
         save_withdrawal(&service, first.id, TEST_BLOCK_TIME);
@@ -1597,6 +1611,7 @@ mod tests {
             on_chain_tx("stable-tx", 100_250, TEST_BLOCK_TIME),
         );
         let service = ExchangeService::connect(database);
+        set_loose_minimum(&service);
         let account = service.create_account("Test", None).unwrap();
         let saved = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
         block_on(service.reconcile(account.id)).unwrap();
@@ -1732,6 +1747,8 @@ mod tests {
         transaction_repository::sync_transactions(&database, TEST_ADDRESS, &[transaction], false)
             .unwrap(); // allow-unwrap: test setup.
         let service = ExchangeService::connect(database);
+        // Between the unfamiliar first row and the reused second row.
+        set_minimum(&service, 0.8);
         let mapping = import_mapping();
         let first = TEST_BLOCK_TIME + 907_200;
         let csv = format!(

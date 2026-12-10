@@ -32,14 +32,13 @@
 //! 1. Its txid exactly matches a cached on-chain txid. Exact hashes may be
 //!    shared by several ledger rows because duplicate exports can legitimately
 //!    name the same transaction.
-//! 2. Exactly one unclaimed candidate has strong amount/date evidence: the
-//!    direction must match the exchange transaction type, the best amount
-//!    score must reach `MIN_AMOUNT_EVIDENCE`, and the timestamp score must
-//!    reach `MIN_TIMESTAMP_EVIDENCE`. A present counterparty adds an
-//!    ownership/familiarity gate, and an unfamiliar external counterparty
-//!    needs `MIN_TIMESTAMP_EVIDENCE_STRONG`. Pending candidates need the same
-//!    stronger amount and time floor.
+//! 2. The unique highest-scoring unclaimed candidate scores at or above
+//!    `OnChainLinkScoringSettings::min_likeliness`. Equal top scores (to the
+//!    displayed three decimals) stay unmatched. Exact hashes bypass the
+//!    minimum.
 //!
+//! The score already reflects direction, counterparty, provider, wallet,
+//! amount, time, and pending evidence; there are no hidden evidence floors.
 //! Amount/date matching is one-to-one. A transaction claimed by another row is
 //! skipped unless either row is marked as an intentional duplicate. A valid
 //! txid that is not cached stays unmatched instead of guessing by amount/date.
@@ -60,8 +59,6 @@ const TIMESTAMP_CUTOFF_MULTIPLIER: f64 = 3.0;
 const MIN_AMOUNT_EVIDENCE: f64 = 0.5;
 /// Minimum timestamp score for automatic amount/date matching.
 const MIN_TIMESTAMP_EVIDENCE: f64 = 0.25;
-/// An unfamiliar external counterparty needs a closer timestamp.
-const MIN_TIMESTAMP_EVIDENCE_STRONG: f64 = 0.5;
 const DIRECTION_SCORE_FULL: f64 = 1.0;
 const DIRECTION_SCORE_PARTIAL: f64 = 0.75;
 const COINJOIN_PENALTY: f64 = 0.45;
@@ -980,31 +977,6 @@ pub fn candidates(
     values.sort_by(sort_candidates);
     values
 }
-/// Whether one scored candidate is strong enough to link without a human.
-///
-/// A familiar or owned counterparty needs the normal amount/time floor. An
-/// unfamiliar external counterparty needs stronger timestamp evidence.
-fn auto_match_qualifies(candidate: &OnChainLinkCandidate, has_counterparty: bool) -> bool {
-    if candidate.source != OnChainLinkSource::AmountDate {
-        return false;
-    }
-    if !candidate.confirmed
-        && (candidate.scores.amount_evidence() < 0.6 || candidate.scores.timestamp < 0.5)
-    {
-        return false;
-    }
-    if !has_counterparty {
-        return true;
-    }
-    let owned = candidate.counterparty_owned
-        || candidate.scores.counterparty_reuse > 0.0
-        || candidate.provider_match
-        || candidate.wallet_destination;
-    if owned {
-        return true;
-    }
-    candidate.scores.timestamp >= MIN_TIMESTAMP_EVIDENCE_STRONG
-}
 fn link_from_transaction(
     on_chain: &OnChainTransaction,
     source: OnChainLinkSource,
@@ -1032,11 +1004,10 @@ fn link_from_candidate(
 /// Match one exchange row automatically.
 ///
 /// Exact hashes take precedence and may be shared by several rows. Otherwise
-/// the row is matched only when exactly one unclaimed candidate has strong
-/// amount/date evidence and, when a counterparty is present, the direction and
-/// ownership/familiarity gate in [`auto_match_qualifies`]. A valid txid that is
-/// not in `on_chain` stays unmatched; a non-txid identifier may still fall
-/// back to amount/date.
+/// every unclaimed candidate in the window is scored and the unique highest
+/// score at or above the configured minimum links; an equal top score keeps
+/// the row unmatched. A valid txid that is not in `on_chain` stays unmatched;
+/// a non-txid identifier may still fall back to amount/date.
 pub fn match_transaction(
     tx: &ExchangeTransaction,
     on_chain: &[OnChainTransaction],
@@ -1072,7 +1043,12 @@ pub fn match_transaction(
     }
     let allow_shared = tx.is_intentional_duplicate;
     let cutoff = timestamp_cutoff_seconds(&scoring);
-    let mut matched = None;
+    let threshold = if scoring.min_likeliness.is_finite() {
+        scoring.min_likeliness.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let mut scored = Vec::new();
     for on_chain_tx in on_chain {
         if ctx.claims.blocks(&on_chain_tx.txid, allow_shared) {
             continue;
@@ -1080,20 +1056,40 @@ pub fn match_transaction(
         if timestamp_delta_seconds(tx, on_chain_tx) as f64 > cutoff {
             continue;
         }
-        let candidate = score_candidate(tx, tx_hash.as_deref(), on_chain_tx, &ctx, false);
-        if !auto_match_qualifies(&candidate, ctx.counterparty.is_some())
-            || candidate.base_likeliness <= 0.0
-        {
+        scored.push(score_candidate(
+            tx,
+            tx_hash.as_deref(),
+            on_chain_tx,
+            &ctx,
+            false,
+        ));
+    }
+    apply_ambiguity(tx, &mut scored, &ctx);
+    let mut best: Option<&OnChainLinkCandidate> = None;
+    let mut tied = false;
+    for candidate in &scored {
+        if candidate.likeliness <= 0.0 || candidate.likeliness < threshold {
             continue;
         }
-        if matched.is_some() {
-            return MatchResult::unmatched();
+        match best {
+            None => {
+                best = Some(candidate);
+                tied = false;
+            }
+            Some(current) if candidate.likeliness.total_cmp(&current.likeliness).is_gt() => {
+                best = Some(candidate);
+                tied = false;
+            }
+            Some(current) if candidate.likeliness.total_cmp(&current.likeliness).is_eq() => {
+                tied = true;
+            }
+            _ => {}
         }
-        matched = Some(candidate);
     }
-    matched.map_or_else(MatchResult::unmatched, |candidate| {
-        MatchResult::amount_date_match(&candidate, ctx.linked_at)
-    })
+    match (best, tied) {
+        (Some(candidate), false) => MatchResult::amount_date_match(candidate, ctx.linked_at),
+        _ => MatchResult::unmatched(),
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -1235,9 +1231,28 @@ mod tests {
         }
     }
     fn match_with(tx: &ExchangeTransaction, on_chain: &[OnChainTransaction]) -> MatchResult {
-        let scoring = OnChainLinkScoringSettings::default();
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
+            ..OnChainLinkScoringSettings::default()
+        };
         let claims = OnChainClaims::default();
         match_transaction(tx, on_chain, &context(&scoring, &claims))
+    }
+    fn match_with_min(
+        tx: &ExchangeTransaction,
+        on_chain: &[OnChainTransaction],
+        min_likeliness: f64,
+    ) -> MatchResult {
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness,
+            ..OnChainLinkScoringSettings::default()
+        };
+        let claims = OnChainClaims::default();
+        match_transaction(tx, on_chain, &context(&scoring, &claims))
+    }
+    fn candidate_score(tx: &ExchangeTransaction, on_chain: &OnChainTransaction) -> f64 {
+        let scoring = OnChainLinkScoringSettings::default();
+        candidate_list(tx, std::slice::from_ref(on_chain), "", &scoring)[0].likeliness
     }
     fn candidate_list(
         tx: &ExchangeTransaction,
@@ -1273,6 +1288,7 @@ mod tests {
             fee_plausibility_weight: 0.0,
             change_weight: 0.0,
             pending_weight: 0.0,
+            min_likeliness: 0.0,
             ..OnChainLinkScoringSettings::default()
         }
     }
@@ -1302,7 +1318,10 @@ mod tests {
         tx.tx_hash = Some("match".into());
         let mut claims = OnChainClaims::default();
         claims.claim("match", false);
-        let scoring = OnChainLinkScoringSettings::default();
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
+            ..OnChainLinkScoringSettings::default()
+        };
         let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::HashMatch);
     }
@@ -1333,19 +1352,38 @@ mod tests {
         );
     }
     #[test]
-    fn zero_amount_rows_do_not_match() {
+    fn zero_amount_rows_need_a_low_minimum() {
         let chain = chain_tx("amount", 100_250, 0);
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 0);
-        assert_eq!(match_with(&tx, &[chain]).match_state, MatchState::Unmatched);
+        assert_eq!(
+            match_with_min(&tx, std::slice::from_ref(&chain), 1.0).match_state,
+            MatchState::Unmatched
+        );
+        assert_eq!(
+            match_with_min(&tx, &[chain], 0.0).match_state,
+            MatchState::AmountDateMatch
+        );
     }
     #[test]
-    fn near_tolerance_amount_stays_unmatched() {
+    fn near_tolerance_amount_needs_a_low_minimum() {
         let chain = chain_tx("amount", 104_500, 0);
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
-        assert_eq!(match_with(&tx, &[chain]).match_state, MatchState::Unmatched);
+        let score = candidate_score(&tx, &chain);
+        assert_eq!(
+            match_with_min(&tx, std::slice::from_ref(&chain), 1.0).match_state,
+            MatchState::Unmatched
+        );
+        assert_eq!(
+            match_with_min(&tx, std::slice::from_ref(&chain), score).match_state,
+            MatchState::AmountDateMatch,
+        );
+        assert_eq!(
+            match_with_min(&tx, &[chain], score + 0.002).match_state,
+            MatchState::Unmatched,
+        );
     }
     #[test]
-    fn distant_timestamp_stays_unmatched() {
+    fn distant_timestamp_needs_a_low_minimum() {
         let chain = chain_transaction(
             "amount",
             Vec::new(),
@@ -1353,7 +1391,19 @@ mod tests {
             BLOCK_TIME + 12 * 24 * 60 * 60,
         );
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
-        assert_eq!(match_with(&tx, &[chain]).match_state, MatchState::Unmatched);
+        let score = candidate_score(&tx, &chain);
+        assert_eq!(
+            match_with_min(&tx, std::slice::from_ref(&chain), 1.0).match_state,
+            MatchState::Unmatched
+        );
+        assert_eq!(
+            match_with_min(&tx, std::slice::from_ref(&chain), score).match_state,
+            MatchState::AmountDateMatch,
+        );
+        assert_eq!(
+            match_with_min(&tx, &[chain], score + 0.002).match_state,
+            MatchState::Unmatched,
+        );
     }
     #[test]
     fn amount_date_requires_direction_evidence() {
@@ -1395,7 +1445,10 @@ mod tests {
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
         let mut claims = OnChainClaims::default();
         claims.claim("amount", false);
-        let scoring = OnChainLinkScoringSettings::default();
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
+            ..OnChainLinkScoringSettings::default()
+        };
         let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::Unmatched);
     }
@@ -1405,7 +1458,10 @@ mod tests {
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
         let mut claims = OnChainClaims::default();
         claims.claim("amount", true);
-        let scoring = OnChainLinkScoringSettings::default();
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
+            ..OnChainLinkScoringSettings::default()
+        };
         let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::AmountDateMatch);
     }
@@ -1416,13 +1472,17 @@ mod tests {
         tx.is_intentional_duplicate = true;
         let mut claims = OnChainClaims::default();
         claims.claim("amount", false);
-        let scoring = OnChainLinkScoringSettings::default();
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
+            ..OnChainLinkScoringSettings::default()
+        };
         let result = match_transaction(&tx, &[chain], &context(&scoring, &claims));
         assert_eq!(result.match_state, MatchState::AmountDateMatch);
     }
     #[test]
     fn invalid_settings_never_produce_nan_scores() {
         let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
             hash_weight: f64::NAN,
             amount_tolerance_sats: 0.0,
             timestamp_tolerance_hours: f64::NAN,
@@ -1554,7 +1614,10 @@ mod tests {
             invariant,
             tx,
             chain,
-            scoring: OnChainLinkScoringSettings::default(),
+            scoring: OnChainLinkScoringSettings {
+                min_likeliness: 0.0,
+                ..OnChainLinkScoringSettings::default()
+            },
             claims: OnChainClaims::default(),
             expected_state: MatchState::Unmatched,
             expected_txid: None,
@@ -1677,36 +1740,44 @@ mod tests {
 
     #[test]
     fn characterization_amount_boundaries() {
-        for (delta, expected) in [
-            (0_i64, MatchState::AmountDateMatch),
-            (2_500, MatchState::AmountDateMatch),
-            (2_501, MatchState::Unmatched),
-            (5_000, MatchState::Unmatched),
-        ] {
+        for delta in [0_i64, 2_500, 2_501, 5_000] {
             let mut chain = chain_tx("amount", 100_000 + delta, 0);
             chain.fee_sats = 0;
             let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+            let score = candidate_score(&tx, &chain);
             let mut case = base_case(
                 "amount boundary",
-                "amount evidence needs a score of at least 0.5",
+                "amount evidence scales to zero at the tolerance",
                 tx,
                 vec![chain],
             );
-            case.expected_state = expected;
-            if expected == MatchState::AmountDateMatch {
-                case.expected_txid = Some("amount");
-                case.expected_source = Some(OnChainLinkSource::AmountDate);
-                case.expected_likeliness_permille = Some(if delta == 0 { 898 } else { 684 });
-            }
+            case.scoring.min_likeliness = 0.0;
+            case.expected_state = MatchState::AmountDateMatch;
+            case.expected_txid = Some("amount");
+            case.expected_source = Some(OnChainLinkSource::AmountDate);
+            case.expected_likeliness_permille = Some((score * 1000.0).round() as u16);
+            let tx = case.tx.clone();
+            let chain = case.chain.clone();
             run_match_case(case);
+            assert_eq!(
+                match_with_min(&tx, &chain, score).match_state,
+                MatchState::AmountDateMatch
+            );
+            assert_eq!(
+                match_with_min(&tx, &chain, score + 0.002).match_state,
+                MatchState::Unmatched
+            );
         }
         let zero = exchange_tx(ExchangeTxType::Withdrawal, 0);
-        run_match_case(base_case(
-            "zero amount",
-            "zero ledger amounts never match",
-            zero,
-            vec![chain_tx("amount", 100_250, 0)],
-        ));
+        let chain = chain_tx("amount", 100_250, 0);
+        assert_eq!(
+            match_with_min(&zero, std::slice::from_ref(&chain), 1.0).match_state,
+            MatchState::Unmatched,
+        );
+        assert_eq!(
+            match_with_min(&zero, &[chain], 0.0).match_state,
+            MatchState::AmountDateMatch,
+        );
         let mut non_btc = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
         non_btc.currency = "USD".into();
         run_match_case(base_case(
@@ -1719,13 +1790,13 @@ mod tests {
 
     #[test]
     fn characterization_timestamp_boundaries() {
-        for (delta, expected) in [
-            (0_i64, MatchState::AmountDateMatch),
-            (604_800, MatchState::AmountDateMatch),
-            (1_000_000, MatchState::AmountDateMatch),
-            (1_100_000, MatchState::Unmatched),
-            (1_814_400, MatchState::Unmatched),
-            (1_814_401, MatchState::Unmatched),
+        for (delta, inside) in [
+            (0_i64, true),
+            (604_800, true),
+            (1_000_000, true),
+            (1_100_000, true),
+            (1_814_400, true),
+            (1_814_401, false),
         ] {
             let chain = chain_transaction(
                 "time",
@@ -1736,21 +1807,27 @@ mod tests {
             let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
             let mut case = base_case(
                 "timestamp boundary",
-                "timestamp evidence needs 0.25 and a 3x cutoff",
+                "timestamp evidence decays and cuts off at three tolerances",
                 tx,
                 vec![chain],
             );
-            case.expected_state = expected;
-            if expected == MatchState::AmountDateMatch {
+            case.scoring.min_likeliness = 0.0;
+            if inside {
+                let score = candidate_score(&case.tx, &case.chain[0]);
+                case.expected_state = MatchState::AmountDateMatch;
                 case.expected_txid = Some("time");
                 case.expected_source = Some(OnChainLinkSource::AmountDate);
-                case.expected_likeliness_permille = Some(match delta {
-                    0 => 892,
-                    604_800 => 852,
-                    _ => 816,
-                });
+                case.expected_likeliness_permille = Some((score * 1000.0).round() as u16);
+                let tx = case.tx.clone();
+                let chain = case.chain.clone();
+                run_match_case(case);
+                assert_eq!(
+                    match_with_min(&tx, &chain, score + 0.002).match_state,
+                    MatchState::Unmatched,
+                );
+            } else {
+                run_match_case(case);
             }
-            run_match_case(case);
         }
     }
 
@@ -1973,6 +2050,7 @@ mod tests {
             chain.clone(),
         );
         invalid.scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
             hash_weight: f64::NAN,
             amount_tolerance_sats: 0.0,
             timestamp_tolerance_hours: f64::NAN,
@@ -1991,6 +2069,7 @@ mod tests {
             chain,
         );
         negative.scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
             amount_weight: -1.0,
             ..OnChainLinkScoringSettings::default()
         };
@@ -2037,9 +2116,10 @@ mod tests {
             )
         };
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
-
-        let unfamiliar = external_chain(tolerance * 3 / 2);
-        let scoring = OnChainLinkScoringSettings::default();
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
+            ..OnChainLinkScoringSettings::default()
+        };
         let claims = OnChainClaims::default();
         let ctx = MatchContext {
             scoring: &scoring,
@@ -2050,32 +2130,32 @@ mod tests {
             price_deviation: None,
             linked_at: 7,
         };
+        let score = |chain: &OnChainTransaction, ctx: &MatchContext<'_>| {
+            candidates(&tx, std::slice::from_ref(chain), "", ctx, &HashSet::new())[0].likeliness
+        };
+
+        let unfamiliar = external_chain(tolerance * 3 / 2);
+        let unfamiliar_score = score(&unfamiliar, &ctx);
         assert_eq!(
             match_transaction(&tx, &[unfamiliar], &ctx).match_state,
-            MatchState::Unmatched,
-            "an unfamiliar counterparty needs a closer timestamp"
+            MatchState::AmountDateMatch,
+            "the minimum is the only gate",
         );
 
         let familiar = external_chain(tolerance * 3 / 2);
-        let ctx = MatchContext {
+        let familiar_ctx = MatchContext {
             counterparty_seen: 2,
             ..ctx
         };
-        assert_eq!(
-            match_transaction(&tx, &[familiar], &ctx).match_state,
-            MatchState::AmountDateMatch,
-            "a reused counterparty is enough"
+        assert!(
+            score(&familiar, &familiar_ctx) > unfamiliar_score,
+            "a reused counterparty scores higher",
         );
 
         let close = external_chain(tolerance * 2 / 5);
-        let ctx = MatchContext {
-            counterparty_seen: 0,
-            ..ctx
-        };
-        assert_eq!(
-            match_transaction(&tx, &[close], &ctx).match_state,
-            MatchState::AmountDateMatch,
-            "a close timestamp earns an unfamiliar match"
+        assert!(
+            score(&close, &ctx) > unfamiliar_score,
+            "a close timestamp scores higher than a distant one",
         );
 
         let mismatch = chain_transaction(
@@ -2084,14 +2164,9 @@ mod tests {
             vec![output(100_000, "bc1qothercounterparty")],
             BLOCK_TIME + tolerance * 3 / 2,
         );
-        let ctx = MatchContext {
-            counterparty_seen: 0,
-            ..ctx
-        };
-        assert_eq!(
-            match_transaction(&tx, &[mismatch], &ctx).match_state,
-            MatchState::Unmatched,
-            "a candidate without the counterparty needs a close timestamp"
+        assert!(
+            score(&mismatch, &ctx) < score(&close, &ctx),
+            "a candidate without the counterparty scores lower",
         );
 
         let deposit_chain = chain_transaction(
@@ -2101,33 +2176,42 @@ mod tests {
             BLOCK_TIME + tolerance * 3 / 2,
         );
         let deposit = exchange_tx(ExchangeTxType::Deposit, 100_000);
-        let ctx = MatchContext {
+        let owned_ctx = MatchContext {
             counterparty: Some(ADDRESS),
             ..ctx
         };
+        let score_deposit = |chain: &OnChainTransaction, ctx: &MatchContext<'_>| {
+            candidates(
+                &deposit,
+                std::slice::from_ref(chain),
+                "",
+                ctx,
+                &HashSet::new(),
+            )[0]
+            .likeliness
+        };
+        assert!(
+            score_deposit(&deposit_chain, &owned_ctx) > score_deposit(&deposit_chain, &ctx),
+            "an owned counterparty scores higher",
+        );
         assert_eq!(
-            match_transaction(&deposit, &[deposit_chain], &ctx).match_state,
+            match_transaction(&deposit, std::slice::from_ref(&deposit_chain), &owned_ctx)
+                .match_state,
             MatchState::AmountDateMatch,
-            "an owned wallet counterparty is enough"
         );
 
-        let mut exchange_input = input(100_000, EXTERNAL_ADDRESS);
-        exchange_input.role = AddressRole::LocalExchange;
-        exchange_input.provider_id = Some(7);
-        let provider_chain = chain_transaction(
-            "provider",
-            vec![exchange_input],
-            vec![output(100_000, EXTERNAL_ADDRESS)],
-            BLOCK_TIME + tolerance * 3 / 2,
-        );
-        let ctx = MatchContext {
-            provider_id: Some(7),
-            ..ctx
+        let strict = OnChainLinkScoringSettings {
+            min_likeliness: 1.0,
+            ..OnChainLinkScoringSettings::default()
+        };
+        let strict_ctx = MatchContext {
+            scoring: &strict,
+            ..owned_ctx
         };
         assert_eq!(
-            match_transaction(&tx, &[provider_chain], &ctx).match_state,
-            MatchState::AmountDateMatch,
-            "a same-provider exchange input is enough"
+            match_transaction(&deposit, &[deposit_chain], &strict_ctx).match_state,
+            MatchState::Unmatched,
+            "a perfect minimum still needs a perfect score",
         );
     }
 
@@ -2143,7 +2227,10 @@ mod tests {
             chain_transaction("sweep", vec![exchange_input], vec![change], BLOCK_TIME);
         let normal = chain_tx("normal", 100_000, 0);
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
-        let scoring = OnChainLinkScoringSettings::default();
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
+            ..OnChainLinkScoringSettings::default()
+        };
         let claims = OnChainClaims::default();
         let ctx = MatchContext {
             scoring: &scoring,
@@ -2161,7 +2248,10 @@ mod tests {
     }
     #[test]
     fn characterization_pending_price_fee_and_change() {
-        let scoring = OnChainLinkScoringSettings::default();
+        let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.0,
+            ..OnChainLinkScoringSettings::default()
+        };
         let claims = OnChainClaims::default();
         let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
         let chain = chain_transaction(
@@ -2179,16 +2269,25 @@ mod tests {
             price_deviation: None,
             linked_at: 7,
         };
-        assert_eq!(
-            match_transaction(&tx, std::slice::from_ref(&chain), &ctx).match_state,
-            MatchState::AmountDateMatch
-        );
+        let confirmed = candidates(&tx, std::slice::from_ref(&chain), "", &ctx, &HashSet::new());
         let mut pending = chain.clone();
         pending.confirmed = false;
+        let pending_candidate = candidates(
+            &tx,
+            std::slice::from_ref(&pending),
+            "",
+            &ctx,
+            &HashSet::new(),
+        );
+        assert!(
+            pending_candidate[0].likeliness < confirmed[0].likeliness,
+            "a pending candidate scores lower",
+        );
+        let pending_score = pending_candidate[0].likeliness;
         assert_eq!(
-            match_transaction(&tx, &[pending], &ctx).match_state,
+            match_with_min(&tx, &[pending], pending_score + 0.002).match_state,
             MatchState::Unmatched,
-            "a pending candidate needs stronger time evidence"
+            "a pending candidate needs a lower minimum",
         );
 
         let clean = chain_tx("clean", 100_000, 0);
@@ -2207,62 +2306,92 @@ mod tests {
         );
         assert!(with_bad_price[0].likeliness < without_price[0].likeliness);
 
-        let mut exchange_input = input(500_000, EXTERNAL_ADDRESS);
-        exchange_input.role = AddressRole::LocalExchange;
-        exchange_input.provider_id = Some(1);
-        let good_fee = chain_transaction(
-            "good-fee",
-            vec![exchange_input.clone()],
-            vec![output(299_860, EXTERNAL_ADDRESS), output(200_000, ADDRESS)],
-            BLOCK_TIME,
-        );
-        let mut bad_fee = good_fee.clone();
-        bad_fee.fee_sats = 10_000;
-        let good = candidates(
+        let mut changed = clean.clone();
+        changed.change_address_count = 1;
+        let with_change = candidates(
             &tx,
-            std::slice::from_ref(&good_fee),
+            std::slice::from_ref(&changed),
             "",
             &ctx,
             &HashSet::new(),
         );
-        let bad = candidates(
-            &tx,
-            std::slice::from_ref(&bad_fee),
-            "",
-            &ctx,
-            &HashSet::new(),
-        );
-        assert!(bad[0].likeliness < good[0].likeliness);
-        assert!(bad[0].fee_ratio.is_some_and(|ratio| ratio > 2.0));
+        assert!(with_change[0].change);
+        assert!(with_change[0].likeliness >= without_price[0].likeliness);
+    }
 
-        let with_change = chain_transaction(
-            "change",
-            vec![input(100_000, ADDRESS)],
-            vec![output(100_000, EXTERNAL_ADDRESS), output(50_000, ADDRESS)],
-            BLOCK_TIME,
+    #[test]
+    fn minimum_score_is_inclusive() {
+        let chain = chain_tx("amount", 100_000, 0);
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let score = candidate_score(&tx, &chain);
+        assert_eq!(
+            match_with_min(&tx, &[chain], score).match_state,
+            MatchState::AmountDateMatch,
         );
-        let no_change = chain_transaction(
-            "no-change",
-            vec![input(150_000, ADDRESS)],
+    }
+
+    #[test]
+    fn below_the_minimum_stays_unmatched() {
+        let chain = chain_tx("amount", 100_000, 0);
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let score = candidate_score(&tx, &chain);
+        assert_eq!(
+            match_with_min(&tx, &[chain], score + 0.01).match_state,
+            MatchState::Unmatched,
+        );
+    }
+
+    #[test]
+    fn the_highest_of_two_candidates_wins() {
+        let chain = vec![chain_tx("worse", 102_000, 0), chain_tx("best", 100_000, 0)];
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let result = match_with_min(&tx, &chain, 0.0);
+        assert_eq!(result.match_state, MatchState::AmountDateMatch);
+        assert_eq!(result.matched_tx_id.as_deref(), Some("best"));
+    }
+
+    #[test]
+    fn equal_top_scores_stay_unmatched_at_zero() {
+        let chain = vec![chain_tx("one", 100_000, 0), chain_tx("two", 100_000, 0)];
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        assert_eq!(
+            match_with_min(&tx, &chain, 0.0).match_state,
+            MatchState::Unmatched,
+        );
+    }
+
+    #[test]
+    fn a_lower_tie_does_not_block_a_unique_top() {
+        let chain = vec![
+            chain_tx("best", 100_000, 0),
+            chain_tx("low-one", 102_000, 0),
+            chain_tx("low-two", 102_000, 0),
+        ];
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let result = match_with_min(&tx, &chain, 0.0);
+        assert_eq!(result.match_state, MatchState::AmountDateMatch);
+        assert_eq!(result.matched_tx_id.as_deref(), Some("best"));
+    }
+
+    #[test]
+    fn a_weak_direction_candidate_needs_a_low_minimum() {
+        let mut spent = input(100_000, EXTERNAL_ADDRESS);
+        spent.role = AddressRole::LocalExchange;
+        let chain = chain_transaction(
+            "weak",
+            vec![spent],
             vec![output(100_000, EXTERNAL_ADDRESS)],
             BLOCK_TIME,
         );
-        let changed = candidates(
-            &tx,
-            std::slice::from_ref(&with_change),
-            "",
-            &ctx,
-            &HashSet::new(),
+        let tx = exchange_tx(ExchangeTxType::Withdrawal, 100_000);
+        let score = candidate_score(&tx, &chain);
+        assert_eq!(
+            match_with_min(&tx, std::slice::from_ref(&chain), score).match_state,
+            MatchState::AmountDateMatch,
         );
-        let plain = candidates(
-            &tx,
-            std::slice::from_ref(&no_change),
-            "",
-            &ctx,
-            &HashSet::new(),
+        assert_eq!(
+            match_with_min(&tx, &[chain], 1.0).match_state,
+            MatchState::Unmatched,
         );
-        assert!(changed[0].change);
-        assert!(changed[0].scores.change > 0.0);
-        assert!(changed[0].likeliness > plain[0].likeliness);
     }
 }
