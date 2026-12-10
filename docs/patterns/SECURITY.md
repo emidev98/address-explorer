@@ -252,7 +252,6 @@ export/import and the browser worker.
 | --- | --- | --- | --- |
 | `src/components/encryption.rs:303-310` | “Forgot password?” hidden on a capped server. | PAT-SEC-003, PAT-API-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/backend.rs:136-143` | Web token persists in `sessionStorage`. | PAT-SEC-004 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/data/backup.rs:385-463,595-600` | `cfg(test)` import duplicates the live path. | PAT-SEC-006 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/data/backup.rs:155-221` | Source/current schema validators differ. | PAT-SEC-006 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
+| `src/data/backup.rs:385-463,595-600` | `cfg(test)` import duplicates the live path. | PAT-SEC-006 | [#123](https://github.com/emidev98/address-explorer/issues/123) |
 | `src/api/cors.rs:45-49` | `authorization` header missing from CORS docs. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/main.rs:29-30` | Hardening applies to every server build, including desktop. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
