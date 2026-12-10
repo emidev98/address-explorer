@@ -1,4 +1,6 @@
 use crate::clients::frankfurter::error::FrankfurterError;
+use crate::clients::mempool::http::encode_path_segment;
+
 use crate::clients::frankfurter::http::HttpClient;
 use crate::clients::frankfurter::rates::{join_comma_strings, Expand, Group};
 use crate::clients::frankfurter::types::{Provider, Rate};
@@ -62,7 +64,8 @@ impl Providers {
     }
     /// Returns one entry from `/providers`, by key (case-insensitive).
     pub async fn get_provider(&self, provider: &str) -> Result<Provider, FrankfurterError> {
-        self.http.get(&format!("/providers/{}", provider)).await
+        let provider = encode_path_segment(provider);
+        self.http.get(&format!("/providers/{provider}")).await
     }
     /// Returns one provider's rates as published, unblended. Identical to
     /// `/rates?providers={provider}`: same parameters, same records, same
@@ -73,7 +76,8 @@ impl Providers {
         provider: &str,
         query: ProviderRatesQuery,
     ) -> Result<Vec<Rate>, FrankfurterError> {
-        let path = format!("/providers/{}/rates", provider);
+        let provider = encode_path_segment(provider);
+        let path = format!("/providers/{provider}/rates");
         self.http.get_query(&path, &query).await
     }
     /// Returns one provider's rate for a single currency pair. Identical to
@@ -86,7 +90,10 @@ impl Providers {
         quote: &str,
         date: Option<&str>,
     ) -> Result<Rate, FrankfurterError> {
-        let path = format!("/providers/{}/rate/{}/{}", provider, base, quote);
+        let provider = encode_path_segment(provider);
+        let base = encode_path_segment(base);
+        let quote = encode_path_segment(quote);
+        let path = format!("/providers/{provider}/rate/{base}/{quote}");
         self.http
             .get_query(&path, &ProviderRateQuery { date })
             .await
