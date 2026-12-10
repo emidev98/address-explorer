@@ -165,4 +165,4 @@ commit barrier.
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `src/application/settings.rs:97-105`, `src/security/policy.rs:5-6`, `src/data/vault.rs:16` | Application → security → data forms a module cycle. | PAT-ARCH-002, PAT-ARCH-005 | [#74](https://github.com/emidev98/address-explorer/issues/74) |
+| `src/application/settings.rs:97-105`, `src/security/policy.rs:5-6`, `src/data/vault.rs:16` | Application → security → data forms a module cycle. | PAT-ARCH-002, PAT-ARCH-005 | [#107](https://github.com/emidev98/address-explorer/issues/107) |
