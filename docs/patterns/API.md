@@ -197,7 +197,7 @@ controllers and must be registered as deviations.
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `CONTRIBUTING.md:1329` | No automated endpoint parity test. | PAT-API-006, PAT-TEST-010 | [#77](https://github.com/emidev98/address-explorer/issues/77) |
+| `CONTRIBUTING.md:1329` | No automated endpoint parity test. | PAT-API-006, PAT-TEST-010 | [#110](https://github.com/emidev98/address-explorer/issues/110) |
 
 `/api/tls/ca` is native-only: Remote clients trust through the browser or OS,
 and Local mode has no TLS listener. `session.status` uses the typed `()` body;
