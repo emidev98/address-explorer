@@ -311,14 +311,14 @@ mod tests {
             OnChainLinkScoringSettings::default(),
         );
         let scoring = OnChainLinkScoringSettings {
-            min_likeliness: 0.9,
-            hash_weight: -1.0,
+            min_match_score: 0.85,
+            amount_evidence_weight: -1.0,
             amount_tolerance_sats: 0.0,
             ..OnChainLinkScoringSettings::default()
         };
         let saved = save_on_chain_link_scoring(&database, &scoring).unwrap();
-        assert_eq!(saved.min_likeliness, 0.9);
-        assert_eq!(saved.hash_weight, 0.0);
+        assert_eq!(saved.min_match_score, 0.85);
+        assert_eq!(saved.amount_evidence_weight, 0.0);
         assert_eq!(saved.amount_tolerance_sats, 5_000.0);
         assert_eq!(load_on_chain_link_scoring(&database).unwrap(), saved);
     }
@@ -326,7 +326,7 @@ mod tests {
     fn stored_minimum_is_normalized_and_a_missing_one_defaults() {
         let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
         let mut value = serde_json::to_value(OnChainLinkScoringSettings::default()).unwrap(); // allow-unwrap: test setup.
-        value["min_likeliness"] = serde_json::json!(2.0);
+        value["min_match_score"] = serde_json::json!(2.0);
         database
             .connection()
             .unwrap() // allow-unwrap: test setup.
@@ -338,7 +338,7 @@ mod tests {
         assert_eq!(
             load_on_chain_link_scoring(&database)
                 .unwrap() // allow-unwrap: test setup.
-                .min_likeliness,
+                .min_match_score,
             1.0,
         );
 
@@ -346,7 +346,7 @@ mod tests {
         missing
             .as_object_mut()
             .unwrap() // allow-unwrap: test setup.
-            .remove("min_likeliness");
+            .remove("min_match_score");
         database
             .connection()
             .unwrap() // allow-unwrap: test setup.
@@ -358,8 +358,8 @@ mod tests {
         assert_eq!(
             load_on_chain_link_scoring(&database)
                 .unwrap() // allow-unwrap: test setup.
-                .min_likeliness,
-            1.0,
+                .min_match_score,
+            0.9,
         );
     }
     #[test]

@@ -437,92 +437,52 @@ pub enum ExchangeLinkOutcome {
     Linked(Box<ExchangeTransaction>),
     Duplicate(ExchangeDuplicateInfo),
 }
-/// Relative weights and tolerances of the on-chain matching score.
+/// Relative weights, tolerances, and minimum of the on-chain link score.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnChainLinkScoringSettings {
     /// Minimum rounded score for an automatic amount/date match, in
-    /// `0.0..=1.0`. The default `1.0` demands a perfect, unambiguous score;
-    /// lower values link more. Exact hashes bypass it.
-    #[serde(default = "default_min_likeliness")]
-    pub min_likeliness: f64,
-    /// Penalty weight applied when the ledger row names a txid that does not
-    /// match a candidate. Exact hash matches bypass scoring and always win.
-    pub hash_weight: f64,
-    pub amount_weight: f64,
-    pub payment_output_weight: f64,
-    pub fee_adjusted_amount_weight: f64,
-    pub timestamp_weight: f64,
-    pub direction_weight: f64,
-    pub tx_shape_weight: f64,
-    pub unmatched_weight: f64,
-    pub ambiguity_weight: f64,
-    #[serde(default = "default_counterparty_weight")]
-    pub counterparty_weight: f64,
-    #[serde(default = "default_counterparty_reuse_weight")]
-    pub counterparty_reuse_weight: f64,
-    #[serde(default = "default_provider_match_weight")]
-    pub provider_match_weight: f64,
-    #[serde(default = "default_wallet_destination_weight")]
-    pub wallet_destination_weight: f64,
-    #[serde(default = "default_price_plausibility_weight")]
-    pub price_plausibility_weight: f64,
-    #[serde(default = "default_fee_plausibility_weight")]
-    pub fee_plausibility_weight: f64,
-    #[serde(default = "default_change_weight")]
-    pub change_weight: f64,
-    #[serde(default = "default_pending_weight")]
-    pub pending_weight: f64,
+    /// `0.0..=1.0`. The default `0.9` requires strong core evidence without
+    /// demanding incidental properties. Exact hashes bypass it.
+    #[serde(default = "default_min_match_score")]
+    pub min_match_score: f64,
+    /// Weight of the best amount match, scaled by how specific that match is.
+    #[serde(default = "default_amount_evidence_weight")]
+    pub amount_evidence_weight: f64,
+    /// Weight of the timestamp proximity.
+    #[serde(default = "default_timestamp_proximity_weight")]
+    pub timestamp_proximity_weight: f64,
+    /// Weight of the flow tier (provider, wallet, exchange, or external flow).
+    #[serde(default = "default_flow_tier_weight")]
+    pub flow_tier_weight: f64,
+    /// Weight of the counterparty tier (owned, familiar, or external match).
+    #[serde(default = "default_counterparty_tier_weight")]
+    pub counterparty_tier_weight: f64,
     pub amount_tolerance_sats: f64,
     pub timestamp_tolerance_hours: f64,
 }
-fn default_min_likeliness() -> f64 {
-    1.0
+fn default_min_match_score() -> f64 {
+    0.9
 }
-fn default_counterparty_weight() -> f64 {
-    0.26
+fn default_amount_evidence_weight() -> f64 {
+    0.4
 }
-fn default_counterparty_reuse_weight() -> f64 {
-    0.06
+fn default_timestamp_proximity_weight() -> f64 {
+    0.25
 }
-fn default_provider_match_weight() -> f64 {
-    0.05
+fn default_flow_tier_weight() -> f64 {
+    0.2
 }
-fn default_wallet_destination_weight() -> f64 {
-    0.04
-}
-fn default_price_plausibility_weight() -> f64 {
-    0.08
-}
-fn default_fee_plausibility_weight() -> f64 {
-    0.05
-}
-fn default_change_weight() -> f64 {
-    0.03
-}
-fn default_pending_weight() -> f64 {
-    0.05
+fn default_counterparty_tier_weight() -> f64 {
+    0.15
 }
 impl Default for OnChainLinkScoringSettings {
     fn default() -> Self {
         Self {
-            min_likeliness: default_min_likeliness(),
-            hash_weight: 0.32,
-            amount_weight: 0.12,
-            payment_output_weight: 0.18,
-            fee_adjusted_amount_weight: 0.12,
-            timestamp_weight: 0.10,
-            direction_weight: 0.08,
-            tx_shape_weight: 0.05,
-            unmatched_weight: 0.02,
-            ambiguity_weight: 0.01,
-            counterparty_weight: default_counterparty_weight(),
-            counterparty_reuse_weight: default_counterparty_reuse_weight(),
-            provider_match_weight: default_provider_match_weight(),
-            wallet_destination_weight: default_wallet_destination_weight(),
-            price_plausibility_weight: default_price_plausibility_weight(),
-            fee_plausibility_weight: default_fee_plausibility_weight(),
-            change_weight: default_change_weight(),
-            pending_weight: default_pending_weight(),
+            min_match_score: default_min_match_score(),
+            amount_evidence_weight: default_amount_evidence_weight(),
+            timestamp_proximity_weight: default_timestamp_proximity_weight(),
+            flow_tier_weight: default_flow_tier_weight(),
+            counterparty_tier_weight: default_counterparty_tier_weight(),
             amount_tolerance_sats: 5_000.0,
             timestamp_tolerance_hours: 168.0,
         }
@@ -534,26 +494,13 @@ impl OnChainLinkScoringSettings {
     /// The settings screen uses this to auto-save only valid edits instead of
     /// silently normalizing them.
     pub fn is_valid(&self) -> bool {
-        self.min_likeliness.is_finite()
-            && (0.0..=1.0).contains(&self.min_likeliness)
+        self.min_match_score.is_finite()
+            && (0.0..=1.0).contains(&self.min_match_score)
             && [
-                self.hash_weight,
-                self.amount_weight,
-                self.payment_output_weight,
-                self.fee_adjusted_amount_weight,
-                self.timestamp_weight,
-                self.direction_weight,
-                self.tx_shape_weight,
-                self.unmatched_weight,
-                self.ambiguity_weight,
-                self.counterparty_weight,
-                self.counterparty_reuse_weight,
-                self.provider_match_weight,
-                self.wallet_destination_weight,
-                self.price_plausibility_weight,
-                self.fee_plausibility_weight,
-                self.change_weight,
-                self.pending_weight,
+                self.amount_evidence_weight,
+                self.timestamp_proximity_weight,
+                self.flow_tier_weight,
+                self.counterparty_tier_weight,
             ]
             .into_iter()
             .all(|weight| weight.is_finite() && weight >= 0.0)
@@ -581,28 +528,15 @@ impl OnChainLinkScoringSettings {
         }
         let defaults = Self::default();
         Self {
-            min_likeliness: if self.min_likeliness.is_finite() {
-                self.min_likeliness.clamp(0.0, 1.0)
+            min_match_score: if self.min_match_score.is_finite() {
+                self.min_match_score.clamp(0.0, 1.0)
             } else {
-                defaults.min_likeliness
+                defaults.min_match_score
             },
-            hash_weight: non_negative(self.hash_weight),
-            amount_weight: non_negative(self.amount_weight),
-            payment_output_weight: non_negative(self.payment_output_weight),
-            fee_adjusted_amount_weight: non_negative(self.fee_adjusted_amount_weight),
-            timestamp_weight: non_negative(self.timestamp_weight),
-            direction_weight: non_negative(self.direction_weight),
-            tx_shape_weight: non_negative(self.tx_shape_weight),
-            unmatched_weight: non_negative(self.unmatched_weight),
-            ambiguity_weight: non_negative(self.ambiguity_weight),
-            counterparty_weight: non_negative(self.counterparty_weight),
-            counterparty_reuse_weight: non_negative(self.counterparty_reuse_weight),
-            provider_match_weight: non_negative(self.provider_match_weight),
-            wallet_destination_weight: non_negative(self.wallet_destination_weight),
-            price_plausibility_weight: non_negative(self.price_plausibility_weight),
-            fee_plausibility_weight: non_negative(self.fee_plausibility_weight),
-            change_weight: non_negative(self.change_weight),
-            pending_weight: non_negative(self.pending_weight),
+            amount_evidence_weight: non_negative(self.amount_evidence_weight),
+            timestamp_proximity_weight: non_negative(self.timestamp_proximity_weight),
+            flow_tier_weight: non_negative(self.flow_tier_weight),
+            counterparty_tier_weight: non_negative(self.counterparty_tier_weight),
             amount_tolerance_sats: positive(
                 self.amount_tolerance_sats,
                 defaults.amount_tolerance_sats,
@@ -618,43 +552,46 @@ impl OnChainLinkScoringSettings {
 mod tests {
     use super::*;
     #[test]
-    fn default_scoring_matches_the_utxo_utils_weights() {
+    fn default_scoring_uses_calibrated_values() {
         let settings = OnChainLinkScoringSettings::default();
-        assert_eq!(settings.min_likeliness, 1.0);
-        assert_eq!(settings.hash_weight, 0.32);
+        assert_eq!(settings.min_match_score, 0.9);
+        assert_eq!(settings.amount_evidence_weight, 0.4);
+        assert_eq!(settings.timestamp_proximity_weight, 0.25);
+        assert_eq!(settings.flow_tier_weight, 0.2);
+        assert_eq!(settings.counterparty_tier_weight, 0.15);
         assert_eq!(settings.amount_tolerance_sats, 5_000.0);
         assert_eq!(settings.timestamp_tolerance_hours, 168.0);
     }
     #[test]
     fn scoring_normalization_rejects_negative_weights_and_zero_tolerances() {
         let settings = OnChainLinkScoringSettings {
-            min_likeliness: 2.0,
-            hash_weight: -1.0,
+            min_match_score: 2.0,
+            amount_evidence_weight: -1.0,
             amount_tolerance_sats: 0.0,
             timestamp_tolerance_hours: f64::NAN,
             ..OnChainLinkScoringSettings::default()
         }
         .normalized();
-        assert_eq!(settings.min_likeliness, 1.0);
+        assert_eq!(settings.min_match_score, 1.0);
         assert_eq!(
             OnChainLinkScoringSettings {
-                min_likeliness: f64::NAN,
+                min_match_score: f64::NAN,
                 ..OnChainLinkScoringSettings::default()
             }
             .normalized()
-            .min_likeliness,
-            1.0,
+            .min_match_score,
+            0.9,
         );
         assert_eq!(
             OnChainLinkScoringSettings {
-                min_likeliness: -2.0,
+                min_match_score: -2.0,
                 ..OnChainLinkScoringSettings::default()
             }
             .normalized()
-            .min_likeliness,
+            .min_match_score,
             0.0,
         );
-        assert_eq!(settings.hash_weight, 0.0);
+        assert_eq!(settings.amount_evidence_weight, 0.0);
         assert_eq!(settings.amount_tolerance_sats, 5_000.0);
         assert_eq!(settings.timestamp_tolerance_hours, 168.0);
     }
@@ -663,7 +600,7 @@ mod tests {
         let defaults = OnChainLinkScoringSettings::default();
         assert!(defaults.is_valid());
         assert!(!OnChainLinkScoringSettings {
-            hash_weight: -0.1,
+            amount_evidence_weight: -0.1,
             ..defaults.clone()
         }
         .is_valid(),);
@@ -680,20 +617,38 @@ mod tests {
         for min in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
             assert!(
                 !OnChainLinkScoringSettings {
-                    min_likeliness: min,
+                    min_match_score: min,
                     ..defaults.clone()
                 }
                 .is_valid(),
-                "min_likeliness {min} must be invalid",
+                "min_match_score {min} must be invalid",
             );
         }
     }
     #[test]
-    fn old_scoring_json_uses_the_new_weight_defaults() {
+    fn old_scoring_json_uses_the_new_defaults() {
         let mut value = serde_json::to_value(OnChainLinkScoringSettings::default()).unwrap(); // allow-unwrap: test setup.
         let object = value.as_object_mut().unwrap(); // allow-unwrap: test setup.
         for key in [
+            "min_match_score",
+            "amount_evidence_weight",
+            "timestamp_proximity_weight",
+            "flow_tier_weight",
+            "counterparty_tier_weight",
+        ] {
+            object.remove(key);
+        }
+        for key in [
             "min_likeliness",
+            "hash_weight",
+            "amount_weight",
+            "payment_output_weight",
+            "fee_adjusted_amount_weight",
+            "timestamp_weight",
+            "direction_weight",
+            "tx_shape_weight",
+            "unmatched_weight",
+            "ambiguity_weight",
             "counterparty_weight",
             "counterparty_reuse_weight",
             "provider_match_weight",
@@ -703,18 +658,13 @@ mod tests {
             "change_weight",
             "pending_weight",
         ] {
-            object.remove(key);
+            object.insert(key.to_string(), serde_json::json!(99.0));
         }
         let decoded: OnChainLinkScoringSettings = serde_json::from_value(value).unwrap(); // allow-unwrap: test setup.
-        assert_eq!(decoded.min_likeliness, 1.0);
-        assert_eq!(decoded.counterparty_weight, 0.26);
-        assert_eq!(decoded.counterparty_reuse_weight, 0.06);
-        assert_eq!(decoded.provider_match_weight, 0.05);
-        assert_eq!(decoded.wallet_destination_weight, 0.04);
-        assert_eq!(decoded.price_plausibility_weight, 0.08);
-        assert_eq!(decoded.fee_plausibility_weight, 0.05);
-        assert_eq!(decoded.change_weight, 0.03);
-        assert_eq!(decoded.pending_weight, 0.05);
+        assert_eq!(decoded, OnChainLinkScoringSettings::default());
+        assert_eq!(decoded.min_match_score, 0.9);
+        assert_eq!(decoded.amount_tolerance_sats, 5_000.0);
+        assert_eq!(decoded.timestamp_tolerance_hours, 168.0);
     }
     #[test]
     fn csv_mapping_is_complete_only_with_required_fields() {
