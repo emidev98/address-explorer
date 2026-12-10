@@ -188,7 +188,7 @@ pub fn setup(password: &str) -> Result<EncryptionStatus, EncryptionError> {
         password,
         policy::current().password_min_length,
     )
-    .map_err(EncryptionError::Message)?;
+    .map_err(|error| EncryptionError::Message(error.to_string()))?;
 
     let salt = generate_salt()?;
     let key = derive_key(password, &salt)?;
@@ -364,7 +364,7 @@ pub fn change_password(
         new_password,
         policy::current().password_min_length,
     )
-    .map_err(EncryptionError::Message)?;
+    .map_err(|error| EncryptionError::Message(error.to_string()))?;
     let (path, current_key, current_salt) = {
         let vault = VAULT
             .read()
@@ -485,7 +485,7 @@ pub fn export_encrypted(passphrase: &str) -> Result<Vec<u8>, EncryptionError> {
         passphrase,
         policy::current().password_min_length,
     )
-    .map_err(EncryptionError::Message)?;
+    .map_err(|error| EncryptionError::Message(error.to_string()))?;
     let database = open_database().map_err(|_| EncryptionError::Locked)?;
     let source = database.connection().map_err(EncryptionError::from)?;
     let salt = generate_salt()?;
