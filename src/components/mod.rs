@@ -68,6 +68,7 @@ pub use page_header::PageHeader;
 pub use provider_badge::{BadgeSize, ProviderBadge};
 pub use security_settings::SecuritySettingsSection;
 pub use sync_prices_dialog::SyncPricesDialog;
+pub(crate) use sync_prices_dialog::{default_price_range, sync_outcome};
 pub use table_controls::{
     use_table_selection, use_table_state, SortableHeader, TablePagination, TableSelection,
     TableSelectionCell, TableSelectionHeader, TableState,
