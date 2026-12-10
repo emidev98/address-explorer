@@ -25,49 +25,7 @@ fn parse_kind(value: &str) -> Result<domain::catalog::CatalogKind, String> {
         .ok_or_else(|| format!("unknown catalog kind: {value}"))
 }
 
-/// Whether a successful endpoint changes data and must wait for the browser
-/// commit barrier before reporting success.
-pub fn is_write(endpoint: &str) -> bool {
-    matches!(
-        endpoint,
-        "addresses.save"
-            | "addresses.update"
-            | "addresses.delete"
-            | "catalogs.create_type"
-            | "catalogs.update_type"
-            | "catalogs.delete_types"
-            | "catalogs.create_category"
-            | "catalogs.rename_category"
-            | "catalogs.delete_category"
-            | "catalogs.import"
-            | "exchanges.create"
-            | "exchanges.update"
-            | "exchanges.delete"
-            | "exchanges.csv_import"
-            | "exchanges.transaction_save"
-            | "exchanges.transactions_delete"
-            | "exchanges.reconcile"
-            | "exchanges.reconcile_many"
-            | "exchanges.link"
-            | "exchanges.clear_link"
-            | "exchanges.index_gap"
-            | "prices.sync"
-            | "prices.ensure_currency_history"
-            | "prices.update"
-            | "prices.delete"
-            | "settings.save_theme"
-            | "settings.save_default_fiat_currency"
-            | "settings.save_on_chain_link_scoring"
-            | "settings.save_confirm_destructive_actions"
-            | "settings.save_show_date_range_support"
-            | "settings.save_navigation_position"
-            | "settings.save_side_nav_collapsed"
-            | "settings.save_addresses_chart_view"
-            | "settings.save_security"
-            | "transactions.sync_address"
-            | "transactions.sync_addresses"
-    )
-}
+pub use crate::endpoints::is_write;
 
 /// Execute one endpoint against the browser database.
 pub async fn dispatch(

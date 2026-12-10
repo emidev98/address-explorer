@@ -16,6 +16,7 @@ pub mod domain;
 mod security;
 
 mod db;
+mod endpoints;
 mod rpc;
 mod vault;
 mod worker;
