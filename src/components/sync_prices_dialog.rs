@@ -1,5 +1,5 @@
 use super::date_picker::current_utc_date;
-use super::{use_fiat_currency, DatePicker, Modal};
+use super::{use_fiat_currency, DatePicker, Modal, ToastKind};
 use crate::api::prices::{conversion_currencies_api, sync_prices_api};
 use crate::domain::civil_time::format_date;
 use crate::domain::date_selection::{DateBounds, DateSelection, DateSelectionMode, IsoDate};
@@ -38,8 +38,7 @@ pub fn SyncPricesDialog(
     on_synced: EventHandler<PriceSyncSummary>,
 ) -> Element {
     let fiat = use_fiat_currency();
-    let first_day = IsoDate::from_epoch(PRICE_HISTORY_START);
-    let today = current_utc_date();
+    let (first_day, today) = default_price_range();
     let bounds = DateBounds::new(Some(first_day), Some(today));
     let mut selected = use_signal(|| fiat.code());
     let mut granularity = use_signal(SyncGranularity::default);
@@ -225,6 +224,13 @@ pub fn SyncPricesDialog(
     }
 }
 /// Use the configured selectable span when the dialog has no explicit range.
+/// Default range of a price sync: the documented history start through today.
+///
+/// Shared with the screen's one-click action so the form default and the
+/// direct request cannot disagree.
+pub(crate) fn default_price_range() -> (IsoDate, IsoDate) {
+    (IsoDate::from_epoch(PRICE_HISTORY_START), current_utc_date())
+}
 fn selection_or_default(selection: DateSelection, bounds: DateBounds) -> DateSelection {
     if selection.is_empty() {
         DateSelection::default_in_bounds(DateSelectionMode::Range, &bounds)
@@ -326,4 +332,84 @@ fn sync_status(summary: &PriceSyncSummary) -> String {
         message.push_str(warning);
     }
     message
+}
+
+/// Toast tone and text of a completed run.
+///
+/// Source gaps and non-fatal stage warnings are informational: the daily
+/// stage still stored everything it could.
+pub(crate) fn sync_outcome(summary: &PriceSyncSummary) -> (ToastKind, String) {
+    let kind = if summary.warnings.is_empty() && summary.unavailable_days == 0 {
+        ToastKind::Success
+    } else {
+        ToastKind::Info
+    };
+    (kind, sync_status(summary))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::price::BulkSyncSummary;
+
+    fn summary() -> PriceSyncSummary {
+        PriceSyncSummary {
+            symbol: "USD".to_string(),
+            from_time: PRICE_HISTORY_START,
+            to_time: PRICE_HISTORY_START + 86_400,
+            granularity: SyncGranularity::Daily,
+            granular_from_time: None,
+            granular_to_time: None,
+            daily_fetched: 0,
+            daily_stored: 0,
+            granular_fetched: 0,
+            granular_stored: 0,
+            unavailable_days: 0,
+            conversion: None,
+            warnings: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn default_price_range_starts_at_the_documented_history_start() {
+        let (from, to) = default_price_range();
+        assert_eq!(from, IsoDate::from_epoch(PRICE_HISTORY_START));
+        assert!(to >= from);
+    }
+
+    #[test]
+    fn a_clean_run_reports_success() {
+        let (kind, text) = sync_outcome(&summary());
+        assert_eq!(kind, ToastKind::Success);
+        assert!(text.starts_with("Sync complete:"));
+    }
+
+    #[test]
+    fn warnings_and_source_gaps_report_info() {
+        let mut warned = summary();
+        warned
+            .warnings
+            .push("Frankfurter was unavailable.".to_string());
+        let (kind, text) = sync_outcome(&warned);
+        assert_eq!(kind, ToastKind::Info);
+        assert!(text.contains("Frankfurter was unavailable."));
+
+        let mut gap = summary();
+        gap.unavailable_days = 2;
+        let (kind, text) = sync_outcome(&gap);
+        assert_eq!(kind, ToastKind::Info);
+        assert!(text.contains("2 days have no available daily price"));
+
+        let mut converted = summary();
+        converted.conversion = Some(BulkSyncSummary {
+            symbol: "EUR".to_string(),
+            from_time: 0,
+            to_time: 1,
+            source_rows: 1,
+            stored: 1,
+            skipped: 0,
+        });
+        let (kind, _) = sync_outcome(&converted);
+        assert_eq!(kind, ToastKind::Success);
+    }
 }
