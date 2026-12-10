@@ -359,7 +359,7 @@ mod files {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+    use std::time::Duration;
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
     const BUSY_RETRIES: usize = 6;
@@ -559,12 +559,8 @@ mod files {
     impl TempPath {
         fn new(directory: PathBuf, tag: &str) -> Self {
             let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|duration| duration.as_nanos())
-                .unwrap_or(0);
             let path = directory.join(format!(
-                ".address-explorer-{tag}-{}-{timestamp}-{counter}.sqlite",
+                ".address-explorer-{tag}-{}-{counter}.sqlite",
                 std::process::id()
             ));
             let _ = fs::remove_file(&path);

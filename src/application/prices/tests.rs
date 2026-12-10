@@ -12,6 +12,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
         static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
         RawWaker::new(std::ptr::null(), &VTABLE)
     }
+    // SAFETY: the vtable functions are static and the data pointer is null.
     let waker = unsafe { Waker::from_raw(raw_waker()) };
     let mut context = Context::from_waker(&waker);
     let mut future = std::pin::pin!(future);
