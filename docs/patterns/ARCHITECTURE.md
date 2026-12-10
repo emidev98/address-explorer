@@ -165,8 +165,5 @@ commit barrier.
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `src/api/data.rs:21,49,65` | Controllers call `data::vault` directly. | PAT-ARCH-003, PAT-API-012 | [#74](https://github.com/emidev98/address-explorer/issues/74) |
 | `src/api/encryption.rs:24-55,178-219` | Controller owns crypto queue, backoff, and cfg branching. | PAT-ARCH-003 | [#74](https://github.com/emidev98/address-explorer/issues/74) |
 | `src/application/settings.rs:97-105`, `src/security/policy.rs:5-6`, `src/data/vault.rs:16` | Application → security → data forms a module cycle. | PAT-ARCH-002, PAT-ARCH-005 | [#74](https://github.com/emidev98/address-explorer/issues/74) |
-| `src/clients/mod.rs:3-8` | Glob re-exports flatten three providers. | PAT-ARCH-008 | [#74](https://github.com/emidev98/address-explorer/issues/74) |
-| `src/domain/security_settings.rs:7`, `src/domain/secret.rs:7` | Module-wide `allow(dead_code)`. | PAT-ARCH-006 | [#74](https://github.com/emidev98/address-explorer/issues/74) |
