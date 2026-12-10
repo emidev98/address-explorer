@@ -58,10 +58,12 @@ verification.
 ### PAT-SEC-004 — Keep one constant-time session
 
 **Status:** Required
-**Applies to:** `src/security/session.rs`
+**Applies to:** `src/security/session.rs`, `src/backend.rs`
 **Rule:** Unlock **MUST** issue one random bearer token, replacing the previous
 one. Validation **MUST** compare in constant time. Lock, timeout, reset, and a
 401 **MUST** clear it. The vault timer **MUST** be the only session lifetime.
+The browser client **MAY** keep the token in per-tab `sessionStorage`; it
+**MUST** describe the token as script-readable rather than zeroized.
 **Why:** One token prevents two clients from sharing one process vault.
 **Canonical:** `src/security/session.rs:21-59,129-138`.
 **Reject when:** a second token, a non-constant compare, or a second clock
@@ -122,12 +124,16 @@ Unix.
 **Status:** Required
 **Applies to:** `src/main.rs`, `src/security/tls.rs`, `src/security/headers.rs`, `src/api/cors.rs`
 **Rule:** A non-loopback server **MUST** serve TLS. CORS **MUST** use the
-explicit `ADDRESS_EXPLORER_CORS_ORIGINS` list and be the outermost layer. The
-hardening headers and the ordered session/version guards **MUST** apply to every
-response.
+explicit `ADDRESS_EXPLORER_CORS_ORIGINS` list, allow the `authorization` header,
+and be the outermost layer. The hardening headers, the ordered
+session/version guards, and the rate limiter **MUST** apply to every data
+response. Process hardening **MUST** stay scoped to the pure server, and a
+missing peer address **MUST NOT** share the loopback rate bucket.
 **Why:** There is no wildcard CORS or cleartext network default.
-**Canonical:** `src/main.rs:75-104`; `src/api/cors.rs:9-54`; `src/security/headers.rs:10-53`.
-**Reject when:** `*` CORS, cleartext non-loopback, or a layer inside CORS appears.
+**Canonical:** `src/main.rs:66-104`; `src/api/cors.rs:9-54`;
+`src/security/headers.rs:10-53`; `src/security/rate_limit.rs:48-54`.
+**Reject when:** `*` CORS, cleartext non-loopback, a layer inside CORS, or a
+loopback fallback key appears.
 **Verify:** preflight, unlisted-origin, and header tests.
 **Related:** `CONTRIBUTING.md` §5.15.
 **Approved by:** `CONTRIBUTING.md` §5.15.
@@ -250,8 +256,4 @@ export/import and the browser worker.
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `src/components/encryption.rs:303-310` | “Forgot password?” hidden on a capped server. | PAT-SEC-003, PAT-API-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/backend.rs:136-143` | Web token persists in `sessionStorage`. | PAT-SEC-004 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/data/backup.rs:385-463,595-600` | `cfg(test)` import duplicates the live path. | PAT-SEC-006 | [#123](https://github.com/emidev98/address-explorer/issues/123) |
-| `src/api/cors.rs:45-49` | `authorization` header missing from CORS docs. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/main.rs:29-30` | Hardening applies to every server build, including desktop. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
