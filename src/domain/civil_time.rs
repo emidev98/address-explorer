@@ -49,8 +49,8 @@ pub fn format_date(epoch_second: i64) -> String {
 }
 /// Format an epoch timestamp as `YYYY-MM-DD HH:mm:ss` in UTC.
 ///
-/// This is the cell format of the "First tx received" and "Last tx sent"
-/// columns of the addresses overview, matching the UTXO Utils layout.
+/// Use [`format_day_month_datetime`] where the compact Addresses or Exchanges
+/// transaction-cell layout is wanted.
 pub fn format_datetime(epoch_second: i64) -> String {
     let (year, month, day) = civil_from_days(epoch_second.div_euclid(86_400));
     let seconds_of_day = epoch_second.rem_euclid(86_400);
@@ -75,6 +75,25 @@ pub fn format_short_datetime(epoch_second: i64) -> String {
         .get(..16)
         .unwrap_or_default()
         .to_string()
+}
+/// British-style month abbreviations: three letters, a period except bare
+/// `May`.
+const MONTH_ABBREVIATIONS: [&str; 12] = [
+    "Jan.", "Feb.", "Mar.", "Apr.", "May", "Jun.", "Jul.", "Aug.", "Sep.", "Oct.", "Nov.", "Dec.",
+];
+/// Format an epoch timestamp as `7 Dec. 2026 at 11:19` in UTC.
+///
+/// This is the cell layout of the "First Transaction" and "Last Transaction"
+/// columns of the Addresses and Exchanges tables. Seconds are dropped.
+pub fn format_day_month_datetime(epoch_second: i64) -> String {
+    let (year, month, day) = civil_from_days(epoch_second.div_euclid(SECONDS_PER_DAY));
+    let seconds_of_day = epoch_second.rem_euclid(SECONDS_PER_DAY);
+    format!(
+        "{day} {} {year:04} at {:02}:{:02}",
+        MONTH_ABBREVIATIONS[(month - 1) as usize],
+        seconds_of_day / 3_600,
+        seconds_of_day % 3_600 / 60,
+    )
 }
 /// Current UTC epoch seconds.
 pub fn now_epoch_seconds() -> i64 {
@@ -210,6 +229,28 @@ mod tests {
             "2026-06-15 23:29:59",
         );
         assert_eq!(format_datetime(-1), "1969-12-31 23:59:59");
+    }
+    #[test]
+    fn format_day_month_datetime_renders_utc_civil_time() {
+        assert_eq!(
+            format_day_month_datetime(epoch_seconds(2026, 12, 7, 11, 19, 9)),
+            "7 Dec. 2026 at 11:19",
+        );
+        assert_eq!(
+            format_day_month_datetime(epoch_seconds(2026, 5, 9, 5, 4, 3)),
+            "9 May 2026 at 05:04",
+        );
+        assert_eq!(format_day_month_datetime(0), "1 Jan. 1970 at 00:00");
+        assert_eq!(format_day_month_datetime(-1), "31 Dec. 1969 at 23:59");
+    }
+    #[test]
+    fn every_month_abbreviation_is_pinned() {
+        for (index, abbreviation) in MONTH_ABBREVIATIONS.iter().enumerate() {
+            assert_eq!(
+                format_day_month_datetime(epoch_seconds(2026, index as i64 + 1, 1, 0, 0, 0)),
+                format!("1 {abbreviation} 2026 at 00:00"),
+            );
+        }
     }
     #[test]
     fn day_bounds_and_short_datetime_use_utc_days() {
