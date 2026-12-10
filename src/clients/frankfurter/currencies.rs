@@ -1,4 +1,6 @@
 use crate::clients::frankfurter::error::FrankfurterError;
+use crate::clients::mempool::http::encode_path_segment;
+
 use crate::clients::frankfurter::http::HttpClient;
 use crate::clients::frankfurter::rates::join_comma_strings;
 use crate::clients::frankfurter::types::{Currency, CurrencyDetail};
@@ -64,7 +66,8 @@ impl Currencies {
     /// Returns details for a single currency, including provider information
     /// or peg metadata.
     pub async fn get_currency(&self, code: &str) -> Result<CurrencyDetail, FrankfurterError> {
-        self.http.get(&format!("/currency/{}", code)).await
+        let code = encode_path_segment(code);
+        self.http.get(&format!("/currency/{code}")).await
     }
 }
 #[cfg(test)]

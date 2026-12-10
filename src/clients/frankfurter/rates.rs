@@ -1,4 +1,6 @@
 use crate::clients::frankfurter::error::FrankfurterError;
+use crate::clients::mempool::http::encode_path_segment;
+
 use crate::clients::frankfurter::http::HttpClient;
 use crate::clients::frankfurter::types::Rate;
 use serde::Serialize;
@@ -137,7 +139,9 @@ impl Rates {
         date: Option<&str>,
         providers: &[&str],
     ) -> Result<Rate, FrankfurterError> {
-        let path = format!("/rate/{}/{}", base, quote);
+        let base = encode_path_segment(base);
+        let quote = encode_path_segment(quote);
+        let path = format!("/rate/{base}/{quote}");
         let query = RateQuery { date, providers };
         self.http.get_query(&path, &query).await
     }
