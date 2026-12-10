@@ -50,18 +50,28 @@ runs:
     - name: Install development toolchain
       shell: bash
       run: |
-        ENV_FLAG=""
+        ARGS=()
         if [ "${{ inputs.github-env }}" = "true" ]; then
-          ENV_FLAG="--github-env"
+          ARGS+=(--github-env)
           if [ "${{ inputs.web-tools }}" = "true" ]; then
-            ENV_FLAG="$ENV_FLAG --github-env-web-tools"
+            ARGS+=(--github-env-web-tools)
           fi
         fi
         if [ "${{ inputs.android }}" = "true" ]; then
-          cargo prepare --all --yes --non-interactive $ENV_FLAG
-        else
-          cargo prepare --yes --non-interactive $ENV_FLAG
+          ARGS+=(--all)
         fi
+        # apt indexes and release downloads fail on transient DNS or registry
+        # errors; retry so one network blip does not redden every CI job.
+        for attempt in 1 2 3; do
+          if cargo prepare --yes --non-interactive "${ARGS[@]}"; then
+            exit 0
+          fi
+          if [ "$attempt" -eq 3 ]; then
+            exit 1
+          fi
+          echo "cargo prepare failed (attempt $attempt/3); retrying in $((attempt * 10))s" >&2
+          sleep "$((attempt * 10))"
+        done
 
     - name: Verify development toolchain
       if: inputs.verify == 'true'
