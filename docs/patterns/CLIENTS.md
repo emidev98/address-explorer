@@ -161,9 +161,3 @@ new public name **MUST** be added explicitly.
 | `src/data/repositories/transactions.rs:4-7` | Repository imports the mempool `Tx` wire type. | PAT-CLIENT-007 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
 | `src/clients/mempool/bitcoin` and `src/clients/mempool/liquid` path builders | Only mempool encodes path segments. | PAT-CLIENT-006 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
 | `src/clients/frankfurter/rates.rs:63-90` | Hand-built `Vec<(&str, String)>` query. | PAT-CLIENT-005 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
-| `src/clients/frankfurter/http.rs:23`, `src/clients/mempool/http.rs:44`, `src/clients/coinmetrics/http.rs:28` | `unwrap_or_else(|_| Client::new())` drops the timeout. | PAT-CLIENT-004 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
-| `src/clients/frankfurter/http.rs:76-81`, `src/clients/mempool/http.rs:87-92`, `src/clients/coinmetrics/http.rs:96-101` | Duplicate `ResponseTooLarge` and `limit_error`. | PAT-CLIENT-002, PAT-CLIENT-003 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
-| `src/clients/coinmetrics/config.rs:7-13` | `Debug` prints the API key. | PAT-SEC-002 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
-| `src/clients/mempool/http.rs:35`, `src/clients/coinmetrics/http.rs:19` | Constructor signatures differ on the base URL. | PAT-CLIENT-001 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
-| `src/clients/mempool/mod.rs:12` | `HttpClient` is public only here. | PAT-CLIENT-010 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
-| `src/clients/mod.rs:3-8` | Glob re-exports flatten providers. | PAT-CLIENT-010 | [#79](https://github.com/emidev98/address-explorer/issues/79) |
