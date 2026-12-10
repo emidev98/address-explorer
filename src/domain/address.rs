@@ -286,12 +286,15 @@ pub enum AddressInputError {
     #[error("The description is limited to {0} characters.")]
     DescriptionTooLong(usize),
     /// The address is blank.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
     #[error("Enter a Bitcoin address.")]
     Empty,
     /// The address does not parse.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
     #[error("Enter a valid Bitcoin address.")]
     Invalid,
     /// The address belongs to another network.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
     #[error("The address is not valid on Bitcoin mainnet.")]
     WrongNetwork,
 }
