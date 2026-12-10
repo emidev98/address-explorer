@@ -279,8 +279,7 @@ with a loose paragraph.
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `src/screens/historical_prices.rs:300-304`, `src/screens/exchanges.rs:79-84`, `src/screens/settings/catalog.rs:143-149`, `src/screens/exchange_account_detail.rs:139-144` | Empty state replaces the table with a paragraph. | PAT-UI-011, PAT-UI-018 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
-| `src/screens/historical_prices.rs:290-299`, `src/screens/addresses.rs:527-538` | Repeated free-form loading/error paragraphs. | PAT-UI-011 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
+| None. | | | |
 
 `ThemePaletteSelect` stays local to the settings screen: it has one consumer,
 and the swatch listbox has no second shape to share yet. `TableState::sort`

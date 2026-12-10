@@ -7,7 +7,8 @@ use crate::components::{
     import_data_summary_message, use_fiat_currency, use_interface_settings, use_table_selection,
     use_table_state, use_toast, BadgeSize, ConfirmDialog, ExchangeAccountDialog, ExchangeCountKpi,
     ExchangeKpiGrid, Icon, IconName, ImportDataDialog, PageHeader, ProviderBadge, SortableHeader,
-    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, Toast, ToastKind,
+    TableMessageRow, TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader,
+    Toast, ToastKind,
 };
 use crate::domain::civil_time;
 use crate::domain::exchange::{
@@ -63,214 +64,199 @@ pub fn Exchanges() -> Element {
         .as_ref()
         .and_then(|result| result.as_ref().ok())
         .and_then(|data| data.conversion_warning.clone());
-    let content = match &state {
-        None => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant", "Loading exchanges..." }
-            }
-        }
-        Some(Err(error)) => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant",
-                    "Error loading exchanges: {error}"
-                }
-            }
-        }
-        Some(Ok(data)) if data.page.items.is_empty() => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant",
-                    "No exchange accounts with ledger rows yet. Use Import Data to import a CSV export."
-                }
-            }
-        }
-        Some(Ok(data)) => {
-            let total = data.page.total;
-            let items = data.page.items.clone();
-            let page_ids = items.iter().map(|row| row.id).collect::<Vec<_>>();
-            let selected_snapshot = selection.snapshot();
-            let selected_count = selection.len();
-            let all_selected = selection.all_selected(&page_ids);
-            let selectable_ids = page_ids.clone();
-            let rows_for_bulk_delete = items.clone();
-            let reconciling_snapshot = reconciling_ids.read().clone();
-            let any_row_reconciling = !reconciling_snapshot.is_empty();
-            let delete_action_label = if selected_count == 0 {
-                "Select exchanges to delete".to_string()
+    let page_ids = match &state {
+        Some(Ok(data)) => data.page.items.iter().map(|row| row.id).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let selected_snapshot = selection.snapshot();
+    let selected_count = selection.len();
+    let all_selected = selection.all_selected(&page_ids);
+    let selectable_ids = page_ids.clone();
+    let rows_for_bulk_delete = match &state {
+        Some(Ok(data)) => data.page.items.clone(),
+        _ => Vec::new(),
+    };
+    let delete_action_label = if selected_count == 0 {
+        "Select exchanges to delete".to_string()
+    } else {
+        format!(
+            "Delete {selected_count} {}",
+            if selected_count == 1 {
+                "exchange"
             } else {
-                format!(
-                    "Delete {selected_count} {}",
-                    if selected_count == 1 {
-                        "exchange"
-                    } else {
-                        "exchanges"
-                    },
-                )
-            };
-            let reconcile_action_label = if selected_count == 0 {
-                "Select exchanges to reconcile".to_string()
+                "exchanges"
+            },
+        )
+    };
+    let reconcile_action_label = if selected_count == 0 {
+        "Select exchanges to reconcile".to_string()
+    } else {
+        format!(
+            "Reconcile {selected_count} {}",
+            if selected_count == 1 {
+                "exchange"
             } else {
-                format!(
-                    "Reconcile {selected_count} {}",
-                    if selected_count == 1 {
-                        "exchange"
-                    } else {
-                        "exchanges"
-                    },
-                )
-            };
-            rsx! {
-                div { class: "md3-table-container",
-                    table { class: "md3-table md3-exchanges-table",
-                        thead {
-                            tr {
-                                TableSelectionHeader {
-                                    all_selected,
-                                    indeterminate: selection.some_selected(& page_ids) && !
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            all_selected,
-                                    select_all_label: "Select all exchanges on this page"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .to_string(),
-                                    disabled: page_ids.is_empty(),
-                                    on_toggle_all: move |checked| {
-                                        selection.set_many(&selectable_ids, checked);
-                                    },
-                                    div { class: "md3-table-actions",
-                                        button {
-                                            r#type: "button",
-                                            class: "md3-icon-button",
-                                            disabled: selection.is_empty() || * reconciling
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .read() || any_row_reconciling,
-                                            title: "{reconcile_action_label}",
-                                            aria_label: "{reconcile_action_label}",
-                                            onclick: move |_| {
-                                                let ids = selection.selected_ids();
-                                                if ids.is_empty() {
-                                                    return;
-                                                }
-                                                reconciling.set(true);
-                                                spawn(async move {
-                                                    match reconcile_exchange_accounts_api(ids).await {
-                                                        Ok(summary) => {
-                                                            let (kind, message) = reconcile_batch_summary_toast(&summary);
-                                                            toast.show(kind, message);
-                                                            if summary.failed.is_empty() {
-                                                                selection.clear();
-                                                            }
-                                                        }
-                                                        Err(error) => {
-                                                            toast.error(format!("Could not reconcile the exchanges: {error}"));
-                                                        }
+                "exchanges"
+            },
+        )
+    };
+    let total = match &state {
+        Some(Ok(data)) => Some(data.page.total),
+        _ => None,
+    };
+    let content = rsx! {
+        div { class: "md3-table-container",
+            table { class: "md3-table md3-exchanges-table",
+                thead {
+                    tr {
+                        TableSelectionHeader {
+                            all_selected,
+                            indeterminate: selection.some_selected(&page_ids) && !all_selected,
+                            select_all_label: "Select all exchanges on this page".to_string(),
+                            disabled: page_ids.is_empty(),
+                            on_toggle_all: move |checked| {
+                                selection.set_many(&selectable_ids, checked);
+                            },
+                            div { class: "md3-table-actions",
+                                button {
+                                    r#type: "button",
+                                    class: "md3-icon-button",
+                                    disabled: selection.is_empty() || *reconciling.read() || !reconciling_ids.read().is_empty(),
+                                    title: "{reconcile_action_label}",
+                                    aria_label: "{reconcile_action_label}",
+                                    onclick: move |_| {
+                                        let ids = selection.selected_ids();
+                                        if ids.is_empty() {
+                                            return;
+                                        }
+                                        reconciling.set(true);
+                                        spawn(async move {
+                                            match reconcile_exchange_accounts_api(ids).await {
+                                                Ok(summary) => {
+                                                    let (kind, message) = reconcile_batch_summary_toast(&summary);
+                                                    toast.show(kind, message);
+                                                    if summary.failed.is_empty() {
+                                                        selection.clear();
                                                     }
-                                                    reconciling.set(false);
-                                                    list.restart();
-                                                });
-                                            },
-                                            if *reconciling.read() {
-                                                "…"
-                                            } else {
-                                                Icon {
-                                                    name: IconName::Sync,
-                                                    size: 20,
+                                                }
+                                                Err(error) => {
+                                                    toast.error(format!("Could not reconcile the exchanges: {error}"));
                                                 }
                                             }
-                                        }
-                                        button {
-                                            r#type: "button",
-                                            class: "md3-icon-button md3-icon-button-danger",
-                                            disabled: selection.is_empty() || * reconciling.read() ||
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    any_row_reconciling,
-                                            title: "{delete_action_label}",
-                                            aria_label: "{delete_action_label}",
-                                            onclick: move |_| {
-                                                let snapshot = selection.snapshot();
-                                                let accounts = rows_for_bulk_delete
-                                                    .iter()
-                                                    .filter(|row| snapshot.contains(&row.id))
-                                                    .cloned()
-                                                    .collect::<Vec<_>>();
-                                                if accounts.is_empty() {
-                                                    return;
-                                                }
-                                                if confirm_destructive {
-                                                    delete_target.set(Some(accounts));
-                                                } else {
-                                                    remove_exchanges(toast, list, selection, accounts);
-                                                }
-                                            },
-                                            Icon {
-                                                name: IconName::Delete,
-                                                size: 20,
-                                            }
-                                        }
+                                            reconciling.set(false);
+                                            list.restart();
+                                        });
+                                    },
+                                    if *reconciling.read() {
+                                        "…"
+                                    } else {
+                                        Icon { name: IconName::Sync, size: 20 }
                                     }
                                 }
-                                SortableHeader {
-                                    label: "Account".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .direction_for("name"),
-                                    on_sort: move |_| {
-                                        table.sort("name", SortDirection::Asc);
-                                        selection.clear();
+                                button {
+                                    r#type: "button",
+                                    class: "md3-icon-button md3-icon-button-danger",
+                                    disabled: selection.is_empty() || *reconciling.read() || !reconciling_ids.read().is_empty(),
+                                    title: "{delete_action_label}",
+                                    aria_label: "{delete_action_label}",
+                                    onclick: move |_| {
+                                        let snapshot = selection.snapshot();
+                                        let accounts = rows_for_bulk_delete
+                                            .iter()
+                                            .filter(|row| snapshot.contains(&row.id))
+                                            .cloned()
+                                            .collect::<Vec<_>>();
+                                        if accounts.is_empty() {
+                                            return;
+                                        }
+                                        if confirm_destructive {
+                                            delete_target.set(Some(accounts));
+                                        } else {
+                                            remove_exchanges(toast, list, selection, accounts);
+                                        }
                                     },
-                                }
-                                th { "Provider" }
-                                SortableHeader {
-                                    label: "Txs".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .direction_for("txs"),
-                                    on_sort: move |_| {
-                                        table.sort("txs", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "On-chain Txs".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .direction_for("onchain"),
-                                    on_sort: move |_| {
-                                        table.sort("onchain", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "First Transaction".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .direction_for("first_tx"),
-                                    on_sort: move |_| {
-                                        table.sort("first_tx", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "Last Transaction".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .direction_for("last_tx"),
-                                    on_sort: move |_| {
-                                        table.sort("last_tx", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "Last Modification".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .direction_for("last_modified"),
-                                    on_sort: move |_| {
-                                        table.sort("last_modified", SortDirection::Desc);
-                                        selection.clear();
-                                    },
+                                    Icon { name: IconName::Delete, size: 20 }
                                 }
                             }
                         }
-                        tbody {
-                            for row in &items {
+                        SortableHeader {
+                            label: "Account".to_string(),
+                            active_direction: table.direction_for("name"),
+                            on_sort: move |_| {
+                                table.sort("name", SortDirection::Asc);
+                                selection.clear();
+                            },
+                        }
+                        th { "Provider" }
+                        SortableHeader {
+                            label: "Txs".to_string(),
+                            active_direction: table.direction_for("txs"),
+                            on_sort: move |_| {
+                                table.sort("txs", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "On-chain Txs".to_string(),
+                            active_direction: table.direction_for("onchain"),
+                            on_sort: move |_| {
+                                table.sort("onchain", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "First Transaction".to_string(),
+                            active_direction: table.direction_for("first_tx"),
+                            on_sort: move |_| {
+                                table.sort("first_tx", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "Last Transaction".to_string(),
+                            active_direction: table.direction_for("last_tx"),
+                            on_sort: move |_| {
+                                table.sort("last_tx", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "Last Modification".to_string(),
+                            active_direction: table.direction_for("last_modified"),
+                            on_sort: move |_| {
+                                table.sort("last_modified", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                    }
+                }
+                tbody {
+                    match &state {
+                        None => rsx! {
+                            TableMessageRow { colspan: 8, message: "Loading exchanges...".to_string() }
+                        },
+                        Some(Err(error)) => rsx! {
+                            TableMessageRow {
+                                colspan: 8,
+                                message: format!("Error loading exchanges: {error}"),
+                                retry: Some(EventHandler::new(move |_| list.restart())),
+                            }
+                        },
+                        Some(Ok(data)) if data.page.items.is_empty() => rsx! {
+                            TableMessageRow {
+                                colspan: 8,
+                                message: "No exchange accounts with ledger rows yet. Use Import Data to import a CSV export.".to_string(),
+                                retry: Some(EventHandler::new(move |_| list.restart())),
+                            }
+                        },
+                        Some(Ok(data)) => rsx! {
+                            for row in &data.page.items {
                                 {
                                     let view_row = row.clone();
                                     let edit_row = row.clone();
                                     let delete_row = row.clone();
                                     let reconcile_id = row.id;
-                                    let row_reconciling = reconciling_snapshot
-                                        .get(&row.id)
-                                        .copied()
-                                        .unwrap_or(false);
+                                    let row_reconciling = reconciling_ids.read().get(&row.id).copied().unwrap_or(false);
                                     let row_selected = selected_snapshot.contains(&row.id);
                                     let first = row
                                         .first_tx_time
@@ -285,11 +271,10 @@ pub fn Exchanges() -> Element {
                                         tr {
                                             class: if row_selected { "md3-exchange-row md3-table-row-selected" } else { "md3-exchange-row" },
                                             onclick: move |_| {
-                                                navigator
-                                                    .push(Route::ExchangeAccountDetail {
-                                                        account_id: view_row.id,
-                                                        transaction_id: None,
-                                                    });
+                                                navigator.push(Route::ExchangeAccountDetail {
+                                                    account_id: view_row.id,
+                                                    transaction_id: None,
+                                                });
                                             },
                                             TableSelectionCell {
                                                 checked: row_selected,
@@ -306,8 +291,7 @@ pub fn Exchanges() -> Element {
                                                         class: "md3-icon-button",
                                                         title: if row_reconciling { "Reconciling..." } else { "Run reconciliation" },
                                                         aria_label: if row_reconciling { "Reconciling exchange" } else { "Run reconciliation for this exchange" },
-                                                        disabled: row_reconciling || *
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        reconciling.read(),
+                                                        disabled: row_reconciling || *reconciling.read(),
                                                         onclick: move |event| {
                                                             event.stop_propagation();
                                                             start_row_reconcile(reconciling_ids, toast, list, reconcile_id);
@@ -340,18 +324,15 @@ pub fn Exchanges() -> Element {
                                                         aria_label: "Edit exchange",
                                                         onclick: move |event| {
                                                             event.stop_propagation();
-                                                            edit_target
-                                                                .set(
-                                                                    Some(ExchangeAccount {
-                                                                        id: edit_row.id,
-                                                                        name: edit_row.name.clone(),
-                                                                        provider_id: edit_row.provider_id,
-                                                                        provider_name: edit_row.provider_name.clone(),
-                                                                        created_at: 0,
-                                                                        last_imported_at: None,
-                                                                        last_modified_at: edit_row.last_modified_at,
-                                                                    }),
-                                                                );
+                                                            edit_target.set(Some(ExchangeAccount {
+                                                                id: edit_row.id,
+                                                                name: edit_row.name.clone(),
+                                                                provider_id: edit_row.provider_id,
+                                                                provider_name: edit_row.provider_name.clone(),
+                                                                created_at: 0,
+                                                                last_imported_at: None,
+                                                                last_modified_at: edit_row.last_modified_at,
+                                                            }));
                                                         },
                                                         Icon { name: IconName::Edit, size: 20 }
                                                     }
@@ -364,11 +345,10 @@ pub fn Exchanges() -> Element {
                                                     aria_label: "Open {row.name}",
                                                     onclick: move |event| {
                                                         event.stop_propagation();
-                                                        navigator
-                                                            .push(Route::ExchangeAccountDetail {
-                                                                account_id: view_row.id,
-                                                                transaction_id: None,
-                                                            });
+                                                        navigator.push(Route::ExchangeAccountDetail {
+                                                            account_id: view_row.id,
+                                                            transaction_id: None,
+                                                        });
                                                     },
                                                     strong { "{row.name}" }
                                                 }
@@ -400,18 +380,20 @@ pub fn Exchanges() -> Element {
                                     }
                                 }
                             }
-                        }
+                        },
                     }
                 }
-                TablePagination {
-                    page: table.page(),
-                    page_size: DEFAULT_PAGE_SIZE,
-                    total,
-                    on_page: move |next| {
-                        table.page.set(next);
-                        selection.clear();
-                    },
-                }
+            }
+        }
+        if let Some(total) = total {
+            TablePagination {
+                page: table.page(),
+                page_size: DEFAULT_PAGE_SIZE,
+                total,
+                on_page: move |next| {
+                    table.page.set(next);
+                    selection.clear();
+                },
             }
         }
     };

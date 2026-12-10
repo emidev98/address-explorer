@@ -10,8 +10,8 @@ use crate::components::{
     use_interface_settings, use_table_selection, use_table_state, use_toast, BadgeSize,
     CatalogCategoriesDialog, CatalogDeleteDialog, CatalogImportDialog, CatalogTypeDialog, Icon,
     IconName, ImportAddressDialog, ImportAddressOwner, Kpi, PageHeader, ProviderBadge,
-    SortableHeader, TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader,
-    Toast,
+    SortableHeader, TableMessageRow, TablePagination, TableSelection, TableSelectionCell,
+    TableSelectionHeader, Toast,
 };
 use crate::domain::address::AddressImportResult;
 use crate::domain::catalog::{
@@ -125,125 +125,120 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
             );
         }
     };
-    let content = match &state {
-        None => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant",
-                    "Loading {kind.plural_label()}..."
-                }
-            }
-        }
-        Some(Err(error)) => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant",
-                    "Error loading {kind.plural_label()}: {error}"
-                }
-            }
-        }
-        Some(Ok(_)) if items.is_empty() => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant",
-                    "No {kind.plural_label()} yet. Create one or import a CSV."
-                }
-            }
-        }
-        Some(Ok(data)) => {
-            let total = data.page.total;
-            let selectable_ids = page_ids.clone();
-            let table = rsx! {
-                div { class: "md3-table-container",
-                    table { class: "md3-table md3-catalog-table",
-                        thead {
-                            tr {
-                                TableSelectionHeader {
-                                    all_selected,
-                                    indeterminate: selection.some_selected(& page_ids) && !
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                all_selected,
-                                    select_all_label: "Select all types on this page"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
-                                    disabled: page_ids.is_empty(),
-                                    on_toggle_all: move |checked| {
-                                        selection.set_many(&selectable_ids, checked);
-                                    },
-                                    button {
-                                        r#type: "button",
-                                        class: "md3-icon-button md3-icon-button-danger",
-                                        disabled: selection.is_empty(),
-                                        title: "{delete_action_label}",
-                                        aria_label: "{delete_action_label}",
-                                        onclick: move |_| {
-                                            let ids = selection.selected_ids();
-                                            if ids.is_empty() {
-                                                return;
-                                            }
-                                            let count = ids.len();
-                                            let title = format!(
-                                                "Delete {count} selected {}",
-                                                if count == 1 { kind.singular_label() } else { kind.plural_label() },
-                                            );
-                                            start_delete(
-                                                kind,
-                                                ids,
-                                                title,
-                                                confirm_destructive,
-                                                toast,
-                                                delete_request,
-                                                list,
-                                                categories,
-                                                selection,
-                                                deleting,
-                                            );
-                                        },
-                                        Icon { name: IconName::Delete, size: 20 }
+    let total = match &state {
+        Some(Ok(data)) => Some(data.page.total),
+        _ => None,
+    };
+    let colspan = if kind == CatalogKind::Wallet { 7 } else { 6 };
+    let content = rsx! {
+        div { class: "md3-table-container",
+            table { class: "md3-table md3-catalog-table",
+                thead {
+                    tr {
+                        TableSelectionHeader {
+                            all_selected,
+                            indeterminate: selection.some_selected(&page_ids) && !all_selected,
+                            select_all_label: "Select all types on this page".to_string(),
+                            disabled: page_ids.is_empty(),
+                            on_toggle_all: move |checked| {
+                                selection.set_many(&page_ids, checked);
+                            },
+                            button {
+                                r#type: "button",
+                                class: "md3-icon-button md3-icon-button-danger",
+                                disabled: selection.is_empty(),
+                                title: "{delete_action_label}",
+                                aria_label: "{delete_action_label}",
+                                onclick: move |_| {
+                                    let ids = selection.selected_ids();
+                                    if ids.is_empty() {
+                                        return;
                                     }
-                                }
-                                SortableHeader {
-                                    label: "Name"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
-                                    active_direction: table.direction_for("name"),
-                                    on_sort: move |_| {
-                                        table.sort("name", SortDirection::Asc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "Category".to_string(),
-                                    active_direction: table.direction_for("category"),
-                                    on_sort: move |_| {
-                                        table.sort("category", SortDirection::Asc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "Custody".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("custody"),
-                                    on_sort: move |_| {
-                                        table.sort("custody", SortDirection::Asc);
-                                        selection.clear();
-                                    },
-                                }
-                                if kind == CatalogKind::Wallet {
-                                    SortableHeader {
-                                        label: "Platform".to_string(),
-                                        active_direction: table.direction_for("platform"),
-                                        on_sort: move |_| {
-                                            table.sort("platform", SortDirection::Asc);
-                                            selection.clear();
-                                        },
-                                    }
-                                }
-                                SortableHeader {
-                                    label: "Addresses".to_string(),
-                                    active_direction: table.direction_for("addresses"),
-                                    on_sort: move |_| {
-                                        table.sort("addresses", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
+                                    let count = ids.len();
+                                    let title = format!(
+                                        "Delete {count} selected {}",
+                                        if count == 1 { kind.singular_label() } else { kind.plural_label() },
+                                    );
+                                    start_delete(
+                                        kind,
+                                        ids,
+                                        title,
+                                        confirm_destructive,
+                                        toast,
+                                        delete_request,
+                                        list,
+                                        categories,
+                                        selection,
+                                        deleting,
+                                    );
+                                },
+                                Icon { name: IconName::Delete, size: 20 }
                             }
                         }
-                        tbody {
+                        SortableHeader {
+                            label: "Name".to_string(),
+                            active_direction: table.direction_for("name"),
+                            on_sort: move |_| {
+                                table.sort("name", SortDirection::Asc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "Category".to_string(),
+                            active_direction: table.direction_for("category"),
+                            on_sort: move |_| {
+                                table.sort("category", SortDirection::Asc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "Custody".to_string(),
+                            active_direction: table.direction_for("custody"),
+                            on_sort: move |_| {
+                                table.sort("custody", SortDirection::Asc);
+                                selection.clear();
+                            },
+                        }
+                        if kind == CatalogKind::Wallet {
+                            SortableHeader {
+                                label: "Platform".to_string(),
+                                active_direction: table.direction_for("platform"),
+                                on_sort: move |_| {
+                                    table.sort("platform", SortDirection::Asc);
+                                    selection.clear();
+                                },
+                            }
+                        }
+                        SortableHeader {
+                            label: "Addresses".to_string(),
+                            active_direction: table.direction_for("addresses"),
+                            on_sort: move |_| {
+                                table.sort("addresses", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                    }
+                }
+                tbody {
+                    match &state {
+                        None => rsx! {
+                            TableMessageRow { colspan, message: format!("Loading {}...", kind.plural_label()) }
+                        },
+                        Some(Err(error)) => rsx! {
+                            TableMessageRow {
+                                colspan,
+                                message: format!("Error loading {}: {error}", kind.plural_label()),
+                                retry: Some(EventHandler::new(move |_| list.restart())),
+                            }
+                        },
+                        Some(Ok(_)) if items.is_empty() => rsx! {
+                            TableMessageRow {
+                                colspan,
+                                message: format!("No {} yet. Create one or import a CSV.", kind.plural_label()),
+                                retry: Some(EventHandler::new(move |_| list.restart())),
+                            }
+                        },
+                        Some(Ok(_)) => rsx! {
                             for row in &items {
                                 {
                                     let row_id = row.id;
@@ -267,43 +262,10 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                             TableSelectionCell {
                                                 checked: row_checked,
                                                 label: format!("Select {row_name}"),
-                                                on_change: move |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                checked | selection.set(row_id, checked),
+                                                on_change: move |checked| selection.set(row_id, checked),
                                             }
                                             td {
                                                 div { class: "md3-table-actions",
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "md3-icon-button md3-icon-button-danger",
-                                                        title: "Delete {row_name}",
-                                                        aria_label: "Delete {row_name}",
-                                                        onclick: move |_| {
-                                                            start_delete(
-                                                                kind,
-                                                                vec![row_id],
-                                                                title.clone(),
-                                                                confirm_destructive,
-                                                                toast,
-                                                                delete_request,
-                                                                list,
-                                                                categories,
-                                                                selection,
-                                                                deleting,
-                                                            );
-                                                        },
-                                                        Icon { name: IconName::Delete, size: 20 }
-                                                    }
-                                                    button {
-                                                        r#type: "button",
-                                                        class: "md3-icon-button",
-                                                        title: "Edit {row_name}",
-                                                        aria_label: "Edit {row_name}",
-                                                        onclick: move |_| {
-                                                            edit_target.set(Some(edit_row.clone()));
-                                                            show_type_dialog.set(true);
-                                                        },
-                                                        Icon { name: IconName::Edit, size: 20 }
-                                                    }
                                                     button {
                                                         r#type: "button",
                                                         class: "md3-icon-button",
@@ -327,6 +289,42 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                                             });
                                                         },
                                                         Icon { name: IconName::Addresses, size: 20 }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "md3-icon-button",
+                                                        title: "Edit",
+                                                        aria_label: "Edit {row_name}",
+                                                        onclick: {
+                                                            let row = edit_row.clone();
+                                                            move |_| {
+                                                                edit_target.set(Some(row.clone()));
+                                                                show_type_dialog.set(true);
+                                                            }
+                                                        },
+                                                        Icon { name: IconName::Edit, size: 20 }
+                                                    }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "md3-icon-button md3-icon-button-danger",
+                                                        title: "{title}",
+                                                        aria_label: "{title}",
+                                                        onclick: move |_| {
+                                                            let ids = vec![row_id];
+                                                            start_delete(
+                                                                kind,
+                                                                ids,
+                                                                title.clone(),
+                                                                confirm_destructive,
+                                                                toast,
+                                                                delete_request,
+                                                                list,
+                                                                categories,
+                                                                selection,
+                                                                deleting,
+                                                            );
+                                                        },
+                                                        Icon { name: IconName::Delete, size: 20 }
                                                     }
                                                 }
                                             }
@@ -359,21 +357,20 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                     }
                                 }
                             }
-                        }
+                        },
                     }
                 }
-                TablePagination {
-                    page: table.page(),
-                    page_size: DEFAULT_PAGE_SIZE,
-                    total,
-                    on_page: move |next| {
-                        table.page.set(next);
-                        selection.clear();
-                    },
-                }
-            };
-            rsx! {
-                {table}
+            }
+        }
+        if let Some(total) = total {
+            TablePagination {
+                page: table.page(),
+                page_size: DEFAULT_PAGE_SIZE,
+                total,
+                on_page: move |next| {
+                    table.page.set(next);
+                    selection.clear();
+                },
             }
         }
     };
