@@ -417,13 +417,29 @@ select.md3-input option {
     color: inherit;
 }
 
-/* Address cell of the addresses table: copy action next to the shortened
-   address, kept on one line. */
-.md3-table-copy {
-    display: flex;
-    align-items: center;
-    gap: 0.25rem;
+/* Address cell of the addresses table: the shortened address is the copy
+   action, filling the cell while staying on one line. */
+.md3-table-copy-address {
+    display: block;
+    margin: -0.7rem -0.8rem;
+    padding: 0.7rem 0.8rem;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    text-align: start;
     white-space: nowrap;
+    cursor: pointer;
+}
+
+.md3-table-copy-address:hover {
+    text-decoration: underline;
+}
+
+.md3-table-copy-address:focus-visible {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: -2px;
+    border-radius: var(--radius-md3-sm);
 }
 
 /* Hover card of the historical prices table: the row's info button reveals

@@ -1,23 +1,25 @@
 use crate::api::addresses::{addresses_overview_api, delete_addresses_api, validate_address_api};
-use crate::api::prices::price_series_api;
+use crate::api::prices::{price_series_api, sync_prices_api};
 use crate::api::settings::save_addresses_chart_view_api;
 use crate::api::transactions::{sync_address_transactions_api, sync_addresses_transactions_api};
 use crate::components::format::{format_address, format_btc, format_fiat};
 use crate::components::{
-    import_result_toast, read_clipboard_text, use_fiat_currency, use_interface_settings,
-    use_latest_price, use_table_selection, use_table_state, use_toast, write_clipboard_text,
-    AddressEditData, BadgeSize, BalanceKpi, ConfirmDialog, HoldingSlice, HoldingsDistributionChart,
-    Icon, IconName, ImportAddressDialog, ImportAddressDialogMode, Kpi, PageHeader, PriceTrendChart,
-    ProviderBadge, SortableHeader, SyncPricesDialog, TablePagination, TableSelection,
+    default_price_range, import_result_toast, read_clipboard_text, sync_outcome, use_fiat_currency,
+    use_interface_settings, use_latest_price, use_table_selection, use_table_state, use_toast,
+    write_clipboard_text, AddressEditData, BadgeSize, BalanceKpi, ConfirmDialog, HoldingSlice,
+    HoldingsDistributionChart, Icon, IconName, ImportAddressDialog, ImportAddressDialogMode, Kpi,
+    PageHeader, PriceTrendChart, ProviderBadge, SortableHeader, TablePagination, TableSelection,
     TableSelectionCell, TableSelectionHeader, Toast, ToastKind,
 };
 use crate::domain::address::{
     AddressActivityDetail, AddressImportResult, AddressOverview, AddressOverviewItem,
     AddressOverviewQuery, AddressScope, AddressScopeFilter, StoredAddress,
 };
-use crate::domain::civil_time::{format_datetime, now_epoch_seconds, start_of_day};
+use crate::domain::civil_time::{
+    format_datetime, format_day_month_datetime, now_epoch_seconds, start_of_day,
+};
 use crate::domain::interface_settings::AddressesChartView;
-use crate::domain::price::{sats_to_fiat, PriceSyncSummary};
+use crate::domain::price::{sats_to_fiat, Price, PriceSeries, SyncGranularity};
 use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
 use crate::domain::transaction::{TransactionSyncBatchSummary, TransactionSyncSummary};
 use dioxus::prelude::*;
@@ -44,7 +46,6 @@ pub fn Addresses() -> Element {
     let mut scope_filter = use_signal(AddressScopeFilter::default);
     let mut chart_view_saving = use_signal(|| false);
     let mut activity_window = use_signal(|| (0_i64, 0_i64));
-    let mut sync_prices_open = use_signal(|| false);
     let interface_settings = use_interface_settings();
     let confirm_destructive = interface_settings.get().confirm_destructive_actions;
     let fiat = use_fiat_currency();
@@ -58,7 +59,7 @@ pub fn Addresses() -> Element {
         .await
         .map_err(|err| err.to_string())
     });
-    let mut latest_price_resource = use_latest_price();
+    let latest_price_resource = use_latest_price();
     use_effect(move || {
         if interface_settings.get().addresses_chart_view != AddressesChartView::Activity {
             return;
@@ -86,8 +87,9 @@ pub fn Addresses() -> Element {
     let loading = overview_state.is_none();
     let overview_ready = matches!(&overview_state, Some(Ok(_)));
     let symbol = fiat.code();
+    let tooltip_symbol = symbol.clone();
     let symbol_for_series = symbol.clone();
-    let mut price_series = use_resource(move || {
+    let price_series = use_resource(move || {
         let open = interface_settings.get().addresses_chart_view == AddressesChartView::Activity;
         let (from_time, to_time) = activity_window();
         let symbol = symbol_for_series.clone();
@@ -216,10 +218,10 @@ pub fn Addresses() -> Element {
                                 TableSelectionHeader {
                                     all_selected,
                                     indeterminate: selection
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .some_selected(& page_ids) && ! all_selected,
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .some_selected(& page_ids) && ! all_selected,
                                     select_all_label: "Select all addresses on this page".to_string(),
                                     disabled: page_ids
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .is_empty(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .is_empty(),
                                     on_toggle_all: move |checked| {
                                         selection.set_many(&selectable_ids, checked);
                                     },
@@ -228,7 +230,7 @@ pub fn Addresses() -> Element {
                                             r#type: "button",
                                             class: "md3-icon-button",
                                             disabled: selection
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .is_empty() || sync_busy,
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .is_empty() || sync_busy,
                                             title: "{bulk_sync_action_label}",
                                             aria_label: "{bulk_sync_action_label}",
                                             onclick: move |_| {
@@ -255,7 +257,7 @@ pub fn Addresses() -> Element {
                                             r#type: "button",
                                             class: "md3-icon-button md3-icon-button-danger",
                                             disabled: selection.is_empty()
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                || sync_busy,
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        || sync_busy,
                                             title: "{delete_action_label}",
                                             aria_label: "{delete_action_label}",
                                             onclick: move |_| {
@@ -278,7 +280,7 @@ pub fn Addresses() -> Element {
                                 }
                                 SortableHeader {
                                     label: "Address"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
                                     active_direction: table.direction_for("address"),
                                     on_sort: move |_| {
                                         table.sort("address", SortDirection::Asc);
@@ -331,7 +333,7 @@ pub fn Addresses() -> Element {
                                     },
                                 }
                                 SortableHeader {
-                                    label: "Spendable Balance".to_string(),
+                                    label: "Balance".to_string(),
                                     active_direction: table.direction_for("balance"),
                                     on_sort: move |_| {
                                         table.sort("balance", SortDirection::Desc);
@@ -339,7 +341,7 @@ pub fn Addresses() -> Element {
                                     },
                                 }
                                 SortableHeader {
-                                    label: "Current Price".to_string(),
+                                    label: "Price".to_string(),
                                     active_direction: table.direction_for("price"),
                                     on_sort: move |_| {
                                         table.sort("price", SortDirection::Desc);
@@ -349,7 +351,7 @@ pub fn Addresses() -> Element {
                                 SortableHeader {
                                     label: "First Transaction".to_string(),
                                     active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("first_tx"),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .direction_for("first_tx"),
                                     on_sort: move |_| {
                                         table.sort("first_tx", SortDirection::Desc);
                                         selection.clear();
@@ -358,7 +360,7 @@ pub fn Addresses() -> Element {
                                 SortableHeader {
                                     label: "Last Transaction".to_string(),
                                     active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("last_tx"),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .direction_for("last_tx"),
                                     on_sort: move |_| {
                                         table.sort("last_tx", SortDirection::Desc);
                                         selection.clear();
@@ -393,11 +395,11 @@ pub fn Addresses() -> Element {
                                             .unwrap_or_else(|| "-".to_string());
                                         let first_tx = row
                                             .first_tx_time
-                                            .map(format_datetime)
+                                            .map(format_day_month_datetime)
                                             .unwrap_or_else(|| "-".to_string());
                                         let last_tx = row
                                             .last_tx_time
-                                            .map(format_datetime)
+                                            .map(format_day_month_datetime)
                                             .unwrap_or_else(|| "-".to_string());
                                         let sync_state = sync_states
                                             .read()
@@ -415,7 +417,7 @@ pub fn Addresses() -> Element {
                                                 TableSelectionCell {
                                                     checked: row_selected,
                                                     label: format!("Select {}", format_address(&
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                selection_address)),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        selection_address)),
                                                     on_change: move |checked| {
                                                         selection.set(selection_address.clone(), checked);
                                                     },
@@ -484,18 +486,15 @@ pub fn Addresses() -> Element {
                                                     }
                                                 }
                                                 td {
-                                                    div { class: "md3-table-copy",
-                                                        button {
-                                                            r#type: "button",
-                                                            class: "md3-icon-button",
-                                                            title: "Copy address",
-                                                            aria_label: "Copy address",
-                                                            onclick: move |_| {
-                                                                copy_address(toast, copy_target.clone());
-                                                            },
-                                                            Icon { name: IconName::Copy, size: 20 }
-                                                        }
-                                                        span { "{short_address}" }
+                                                    button {
+                                                        r#type: "button",
+                                                        class: "md3-table-copy-address",
+                                                        title: "Copy address",
+                                                        aria_label: format!("Copy address {short_address}"),
+                                                        onclick: move |_| {
+                                                            copy_address(toast, copy_target.clone());
+                                                        },
+                                                        "{short_address}"
                                                     }
                                                 }
                                                 td { "{label}" }
@@ -621,7 +620,9 @@ pub fn Addresses() -> Element {
                                         button {
                                             r#type: "button",
                                             class: "md3-button-text",
-                                            onclick: move |_| sync_prices_open.set(true),
+                                            onclick: move |_| {
+                                                start_price_sync(toast, latest_price_resource, price_series, tooltip_symbol.clone())
+                                            },
                                             "Sync prices"
                                         }
                                     }
@@ -727,23 +728,8 @@ pub fn Addresses() -> Element {
                     }
                 }
             }
-            if sync_prices_open() {
-                SyncPricesDialog {
-                    on_close: move |_| sync_prices_open.set(false),
-                    on_synced: move |summary: PriceSyncSummary| {
-                        let mut rows = summary.daily_stored + summary.granular_stored;
-                        if let Some(conversion) = &summary.conversion {
-                            rows += conversion.stored;
-                        }
-                        sync_prices_open.set(false);
-                        toast.success(format!("Synced {rows} price rows for {}.", summary.symbol));
-                        latest_price_resource.restart();
-                        price_series.restart();
-                    },
-                }
-            }
             { table_content
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        }
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                }
             if show_import_dialog() {
                 ImportAddressDialog {
                     clipboard_text,
@@ -823,7 +809,7 @@ pub fn Addresses() -> Element {
                             confirm_text: "Yes, remove".to_string(),
                             cancel_text: "Cancel".to_string(),
                             on_cancel: move |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        _ | addresses_to_remove.set(None),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                _ | addresses_to_remove.set(None),
                             on_confirm: move |_| {
                                 if let Some(addresses) = addresses_to_remove() {
                                     remove_addresses(toast, selection, addresses_to_remove, overview, addresses);
@@ -1012,6 +998,40 @@ fn start_transaction_sync(
             .write()
             .insert(address, SyncState { loading: false });
         overview.restart();
+    });
+}
+/// Start the default price sync from the stale-price tooltip.
+///
+/// This is the request the Sync Prices dialog starts with its defaults: the
+/// display currency, automatic granularity, and the full history through
+/// today. Both price resources refresh whatever the outcome because the run
+/// stores what it can; repeat clicks are safe because the endpoint never
+/// overwrites existing rows.
+fn start_price_sync(
+    mut toast: Toast,
+    mut latest_price: Resource<Option<Price>>,
+    mut price_series: Resource<Result<Option<PriceSeries>, String>>,
+    symbol: String,
+) {
+    let (from_day, to_day) = default_price_range();
+    let requested_symbol = symbol.clone();
+    spawn(async move {
+        match sync_prices_api(
+            requested_symbol,
+            from_day.epoch_start(),
+            to_day.epoch_end(),
+            SyncGranularity::default(),
+        )
+        .await
+        {
+            Ok(summary) => {
+                let (kind, message) = sync_outcome(&summary);
+                toast.show(kind, message);
+            }
+            Err(error) => toast.error(format!("Could not sync the {symbol} prices: {error}")),
+        }
+        latest_price.restart();
+        price_series.restart();
     });
 }
 /// Prepend the context of an edit-triggered sync to its result message.
