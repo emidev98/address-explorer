@@ -1,6 +1,13 @@
 use crate::clients::mempool::bitcoin::types::{Channel, NetworkStats, Node, NodeStats};
 use crate::clients::mempool::error::MempoolError;
 use crate::clients::mempool::http::HttpClient;
+use serde::Serialize;
+#[derive(Serialize)]
+struct ChannelsQuery<'a> {
+    public_key: &'a str,
+    status: &'a str,
+    index: i64,
+}
 #[derive(Clone)]
 pub struct Lightning {
     http: HttpClient,
@@ -65,11 +72,10 @@ impl Lightning {
     ) -> Result<Vec<serde_json::Value>, MempoolError> {
         let query = tx_ids
             .iter()
-            .map(|id| format!("txId[]={}", id))
-            .collect::<Vec<_>>()
-            .join("&");
+            .map(|id| ("txId[]", id.clone()))
+            .collect::<Vec<_>>();
         self.http
-            .get(&format!("/v1/lightning/channels/txids?{}", query))
+            .get_query_pairs("/v1/lightning/channels/txids", &query)
             .await
     }
     pub async fn get_channels_from_node_public_key(
@@ -79,12 +85,12 @@ impl Lightning {
         index: Option<i64>,
     ) -> Result<Vec<Channel>, MempoolError> {
         let idx = index.unwrap_or(0);
-        self.http
-            .get(&format!(
-                "/v1/lightning/channels?public_key={}&status={}&index={}",
-                public_key, status, idx,
-            ))
-            .await
+        let query = ChannelsQuery {
+            public_key,
+            status,
+            index: idx,
+        };
+        self.http.get_query("/v1/lightning/channels", &query).await
     }
     pub async fn get_channels_geodata(&self) -> Result<serde_json::Value, MempoolError> {
         self.http.get("/v1/lightning/channels-geo").await
@@ -96,5 +102,22 @@ impl Lightning {
         self.http
             .get(&format!("/v1/lightning/channels-geo/{}", public_key))
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn txids_serialize_as_repeated_array_keys() {
+        let txids = vec!["a".to_string(), "b".to_string()];
+        let query = txids
+            .iter()
+            .map(|id| ("txId[]", id.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            serde_urlencoded::to_string(&query).unwrap(), // allow-unwrap: test setup.
+            "txId%5B%5D=a&txId%5B%5D=b"
+        );
     }
 }
