@@ -4,6 +4,7 @@
 //! query parameters are serialized through `ClientRequest`, bodies are JSON
 //! objects keyed by argument name, successful responses are plain JSON, and
 //! errors use the `{ message, code, data }` envelope.
+use crate::clients::response::read_limited;
 use crate::domain::health::Health;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::domain::health::{API_VERSION, API_VERSION_HEADER};
@@ -86,6 +87,30 @@ struct RemoteErrorPayload {
     data: Option<Value>,
 }
 
+/// Largest response accepted for the call budget: backup transfers use the
+/// request cap, ordinary calls the policy response cap.
+fn response_cap(timeout: Duration) -> usize {
+    #[cfg(feature = "server")]
+    {
+        let settings = crate::security::policy::current();
+        if timeout >= DATA_TRANSFER_TIMEOUT {
+            settings.max_backup_request_bytes() as usize
+        } else {
+            settings.external_response_max_bytes as usize
+        }
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        // The browser has no security settings module; mirror the compiled
+        // default cap while leaving room for base64 backup growth.
+        const WEB_BACKUP_RESPONSE_BYTES: usize = 192 * 1024 * 1024;
+        if timeout >= DATA_TRANSFER_TIMEOUT {
+            WEB_BACKUP_RESPONSE_BYTES
+        } else {
+            crate::clients::response::DEFAULT_MAX_RESPONSE_BYTES
+        }
+    }
+}
 /// Translate a non-success response into the shared server-function error.
 fn remote_error(path: &str, status: reqwest::StatusCode, bytes: &[u8]) -> ServerFnError {
     match serde_json::from_slice::<RemoteErrorPayload>(bytes) {
@@ -155,9 +180,9 @@ where
         ServerFnError::Request(dioxus::fullstack::reqwest_error_to_request_error(error))
     })?;
     let status = response.status();
-    let bytes = response.bytes().await.map_err(|error| {
-        ServerFnError::Request(dioxus::fullstack::reqwest_error_to_request_error(error))
-    })?;
+    let bytes = read_limited(response, response_cap(timeout))
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
         crate::backend::clear_session_token();
     }
@@ -266,9 +291,11 @@ where
         ))
     })?;
     let status = response.status();
-    let bytes = response.bytes().await.map_err(|error| {
-        ServerFnError::new(format!("Could not read the remote response: {error}"))
-    })?;
+    let bytes = read_limited(response, response_cap(timeout))
+        .await
+        .map_err(|error| {
+            ServerFnError::new(format!("Could not read the remote response: {error}"))
+        })?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
         crate::backend::clear_session_token();
     }
