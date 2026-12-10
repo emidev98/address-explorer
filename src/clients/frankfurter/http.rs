@@ -44,14 +44,17 @@ impl HttpClient {
         let request = self.client()?.get(self.url(path));
         self.request_json(request).await
     }
-    /// GET with URL-encoded query parameter pairs; a pair with an empty or
-    /// unset value simply must not be included by the caller.
-    pub async fn get_query<T: DeserializeOwned>(
+    /// GET with a serialized query value; absent fields are skipped by the
+    /// query struct.
+    pub async fn get_query<T: DeserializeOwned, Q>(
         &self,
         path: &str,
-        params: &[(&'static str, String)],
-    ) -> Result<T, FrankfurterError> {
-        let request = self.client()?.get(self.url(path)).query(params);
+        query: &Q,
+    ) -> Result<T, FrankfurterError>
+    where
+        Q: serde::Serialize + ?Sized,
+    {
+        let request = self.client()?.get(self.url(path)).query(query);
         self.request_json(request).await
     }
     pub async fn get_text(&self, path: &str) -> Result<String, FrankfurterError> {
