@@ -172,7 +172,7 @@ pub fn SettingsGeneral() -> Element {
 }
 /// Compact palette picker. A native `<option>` cannot render the palette
 /// swatches, so the trigger and its listbox show each palette's swatch and
-/// name instead.
+/// name instead. Kept local until a second screen needs the control.
 #[component]
 fn ThemePaletteSelect(
     value: ThemePalette,

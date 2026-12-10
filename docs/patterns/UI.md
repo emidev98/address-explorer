@@ -279,10 +279,9 @@ with a loose paragraph.
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `src/screens/funds_flow.rs:719-746` | Hand-rolled evidence-dialog header and close button. | PAT-UI-004 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
-| `src/screens/funds_flow.rs:765-775` | Evidence sort handlers omit selection/page reset. | PAT-UI-006 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
 | `src/screens/historical_prices.rs:300-304`, `src/screens/exchanges.rs:79-84`, `src/screens/settings/catalog.rs:143-149`, `src/screens/exchange_account_detail.rs:139-144` | Empty state replaces the table with a paragraph. | PAT-UI-011, PAT-UI-018 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
-| `src/components/exchanges/inspector.rs:192`, `src/screens/exchange_account_detail.rs:396` | `format_fiat` receives an empty currency fallback. | PAT-UI-015 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
-| `src/screens/settings/general.rs:176-240` | Local listbox instead of a shared select. | PAT-UI-002 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
-| `src/components/charts/price_trend_chart.rs:34-37` | Static charts must pass zoom props. | PAT-UI-008 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
 | `src/screens/historical_prices.rs:290-299`, `src/screens/addresses.rs:527-538` | Repeated free-form loading/error paragraphs. | PAT-UI-011 | [#78](https://github.com/emidev98/address-explorer/issues/78) |
+
+`ThemePaletteSelect` stays local to the settings screen: it has one consumer,
+and the swatch listbox has no second shape to share yet. `TableState::sort`
+already resets the page, so the evidence handlers need no extra call.
