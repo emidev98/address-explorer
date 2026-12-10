@@ -178,13 +178,7 @@ fn beyond_coverage_resolves_at_daily_granularity() {
     ))
     .unwrap();
     assert_eq!(price.close_time, day);
-    let rows: i64 = database
-        .connection()
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM historical_prices", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
+    let rows = price_repository::count_prices(&database, "USD", 0, 0).unwrap();
     assert_eq!(rows, 1);
 }
 #[test]
@@ -339,13 +333,7 @@ fn invalid_input_is_rejected_before_storage() {
         Err(PriceServiceError::Price(PriceError::InvalidTimestamp(0)))
     ),);
     assert_eq!(stubs.usd_calls.load(Ordering::SeqCst), 0);
-    let rows: i64 = database
-        .connection()
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM historical_prices", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
+    let rows = price_repository::count_prices(&database, "USD", 0, 0).unwrap();
     assert_eq!(rows, 0);
 }
 fn query(page: u32, page_size: u32) -> TableQuery {

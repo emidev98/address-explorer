@@ -1,6 +1,6 @@
 //! SQL access to the historical fiat-rate cache used by exchange imports.
 use crate::data::{Database, DatabaseError};
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 /// Cached rate for a currency pair on a calendar date.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CachedFiatRate {
@@ -60,7 +60,7 @@ pub fn upsert_rates(
         return Ok(());
     }
     let mut connection = database.connection()?;
-    let transaction = connection.transaction()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for (base, quote, date, rate) in rates {
         transaction.execute(
             "INSERT INTO fiat_exchange_rates (base, quote, rate_date, rate, fetched_at)

@@ -534,38 +534,11 @@ mod tests {
         txid: &str,
         output_address: &str,
     ) {
-        let connection = database.connection().unwrap();
-        connection
-            .execute(
-                "INSERT INTO transactions (
-                    address, txid, version, locktime, size, weight, fee,
-                    confirmed, block_time
-                 ) VALUES (?1, ?2, 2, 0, 100, 400, 1000, 1, 1700000000)",
-                rusqlite::params![address, txid],
-            )
-            .unwrap();
-        let transaction_id = connection.last_insert_rowid();
-        connection
-            .execute(
-                "INSERT INTO transaction_outputs (
-                    transaction_id, output_index, scriptpubkey, scriptpubkey_asm,
-                    scriptpubkey_type, scriptpubkey_address, value
-                 ) VALUES (?1, 0, '0014abcd', 'OP_0 OP_PUSHBYTES_20 abcd',
-                    'v0_p2wpkh', ?2, 1000)",
-                rusqlite::params![transaction_id, output_address],
-            )
-            .unwrap();
+        transaction_repository::insert_wallet_transaction(database, address, txid, output_address)
+            .unwrap(); // allow-unwrap: test setup.
     }
     fn stored_txids_for(database: &Database, address: &str) -> Vec<String> {
-        database
-            .connection()
-            .unwrap()
-            .prepare("SELECT txid FROM transactions WHERE address = ?1 ORDER BY txid")
-            .unwrap()
-            .query_map([address], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
+        transaction_repository::stored_txids(database, address).unwrap() // allow-unwrap: test setup.
     }
     #[test]
     fn exchange_sync_covers_every_address_of_the_provider() {
