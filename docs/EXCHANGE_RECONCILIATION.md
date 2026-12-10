@@ -138,6 +138,25 @@ summarized.
 Transitions: `Unmatched → HashMatch/AmountDateMatch/ManualMatch`, any automatic
 state `→ Unmatched` when evidence disappears, `ManualMatch → Unmatched` on clear.
 
+## 6.1 Indexing an on-chain gap
+
+When a deposit or withdrawal has no cached candidates, the link dialog offers
+**Index 1h on-chain window**. It never links or reconciles automatically and
+never changes ledger amounts, fees, dates, or the match state.
+
+- A valid uncached `tx_hash` is fetched exactly first.
+- Otherwise the validated counterparty is walked; without one, up to twenty
+  stored provider addresses are walked in order.
+- Only confirmed transactions with `block_time` in the inclusive
+  `[timestamp, timestamp + 1h]` window are persisted, at most 100 pages per
+  address.
+- A missing transaction anchor is stored as an unclassified address; existing
+  address statistics are untouched.
+- A rate limit or the page cap keeps the pages fetched so far and reports a
+  warning. One failing address does not stop the others.
+- Empty windows insert no address. The dialog refreshes its candidates only
+  when something was fetched.
+
 ## 7. Failures and limits
 
 - A valid-looking uncached txid stays unmatched instead of falling back.

@@ -10,19 +10,20 @@ use super::Modal;
 use crate::api::catalogs::catalog_options_api;
 use crate::api::exchanges::{
     clear_exchange_transaction_link_api, exchange_link_candidates_api, import_data_api,
-    link_exchange_transaction_api, preview_import_data_api, save_exchange_transaction_api,
+    index_exchange_link_gap_api, link_exchange_transaction_api, preview_import_data_api,
+    save_exchange_transaction_api,
 };
 use crate::components::format::{format_address, format_btc, format_fiat, format_tx_hash};
 use crate::components::{
-    use_fiat_currency, use_toast, CatalogOptionsSelect, ConfirmDialog, CsvDropzone,
+    use_fiat_currency, use_toast, CatalogOptionsSelect, ConfirmDialog, CsvDropzone, ToastKind,
 };
 use crate::domain::catalog::CatalogKind;
 use crate::domain::civil_time;
 use crate::domain::exchange::{
-    ExchangeAccount, ExchangeDuplicateChoice, ExchangeDuplicateInfo, ExchangeLinkOutcome,
-    ExchangeTransaction, ExchangeTransactionDraft, ExchangeTransactionSaveOutcome,
-    ExchangeTransactionSaveRequest, ExchangeTxType, ImportDataMapping, ImportDataPreview,
-    ImportDataSummary, MatchState,
+    ExchangeAccount, ExchangeDuplicateChoice, ExchangeDuplicateInfo, ExchangeGapIndexSource,
+    ExchangeGapIndexSummary, ExchangeLinkOutcome, ExchangeTransaction, ExchangeTransactionDraft,
+    ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest, ExchangeTxType,
+    ImportDataMapping, ImportDataPreview, ImportDataSummary, MatchState,
 };
 use crate::domain::price::FIAT_CURRENCIES;
 use crate::domain::table::DEFAULT_PAGE_SIZE;

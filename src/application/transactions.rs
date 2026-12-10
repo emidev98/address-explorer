@@ -25,6 +25,8 @@ use std::collections::HashSet;
 pub enum TransactionSyncError {
     #[error("Select at least one address.")]
     EmptySelection,
+    #[error("The transaction has no Bitcoin address to store it under.")]
+    NoAddress,
     #[error("address not found")]
     AddressNotFound,
     #[error("database access failed: {0}")]
@@ -33,6 +35,7 @@ pub enum TransactionSyncError {
     Mempool(#[from] MempoolError),
 }
 const MAX_ADDRESS_SYNC_PAGES: usize = 100;
+const MAX_LINK_GAP_PAGES: usize = 100;
 /// Facade over the transactions repository and the mempool client.
 pub struct TransactionService {
     database: Database,
@@ -102,6 +105,88 @@ impl TransactionService {
             address,
             summary.rate_limited,
         )?;
+        Ok(summary)
+    }
+    /// Fetch one uncached transaction exactly and store it under its first
+    /// valid output or previous-output address.
+    pub async fn sync_exact_transaction(
+        &self,
+        txid: &str,
+    ) -> Result<TransactionSyncSummary, TransactionSyncError> {
+        let txid = crate::domain::exchange::matching::normalize_txid(txid)
+            .ok_or(TransactionSyncError::NoAddress)?;
+        let transaction = self.mempool.bitcoin.transactions.get_tx(&txid).await?;
+        let anchor = transaction_anchor(&transaction).ok_or(TransactionSyncError::NoAddress)?;
+        address_repository::insert_address_if_missing(&self.database, &anchor)?;
+        transaction_repository::sync_transactions(
+            &self.database,
+            &anchor,
+            std::slice::from_ref(&transaction),
+            false,
+        )
+        .map_err(Into::into)
+    }
+    /// Fetch at most the one-hour history of `address` after `from` and store
+    /// the confirmed transactions that fall inside the inclusive window.
+    ///
+    /// Walks newest-first and stops after a page whose oldest confirmed time
+    /// predates the window. Empty results insert no anchor address.
+    pub async fn sync_address_window(
+        &self,
+        address: &str,
+        from: i64,
+        to: i64,
+    ) -> Result<TransactionSyncSummary, TransactionSyncError> {
+        let mut selected = Vec::new();
+        let mut seen_txids = HashSet::new();
+        let mut after_txid: Option<String> = None;
+        let mut rate_limited = false;
+        let mut more_may_exist = false;
+        for _ in 0..MAX_LINK_GAP_PAGES {
+            let page = match self
+                .mempool
+                .bitcoin
+                .addresses
+                .get_address_txs(address, after_txid.as_deref())
+                .await
+            {
+                Ok(page) => page,
+                Err(MempoolError::RateLimited) => {
+                    rate_limited = true;
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            };
+            if page.is_empty() {
+                more_may_exist = false;
+                break;
+            }
+            let next_after_txid = page.last().map(|transaction| transaction.txid.clone());
+            let oldest = collect_window_page(&page, from, to, &mut seen_txids, &mut selected);
+            if oldest.is_some_and(|time| time < from) || next_after_txid == after_txid {
+                more_may_exist = false;
+                break;
+            }
+            after_txid = next_after_txid;
+            more_may_exist = true;
+        }
+        let truncated = more_may_exist && !rate_limited;
+        if selected.is_empty() {
+            return Ok(empty_window_summary(address));
+        }
+        let anchor = selected
+            .iter()
+            .find_map(transaction_anchor)
+            .ok_or(TransactionSyncError::NoAddress)?;
+        address_repository::insert_address_if_missing(&self.database, &anchor)?;
+        let mut summary = transaction_repository::sync_transactions(
+            &self.database,
+            &anchor,
+            &selected,
+            truncated,
+        )?;
+        summary.address = address.to_string();
+        summary.rate_limited = rate_limited;
         Ok(summary)
     }
     /// Sync the transaction histories of several stored addresses.
@@ -195,6 +280,62 @@ impl TransactionService {
         Ok((transactions, FetchStop::PageLimit))
     }
 }
+/// First checksum-valid output address of a transaction, then its first valid
+/// previous-output address.
+fn transaction_anchor(transaction: &Tx) -> Option<String> {
+    transaction
+        .vout
+        .iter()
+        .filter_map(|output| output.scriptpubkey_address.as_deref())
+        .find_map(validate_address)
+        .or_else(|| {
+            transaction
+                .vin
+                .iter()
+                .filter_map(|input| input.prevout.as_ref()?.scriptpubkey_address.as_deref())
+                .find_map(validate_address)
+        })
+}
+fn validate_address(address: &str) -> Option<String> {
+    crate::domain::address::validate_bitcoin_address(address).ok()
+}
+/// Add the confirmed page rows inside the inclusive window to `selected`,
+/// once per txid, and return the page's oldest confirmed block time.
+///
+/// The oldest time drives the backward walk: a page older than the window
+/// means later pages cannot contain an in-window row.
+fn collect_window_page(
+    page: &[Tx],
+    from: i64,
+    to: i64,
+    seen: &mut HashSet<String>,
+    selected: &mut Vec<Tx>,
+) -> Option<i64> {
+    let mut oldest = None;
+    for transaction in page {
+        let Some(block_time) = transaction.status.block_time else {
+            continue;
+        };
+        if !transaction.status.confirmed {
+            continue;
+        }
+        oldest = Some(oldest.map_or(block_time, |current: i64| current.min(block_time)));
+        if block_time >= from && block_time <= to && seen.insert(transaction.txid.clone()) {
+            selected.push(transaction.clone());
+        }
+    }
+    oldest
+}
+fn empty_window_summary(address: &str) -> TransactionSyncSummary {
+    TransactionSyncSummary {
+        address: address.to_string(),
+        fetched: 0,
+        inserted: 0,
+        stored: 0,
+        truncated: false,
+        rate_limited: false,
+    }
+}
 /// Normalize a bulk selection: duplicate addresses collapse to one sync and
 /// sorting makes the order deterministic even though the UI selection set
 /// has no order.
@@ -271,6 +412,62 @@ mod tests {
             std::task::Poll::Ready(output) => output,
             std::task::Poll::Pending => panic!("test future unexpectedly yielded"),
         }
+    }
+    fn page_tx(txid: &str, block_time: Option<i64>, confirmed: bool) -> Tx {
+        Tx {
+            txid: txid.to_string(),
+            version: 2,
+            locktime: 0,
+            vin: Vec::new(),
+            vout: Vec::new(),
+            size: 100,
+            weight: 400,
+            fee: 250,
+            status: crate::clients::mempool::bitcoin::types::TxStatus {
+                confirmed,
+                block_height: None,
+                block_hash: None,
+                block_time,
+            },
+        }
+    }
+    fn selected_txids(page: &[Tx], from: i64, to: i64) -> (Vec<String>, Option<i64>) {
+        let mut seen = HashSet::new();
+        let mut selected = Vec::new();
+        let oldest = collect_window_page(page, from, to, &mut seen, &mut selected);
+        (
+            selected
+                .iter()
+                .map(|transaction| transaction.txid.clone())
+                .collect(),
+            oldest,
+        )
+    }
+    #[test]
+    fn window_selection_is_inclusive_and_ignores_pending_rows() {
+        let page = vec![
+            page_tx("before", Some(999), true),
+            page_tx("lower", Some(1_000), true),
+            page_tx("upper", Some(4_600), true),
+            page_tx("pending", Some(1_500), false),
+            page_tx("no-time", None, true),
+            page_tx("after", Some(4_601), true),
+        ];
+        assert_eq!(
+            selected_txids(&page, 1_000, 4_600).0,
+            ["lower".to_string(), "upper".to_string()],
+        );
+    }
+    #[test]
+    fn window_selection_reports_the_oldest_confirmed_row_and_dedupes() {
+        let page = vec![
+            page_tx("newer", Some(2_000), true),
+            page_tx("older", Some(500), true),
+            page_tx("newer", Some(2_000), true),
+        ];
+        let (selected, oldest) = selected_txids(&page, 1_000, 4_600);
+        assert_eq!(selected, ["newer".to_string()]);
+        assert_eq!(oldest, Some(500));
     }
     #[test]
     fn bulk_selection_is_sorted_and_deduplicated() {

@@ -5,9 +5,10 @@ use super::open_database;
 use crate::application::exchanges::ExchangeService;
 use crate::domain::exchange::{
     ExchangeAccount, ExchangeAccountDetail, ExchangeAccountList, ExchangeAccountTableQuery,
-    ExchangeLinkOutcome, ExchangeReconcileBatchSummary, ExchangeTransaction,
-    ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest, ExchangeTransactionTableQuery,
-    ImportDataMapping, ImportDataPreview, ImportDataSummary, OnChainLinkCandidateView,
+    ExchangeGapIndexSummary, ExchangeLinkOutcome, ExchangeReconcileBatchSummary,
+    ExchangeTransaction, ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest,
+    ExchangeTransactionTableQuery, ImportDataMapping, ImportDataPreview, ImportDataSummary,
+    OnChainLinkCandidateView,
 };
 use crate::domain::table::TablePage;
 use dioxus::prelude::*;
@@ -213,6 +214,23 @@ pub async fn link_exchange_transaction_api(
     );
     ExchangeService::connect(open_database()?)
         .link(transaction_id, &txid, allow_duplicate)
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+#[server]
+#[post("/api/exchanges/transactions/:transaction_id/index-gap")]
+pub async fn index_exchange_link_gap_api(
+    transaction_id: i64,
+) -> Result<ExchangeGapIndexSummary, ServerFnError> {
+    remote_post_with_timeout!(
+        "/api/exchanges/transactions/{}/index-gap",
+        [transaction_id],
+        [],
+        [],
+        crate::api::remote::LINK_GAP_INDEX_TIMEOUT
+    );
+    ExchangeService::connect(open_database()?)
+        .index_link_gap(transaction_id)
+        .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 #[server]

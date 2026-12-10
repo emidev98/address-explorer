@@ -2,6 +2,7 @@
 //! reconciliation, and manual on-chain linking.
 use crate::application::exchange_fiat::{ExchangeFiatService, FiatValue};
 use crate::application::prices::PriceService;
+use crate::application::transactions::TransactionService;
 use crate::data::repositories::{
     addresses as address_repository, catalogs as catalog_repository,
     exchanges as exchange_repository, settings as settings_repository,
@@ -13,7 +14,8 @@ use crate::domain::exchange::{
     csv::{self, ParsedExchangeTx},
     matching::{self, MatchContext, OnChainClaims, OnChainLinkCandidate},
     ExchangeAccount, ExchangeAccountDetail, ExchangeAccountList, ExchangeAccountTableQuery,
-    ExchangeDuplicateChoice, ExchangeDuplicateInfo, ExchangeKpiMetric, ExchangeKpiTransaction,
+    ExchangeDuplicateChoice, ExchangeDuplicateInfo, ExchangeGapIndexFailure,
+    ExchangeGapIndexSource, ExchangeGapIndexSummary, ExchangeKpiMetric, ExchangeKpiTransaction,
     ExchangeKpis, ExchangeLinkOutcome, ExchangeReconcileBatchSummary, ExchangeReconcileFailure,
     ExchangeTransaction, ExchangeTransactionDraft, ExchangeTransactionSaveOutcome,
     ExchangeTransactionSaveRequest, ExchangeTransactionTableQuery, ExchangeTxType,
@@ -28,6 +30,10 @@ const MAX_CSV_ROWS: usize = 200_000;
 const MAX_PAGE_SIZE: u32 = 100;
 /// Largest number of rows one bulk action may address.
 const MAX_BULK_IDS: usize = 100;
+/// Provider addresses visited by one gap index run at most.
+const MAX_LINK_GAP_PROVIDER_ADDRESSES: usize = 20;
+/// Window after the ledger row that a gap index walk covers.
+const LINK_GAP_WINDOW_SECONDS: i64 = 3_600;
 #[derive(Debug, thiserror::Error)]
 pub enum ExchangeServiceError {
     #[error("{0}")]
@@ -674,7 +680,7 @@ impl ExchangeService {
             .as_deref()
             .and_then(|address| validate_bitcoin_address(address).ok());
         let (from_time, to_time) = matching::candidate_window(transaction.timestamp, &scoring);
-        let on_chain = exchange_repository::load_match_candidates(
+        let mut on_chain = exchange_repository::load_match_candidates(
             &self.database,
             &exchange_repository::MatchLoadScope {
                 provider_id: account.provider_id,
@@ -683,6 +689,21 @@ impl ExchangeService {
             },
             exchange_repository::MATCH_CANDIDATE_CAP,
         )?;
+        let exact = matching::exact_txid(&transaction).or_else(|| {
+            transaction_link_txid(&transaction).and_then(|txid| matching::normalize_txid(&txid))
+        });
+        if let Some(txid) = exact {
+            if !on_chain
+                .iter()
+                .any(|candidate| candidate.txid.eq_ignore_ascii_case(&txid))
+            {
+                if let Some(candidate) =
+                    exchange_repository::load_on_chain_transaction(&self.database, &txid)?
+                {
+                    on_chain.push(candidate);
+                }
+            }
+        }
         Ok(matching::candidates(
             &transaction,
             &on_chain,
@@ -701,6 +722,118 @@ impl ExchangeService {
         .into_iter()
         .map(|candidate| candidate_view(&self.database, candidate))
         .collect())
+    }
+    /// Index the on-chain gap after one ledger row without linking it.
+    ///
+    /// A valid uncached txid is fetched exactly first. Otherwise the row's
+    /// validated counterparty, or up to twenty stored provider addresses, are
+    /// walked over the one-hour window after the ledger timestamp. Only
+    /// confirmed rows inside that window are persisted.
+    pub async fn index_link_gap(
+        &self,
+        transaction_id: i64,
+    ) -> Result<ExchangeGapIndexSummary, ExchangeServiceError> {
+        let transaction = exchange_repository::get_transaction(&self.database, transaction_id)?
+            .ok_or(ExchangeServiceError::TransactionNotFound)?;
+        if !matching::is_on_chain_linkable(transaction.tx_type) {
+            return Err(ExchangeServiceError::Validation(
+                "Only withdrawals and deposits can index an on-chain window.".to_string(),
+            ));
+        }
+        let transactions = TransactionService::connect(self.database.clone());
+        if let Some(txid) = matching::exact_txid(&transaction).or_else(|| {
+            transaction_link_txid(&transaction).and_then(|txid| matching::normalize_txid(&txid))
+        }) {
+            if exchange_repository::load_on_chain_transaction(&self.database, &txid)?.is_some() {
+                return Ok(ExchangeGapIndexSummary {
+                    source: ExchangeGapIndexSource::Exact,
+                    addresses: 1,
+                    fetched: 1,
+                    inserted: 0,
+                    rate_limited: false,
+                    truncated: false,
+                    failures: Vec::new(),
+                });
+            }
+            if let Ok(summary) = transactions.sync_exact_transaction(&txid).await {
+                return Ok(ExchangeGapIndexSummary {
+                    source: ExchangeGapIndexSource::Exact,
+                    addresses: 1,
+                    fetched: summary.fetched,
+                    inserted: summary.inserted,
+                    rate_limited: summary.rate_limited,
+                    truncated: summary.truncated,
+                    failures: Vec::new(),
+                });
+            }
+        }
+        let addresses = self.link_gap_addresses(&transaction)?;
+        let from_time = transaction.timestamp;
+        let to_time = transaction
+            .timestamp
+            .saturating_add(LINK_GAP_WINDOW_SECONDS);
+        let mut summary = ExchangeGapIndexSummary {
+            source: ExchangeGapIndexSource::Window,
+            addresses: 0,
+            fetched: 0,
+            inserted: 0,
+            rate_limited: false,
+            truncated: false,
+            failures: Vec::new(),
+        };
+        for address in addresses {
+            summary.addresses += 1;
+            match transactions
+                .sync_address_window(&address, from_time, to_time)
+                .await
+            {
+                Ok(result) => {
+                    summary.fetched += result.fetched;
+                    summary.inserted += result.inserted;
+                    summary.rate_limited |= result.rate_limited;
+                    summary.truncated |= result.truncated;
+                }
+                Err(error) => summary.failures.push(ExchangeGapIndexFailure {
+                    address,
+                    error: error.to_string(),
+                }),
+            }
+        }
+        Ok(summary)
+    }
+    /// Addresses a gap walk may visit: the validated counterparty first,
+    /// otherwise the provider's stored addresses capped at twenty.
+    fn link_gap_addresses(
+        &self,
+        transaction: &ExchangeTransaction,
+    ) -> Result<Vec<String>, ExchangeServiceError> {
+        let context = exchange_repository::load_match_context(&self.database, transaction.id)?;
+        if let Some(counterparty) = context
+            .counterparty
+            .as_deref()
+            .and_then(|address| validate_bitcoin_address(address).ok())
+        {
+            return Ok(vec![counterparty]);
+        }
+        let mut addresses = context
+            .provider_id
+            .map(|provider_id| {
+                exchange_repository::list_provider_addresses(
+                    &self.database,
+                    provider_id,
+                    MAX_LINK_GAP_PROVIDER_ADDRESSES,
+                )
+            })
+            .transpose()?
+            .unwrap_or_default();
+        addresses.truncate(MAX_LINK_GAP_PROVIDER_ADDRESSES);
+        if addresses.is_empty() {
+            return Err(ExchangeServiceError::Validation(
+                "This row has no counterparty address and no stored provider address to index."
+                    .to_string(),
+            ));
+        }
+        Ok(addresses)
     }
     pub fn link(
         &self,
@@ -1315,7 +1448,8 @@ mod tests {
             draft: withdrawal_draft(timestamp),
             duplicate_choice: None,
         };
-        match block_on(service.save_transaction(&request)).unwrap() {
+        let outcome = block_on(service.save_transaction(&request)).unwrap(); // allow-unwrap: test setup.
+        match outcome {
             ExchangeTransactionSaveOutcome::Saved(row) => *row,
             ExchangeTransactionSaveOutcome::Duplicate(info) => {
                 panic!("unexpected duplicate: {}", info.transaction_id);
@@ -1770,5 +1904,112 @@ mod tests {
         let second_row = rows.iter().find(|row| row.timestamp == first + 1).unwrap(); // allow-unwrap: test setup.
         assert_eq!(first_row.match_state, MatchState::Unmatched);
         assert_eq!(second_row.match_state, MatchState::AmountDateMatch);
+    }
+
+    fn save_with_draft(
+        service: &ExchangeService,
+        account_id: i64,
+        draft: ExchangeTransactionDraft,
+    ) -> ExchangeTransaction {
+        let request = ExchangeTransactionSaveRequest {
+            exchange_id: account_id,
+            transaction_id: None,
+            draft,
+            duplicate_choice: None,
+        };
+        let outcome = block_on(service.save_transaction(&request)).unwrap(); // allow-unwrap: test setup.
+        match outcome {
+            ExchangeTransactionSaveOutcome::Saved(row) => *row,
+            ExchangeTransactionSaveOutcome::Duplicate(info) => {
+                panic!("unexpected duplicate: {}", info.transaction_id);
+            }
+        }
+    }
+    #[test]
+    fn gap_addresses_prefer_the_validated_counterparty() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", Some(1)).unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &service.database,
+            &StoredAddress {
+                address: "bc1qprovider".to_string(),
+                exchange_id: Some(1),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let transaction = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        service
+            .database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .execute(
+                "UPDATE exchange_transactions SET raw_data = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    serde_json::json!({ "Address": TEST_ADDRESS }).to_string(),
+                    transaction.id
+                ],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            service.link_gap_addresses(&transaction).unwrap(), // allow-unwrap: test setup.
+            [TEST_ADDRESS.to_string()],
+        );
+    }
+    #[test]
+    fn gap_addresses_fall_back_to_provider_addresses() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", Some(1)).unwrap(); // allow-unwrap: test setup.
+        for value in ["bc1qz", "bc1qa"] {
+            address_repository::insert_address(
+                &service.database,
+                &StoredAddress {
+                    address: value.to_string(),
+                    exchange_id: Some(1),
+                    ..StoredAddress::default()
+                },
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        }
+        let transaction = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        assert_eq!(
+            service.link_gap_addresses(&transaction).unwrap(), // allow-unwrap: test setup.
+            ["bc1qa".to_string(), "bc1qz".to_string()],
+        );
+    }
+    #[test]
+    fn gap_addresses_reject_a_row_without_a_source() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Manual", None).unwrap(); // allow-unwrap: test setup.
+        let transaction = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        let error = service.link_gap_addresses(&transaction).unwrap_err(); // allow-unwrap: test setup.
+        assert!(error.to_string().contains("no counterparty address"));
+    }
+    #[test]
+    fn cached_exact_gap_index_returns_without_network() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let txid = "a".repeat(64);
+        seed_on_chain_transaction(&database, on_chain_tx(&txid, 100_000, TEST_BLOCK_TIME));
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", None).unwrap(); // allow-unwrap: test setup.
+        let draft = ExchangeTransactionDraft {
+            tx_hash: Some(txid.clone()),
+            ..withdrawal_draft(TEST_BLOCK_TIME)
+        };
+        let transaction = save_with_draft(&service, account.id, draft);
+        assert_eq!(transaction.tx_hash.as_deref(), Some(txid.as_str()));
+        assert!(
+            exchange_repository::load_on_chain_transaction(&service.database, &txid)
+                .unwrap() // allow-unwrap: test setup.
+                .is_some()
+        );
+        let summary = block_on(service.index_link_gap(transaction.id)).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.source, ExchangeGapIndexSource::Exact);
+        assert_eq!(summary.fetched, 1);
+        assert_eq!(summary.inserted, 0);
+        assert!(summary.failures.is_empty());
     }
 }
