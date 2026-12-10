@@ -215,6 +215,7 @@ impl SecuritySettings {
     }
 
     /// Largest JSON request body that can carry the configured backup.
+    #[cfg_attr(any(feature = "desktop", feature = "mobile"), allow(dead_code))]
     pub fn max_backup_request_bytes(&self) -> u64 {
         let base64 = self.max_backup_bytes.saturating_add(2) / 3 * 4;
         base64.saturating_add(64 * 1024)
