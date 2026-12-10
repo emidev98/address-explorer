@@ -1,7 +1,7 @@
 use crate::clients::coinmetrics::config::CoinMetricsConfig;
 use crate::clients::coinmetrics::error::CoinMetricsError;
 use crate::clients::coinmetrics::types::ErrorResponse;
-use crate::clients::response::{read_limited, ResponseLimitError};
+use crate::clients::response::read_limited;
 use reqwest::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -83,20 +83,12 @@ impl HttpClient {
     ) -> Result<T, CoinMetricsError> {
         let response = request.send().await?;
         let status = response.status();
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         if !status.is_success() {
             let body = String::from_utf8_lossy(&bytes);
             return Err(api_error(status.as_u16(), &body));
         }
         Ok(serde_json::from_slice(&bytes)?)
-    }
-}
-fn limit_error(error: ResponseLimitError) -> CoinMetricsError {
-    match error {
-        ResponseLimitError::TooLarge => CoinMetricsError::ResponseTooLarge,
-        ResponseLimitError::Request(error) => CoinMetricsError::Http(error),
     }
 }
 

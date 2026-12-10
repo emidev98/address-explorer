@@ -1,3 +1,4 @@
+use crate::clients::response::ResponseLimitError;
 use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum MempoolError {
@@ -11,6 +12,8 @@ pub enum MempoolError {
     RateLimited,
     #[error("invalid mempool request path value")]
     InvalidPath,
-    #[error("the mempool response exceeded the size limit")]
-    ResponseTooLarge,
+    #[error(transparent)]
+    Limit(#[from] ResponseLimitError),
+    #[error("could not build the HTTP client: {0}")]
+    Build(String),
 }

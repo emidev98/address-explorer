@@ -1,5 +1,5 @@
 use crate::clients::mempool::error::MempoolError;
-use crate::clients::response::{read_limited, ResponseLimitError};
+use crate::clients::response::read_limited;
 use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 #[derive(Clone)]
@@ -59,37 +59,25 @@ impl HttpClient {
     pub async fn get_text(&self, path: &str) -> Result<String, MempoolError> {
         let response = self.client.get(self.url(path)).send().await?;
         let response = error_for_status(response)?;
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, MempoolError> {
         let response = self.client.get(self.url(path)).send().await?;
         let response = error_for_status(response)?;
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(serde_json::from_slice(&bytes)?)
     }
     pub async fn post_text(&self, path: &str, body: String) -> Result<String, MempoolError> {
         let response = self.client.post(self.url(path)).body(body).send().await?;
         let response = error_for_status(response)?;
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 /// `Response::error_for_status`, except that HTTP 429 maps to the dedicated
 /// [`MempoolError::RateLimited`] so callers can pause and resume instead of
 /// handling it as a generic HTTP failure.
-fn limit_error(error: ResponseLimitError) -> MempoolError {
-    match error {
-        ResponseLimitError::TooLarge => MempoolError::ResponseTooLarge,
-        ResponseLimitError::Request(error) => MempoolError::Http(error),
-    }
-}
 
 fn error_for_status(response: Response) -> Result<Response, MempoolError> {
     if response.status() == StatusCode::TOO_MANY_REQUESTS {

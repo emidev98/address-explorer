@@ -1,3 +1,4 @@
+use crate::clients::response::ResponseLimitError;
 use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum CoinMetricsError {
@@ -13,8 +14,10 @@ pub enum CoinMetricsError {
     },
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("the coin metrics response exceeded the size limit")]
-    ResponseTooLarge,
+    #[error(transparent)]
+    Limit(#[from] ResponseLimitError),
     #[error("invalid url: {0}")]
     Url(String),
+    #[error("could not build the HTTP client: {0}")]
+    Build(String),
 }

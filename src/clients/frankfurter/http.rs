@@ -1,6 +1,6 @@
 use crate::clients::frankfurter::config::FrankfurterConfig;
 use crate::clients::frankfurter::error::FrankfurterError;
-use crate::clients::response::{read_limited, ResponseLimitError};
+use crate::clients::response::read_limited;
 use reqwest::Client;
 use serde::de::DeserializeOwned;
 /// GET-oriented HTTP client for the Frankfurter v2 API.
@@ -56,9 +56,7 @@ impl HttpClient {
             .send()
             .await?
             .error_for_status()?;
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
     async fn request_json<T: DeserializeOwned>(
@@ -66,16 +64,7 @@ impl HttpClient {
         request: reqwest::RequestBuilder,
     ) -> Result<T, FrankfurterError> {
         let response = request.send().await?.error_for_status()?;
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(serde_json::from_slice(&bytes)?)
-    }
-}
-
-fn limit_error(error: ResponseLimitError) -> FrankfurterError {
-    match error {
-        ResponseLimitError::TooLarge => FrankfurterError::ResponseTooLarge,
-        ResponseLimitError::Request(error) => FrankfurterError::Http(error),
     }
 }

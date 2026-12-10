@@ -1,3 +1,4 @@
+use crate::clients::response::ResponseLimitError;
 use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum FrankfurterError {
@@ -5,6 +6,8 @@ pub enum FrankfurterError {
     Http(#[from] reqwest::Error),
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("the frankfurter response exceeded the size limit")]
-    ResponseTooLarge,
+    #[error(transparent)]
+    Limit(#[from] ResponseLimitError),
+    #[error("could not build the HTTP client: {0}")]
+    Build(String),
 }
