@@ -1,5 +1,5 @@
 use crate::clients::mempool::error::MempoolError;
-use crate::clients::mempool::http::HttpClient;
+use crate::clients::mempool::http::{encode_path_segment, HttpClient};
 use crate::clients::mempool::liquid::types::{FeesMempoolBlocks, FeesRecommended};
 #[derive(Clone)]
 pub struct Fees {
@@ -16,6 +16,7 @@ impl Fees {
         self.http.get("/v1/fees/mempool-blocks").await
     }
     pub async fn get_cpfp(&self, txid: &str) -> Result<Vec<FeesMempoolBlocks>, MempoolError> {
-        self.http.get(&format!("/v1/cpfp/{}", txid)).await
+        let txid = encode_path_segment(txid);
+        self.http.get(&format!("/v1/cpfp/{txid}")).await
     }
 }

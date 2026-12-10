@@ -1,6 +1,6 @@
 use crate::clients::mempool::bitcoin::types::{Channel, NetworkStats, Node, NodeStats};
 use crate::clients::mempool::error::MempoolError;
-use crate::clients::mempool::http::HttpClient;
+use crate::clients::mempool::http::{encode_path_segment, HttpClient};
 use serde::Serialize;
 #[derive(Serialize)]
 struct ChannelsQuery<'a> {
@@ -20,8 +20,9 @@ impl Lightning {
         self.http.get("/v1/lightning/statistics/latest").await
     }
     pub async fn get_nodes_in_country(&self, country: &str) -> Result<Vec<Node>, MempoolError> {
+        let value = encode_path_segment(country);
         self.http
-            .get(&format!("/v1/lightning/nodes/country/{}", country))
+            .get(&format!("/v1/lightning/nodes/country/{value}"))
             .await
     }
     pub async fn get_nodes_stats_per_country(&self) -> Result<serde_json::Value, MempoolError> {
@@ -49,21 +50,22 @@ impl Lightning {
         self.http.get("/v1/lightning/nodes/rankings/age").await
     }
     pub async fn get_node_stats(&self, public_key: &str) -> Result<Node, MempoolError> {
-        self.http
-            .get(&format!("/v1/lightning/nodes/{}", public_key))
-            .await
+        let value = encode_path_segment(public_key);
+        self.http.get(&format!("/v1/lightning/nodes/{value}")).await
     }
     pub async fn get_historical_node_stats(
         &self,
         public_key: &str,
     ) -> Result<Vec<NodeStats>, MempoolError> {
+        let public_key = encode_path_segment(public_key);
         self.http
-            .get(&format!("/v1/lightning/nodes/{}/statistics", public_key))
+            .get(&format!("/v1/lightning/nodes/{public_key}/statistics"))
             .await
     }
     pub async fn get_channel(&self, id: &str) -> Result<Channel, MempoolError> {
+        let value = encode_path_segment(id);
         self.http
-            .get(&format!("/v1/lightning/channels/{}", id))
+            .get(&format!("/v1/lightning/channels/{value}"))
             .await
     }
     pub async fn get_channels_from_txids(
