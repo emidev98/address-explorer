@@ -200,7 +200,7 @@ before commit.
 **Rule:** `UnlockResult` **MUST** redact `session_token` in `Debug` while keeping
 the plain JSON field.
 **Why:** The token is a bearer credential.
-**Canonical:** `src/domain/encryption.rs:121-138`.
+**Canonical:** `src/domain/encryption.rs:127-144`.
 **Reject when:** a new debug line prints the token.
 **Verify:** redaction test.
 **Related:** `CONTRIBUTING.md` §8.4.
