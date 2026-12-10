@@ -4,7 +4,6 @@
 //! dropped. Framework and HTTP-client copies that exist before deserialization
 //! or inside a request body cannot be controlled from here; those are
 //! documented as best-effort limitations.
-#![allow(dead_code)]
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use zeroize::Zeroizing;
@@ -21,10 +20,12 @@ impl SecretString {
         self.0.as_str()
     }
 
+    #[allow(dead_code)] // Kept for callers that mirror the standard string surface.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
+    #[allow(dead_code)] // Kept for callers that consume the owned buffer.
     pub fn into_inner(self) -> Zeroizing<String> {
         self.0
     }

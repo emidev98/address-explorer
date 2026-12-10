@@ -226,8 +226,4 @@ as a parameter. Tests **MUST NOT** read the wall clock or depend on map order.
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `src/domain/address.rs:288,309`, `src/domain/csv.rs:14`, `src/domain/security_settings.rs:254` | String errors where callers could branch. | PAT-DOMAIN-009, PAT-DOMAIN-010 | [#75](https://github.com/emidev98/address-explorer/issues/75) |
-| `src/domain/exchange/mod.rs:35,65,91` | Inherent `from_str` shadows the trait. | PAT-DOMAIN-012 | [#75](https://github.com/emidev98/address-explorer/issues/75) |
-| `src/domain/date_selection.rs:259-299`, `src/domain/security_settings.rs:224-238` | Manual `Display` errors duplicate typed variants. | PAT-DOMAIN-009 | [#75](https://github.com/emidev98/address-explorer/issues/75) |
-| `src/backend.rs:290-353` | Poisoned locks use untagged `expect`. | PAT-DOMAIN-014 | [#75](https://github.com/emidev98/address-explorer/issues/75) |
-| `src/domain/security_settings.rs:7`, `src/domain/secret.rs:7` | Module-wide `allow(dead_code)`. | PAT-ARCH-006 | [#75](https://github.com/emidev98/address-explorer/issues/75) |
+| None. | | | |
