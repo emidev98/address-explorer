@@ -250,18 +250,34 @@ fn check_range(field: &str, value: u64, min: u64, max: u64) -> Result<(), Securi
     )))
 }
 
+/// Invalid password input.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PasswordError {
+    /// The password is blank.
+    #[error("the password must not be empty")]
+    Empty,
+    /// The password is shorter than the configured minimum.
+    #[error("the password must contain at least {0} characters")]
+    TooShort(u8),
+    /// The password exceeds the storage cap.
+    #[error("the password must not exceed 1024 bytes")]
+    TooLong,
+}
+impl From<PasswordError> for String {
+    fn from(value: PasswordError) -> Self {
+        value.to_string()
+    }
+}
 /// Enforce the configured password length without imposing composition rules.
-pub fn validate_password(password: &str, min_length: u8) -> Result<(), String> {
+pub fn validate_password(password: &str, min_length: u8) -> Result<(), PasswordError> {
     if password.trim().is_empty() {
-        return Err("the password must not be empty".to_string());
+        return Err(PasswordError::Empty);
     }
     if password.chars().count() < min_length as usize {
-        return Err(format!(
-            "the password must contain at least {min_length} characters"
-        ));
+        return Err(PasswordError::TooShort(min_length));
     }
     if password.len() > 1024 {
-        return Err("the password must not exceed 1024 bytes".to_string());
+        return Err(PasswordError::TooLong);
     }
     Ok(())
 }
@@ -362,10 +378,19 @@ mod tests {
 
     #[test]
     fn password_policy_enforces_length_without_composition_rules() {
-        assert!(validate_password("short", 12).is_err());
+        assert_eq!(
+            validate_password("short", 12),
+            Err(PasswordError::TooShort(12))
+        );
         assert!(validate_password("twelve chars", 12).is_ok());
-        assert!(validate_password("            ", 12).is_err());
-        assert!(validate_password(&"x".repeat(1025), 12).is_err());
+        assert_eq!(
+            validate_password("            ", 12),
+            Err(PasswordError::Empty)
+        );
+        assert_eq!(
+            validate_password(&"x".repeat(1025), 12),
+            Err(PasswordError::TooLong)
+        );
     }
 
     #[test]
