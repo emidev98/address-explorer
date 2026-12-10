@@ -411,6 +411,11 @@ pub enum ExchangeLinkOutcome {
 /// Relative weights and tolerances of the on-chain matching score.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnChainLinkScoringSettings {
+    /// Minimum rounded score for an automatic amount/date match, in
+    /// `0.0..=1.0`. The default `1.0` demands a perfect, unambiguous score;
+    /// lower values link more. Exact hashes bypass it.
+    #[serde(default = "default_min_likeliness")]
+    pub min_likeliness: f64,
     /// Penalty weight applied when the ledger row names a txid that does not
     /// match a candidate. Exact hash matches bypass scoring and always win.
     pub hash_weight: f64,
@@ -441,6 +446,9 @@ pub struct OnChainLinkScoringSettings {
     pub amount_tolerance_sats: f64,
     pub timestamp_tolerance_hours: f64,
 }
+fn default_min_likeliness() -> f64 {
+    1.0
+}
 fn default_counterparty_weight() -> f64 {
     0.26
 }
@@ -468,6 +476,7 @@ fn default_pending_weight() -> f64 {
 impl Default for OnChainLinkScoringSettings {
     fn default() -> Self {
         Self {
+            min_likeliness: default_min_likeliness(),
             hash_weight: 0.32,
             amount_weight: 0.12,
             payment_output_weight: 0.18,
@@ -496,27 +505,29 @@ impl OnChainLinkScoringSettings {
     /// The settings screen uses this to auto-save only valid edits instead of
     /// silently normalizing them.
     pub fn is_valid(&self) -> bool {
-        [
-            self.hash_weight,
-            self.amount_weight,
-            self.payment_output_weight,
-            self.fee_adjusted_amount_weight,
-            self.timestamp_weight,
-            self.direction_weight,
-            self.tx_shape_weight,
-            self.unmatched_weight,
-            self.ambiguity_weight,
-            self.counterparty_weight,
-            self.counterparty_reuse_weight,
-            self.provider_match_weight,
-            self.wallet_destination_weight,
-            self.price_plausibility_weight,
-            self.fee_plausibility_weight,
-            self.change_weight,
-            self.pending_weight,
-        ]
-        .into_iter()
-        .all(|weight| weight.is_finite() && weight >= 0.0)
+        self.min_likeliness.is_finite()
+            && (0.0..=1.0).contains(&self.min_likeliness)
+            && [
+                self.hash_weight,
+                self.amount_weight,
+                self.payment_output_weight,
+                self.fee_adjusted_amount_weight,
+                self.timestamp_weight,
+                self.direction_weight,
+                self.tx_shape_weight,
+                self.unmatched_weight,
+                self.ambiguity_weight,
+                self.counterparty_weight,
+                self.counterparty_reuse_weight,
+                self.provider_match_weight,
+                self.wallet_destination_weight,
+                self.price_plausibility_weight,
+                self.fee_plausibility_weight,
+                self.change_weight,
+                self.pending_weight,
+            ]
+            .into_iter()
+            .all(|weight| weight.is_finite() && weight >= 0.0)
             && self.amount_tolerance_sats.is_finite()
             && self.amount_tolerance_sats > 0.0
             && self.timestamp_tolerance_hours.is_finite()
@@ -541,6 +552,11 @@ impl OnChainLinkScoringSettings {
         }
         let defaults = Self::default();
         Self {
+            min_likeliness: if self.min_likeliness.is_finite() {
+                self.min_likeliness.clamp(0.0, 1.0)
+            } else {
+                defaults.min_likeliness
+            },
             hash_weight: non_negative(self.hash_weight),
             amount_weight: non_negative(self.amount_weight),
             payment_output_weight: non_negative(self.payment_output_weight),
@@ -575,6 +591,7 @@ mod tests {
     #[test]
     fn default_scoring_matches_the_utxo_utils_weights() {
         let settings = OnChainLinkScoringSettings::default();
+        assert_eq!(settings.min_likeliness, 1.0);
         assert_eq!(settings.hash_weight, 0.32);
         assert_eq!(settings.amount_tolerance_sats, 5_000.0);
         assert_eq!(settings.timestamp_tolerance_hours, 168.0);
@@ -582,12 +599,32 @@ mod tests {
     #[test]
     fn scoring_normalization_rejects_negative_weights_and_zero_tolerances() {
         let settings = OnChainLinkScoringSettings {
+            min_likeliness: 2.0,
             hash_weight: -1.0,
             amount_tolerance_sats: 0.0,
             timestamp_tolerance_hours: f64::NAN,
             ..OnChainLinkScoringSettings::default()
         }
         .normalized();
+        assert_eq!(settings.min_likeliness, 1.0);
+        assert_eq!(
+            OnChainLinkScoringSettings {
+                min_likeliness: f64::NAN,
+                ..OnChainLinkScoringSettings::default()
+            }
+            .normalized()
+            .min_likeliness,
+            1.0,
+        );
+        assert_eq!(
+            OnChainLinkScoringSettings {
+                min_likeliness: -2.0,
+                ..OnChainLinkScoringSettings::default()
+            }
+            .normalized()
+            .min_likeliness,
+            0.0,
+        );
         assert_eq!(settings.hash_weight, 0.0);
         assert_eq!(settings.amount_tolerance_sats, 5_000.0);
         assert_eq!(settings.timestamp_tolerance_hours, 168.0);
@@ -611,12 +648,23 @@ mod tests {
             ..defaults.clone()
         }
         .is_valid(),);
+        for min in [-0.1, 1.1, f64::NAN, f64::INFINITY] {
+            assert!(
+                !OnChainLinkScoringSettings {
+                    min_likeliness: min,
+                    ..defaults.clone()
+                }
+                .is_valid(),
+                "min_likeliness {min} must be invalid",
+            );
+        }
     }
     #[test]
     fn old_scoring_json_uses_the_new_weight_defaults() {
         let mut value = serde_json::to_value(OnChainLinkScoringSettings::default()).unwrap(); // allow-unwrap: test setup.
         let object = value.as_object_mut().unwrap(); // allow-unwrap: test setup.
         for key in [
+            "min_likeliness",
             "counterparty_weight",
             "counterparty_reuse_weight",
             "provider_match_weight",
@@ -629,6 +677,7 @@ mod tests {
             object.remove(key);
         }
         let decoded: OnChainLinkScoringSettings = serde_json::from_value(value).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(decoded.min_likeliness, 1.0);
         assert_eq!(decoded.counterparty_weight, 0.26);
         assert_eq!(decoded.counterparty_reuse_weight, 0.06);
         assert_eq!(decoded.provider_match_weight, 0.05);

@@ -311,21 +311,63 @@ mod tests {
             OnChainLinkScoringSettings::default(),
         );
         let scoring = OnChainLinkScoringSettings {
+            min_likeliness: 0.9,
             hash_weight: -1.0,
             amount_tolerance_sats: 0.0,
             ..OnChainLinkScoringSettings::default()
         };
         let saved = save_on_chain_link_scoring(&database, &scoring).unwrap();
+        assert_eq!(saved.min_likeliness, 0.9);
         assert_eq!(saved.hash_weight, 0.0);
         assert_eq!(saved.amount_tolerance_sats, 5_000.0);
         assert_eq!(load_on_chain_link_scoring(&database).unwrap(), saved);
+    }
+    #[test]
+    fn stored_minimum_is_normalized_and_a_missing_one_defaults() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let mut value = serde_json::to_value(OnChainLinkScoringSettings::default()).unwrap(); // allow-unwrap: test setup.
+        value["min_likeliness"] = serde_json::json!(2.0);
+        database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .execute(
+                "INSERT INTO setting (key, value) VALUES ('on_chain_link_scoring', ?1)",
+                [value.to_string()],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            load_on_chain_link_scoring(&database)
+                .unwrap() // allow-unwrap: test setup.
+                .min_likeliness,
+            1.0,
+        );
+
+        let mut missing = serde_json::to_value(OnChainLinkScoringSettings::default()).unwrap(); // allow-unwrap: test setup.
+        missing
+            .as_object_mut()
+            .unwrap() // allow-unwrap: test setup.
+            .remove("min_likeliness");
+        database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .execute(
+                "UPDATE setting SET value = ?1 WHERE key = 'on_chain_link_scoring'",
+                [missing.to_string()],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            load_on_chain_link_scoring(&database)
+                .unwrap() // allow-unwrap: test setup.
+                .min_likeliness,
+            1.0,
+        );
     }
     #[test]
     fn invalid_on_chain_link_scoring_falls_back_to_defaults() {
         let database = Database::open_in_memory().unwrap();
         database
             .connection()
-            .unwrap()
+            .unwrap() // allow-unwrap: test setup.
             .execute(
                 "INSERT INTO setting (key, value) VALUES ('on_chain_link_scoring', 'not-json')",
                 [],
