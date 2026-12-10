@@ -4,7 +4,7 @@
 //! may store stricter or slightly more permissive values inside the safe
 //! ranges, but it can never turn off the protections required by the security
 //! contract.
-#![allow(dead_code)]
+#![cfg_attr(not(feature = "server"), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
 
@@ -222,20 +222,11 @@ impl SecuritySettings {
 }
 
 /// Validation failure of one or more security policy fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SecuritySettingsError {
+    #[error("{0}")]
     Message(String),
 }
-
-impl std::fmt::Display for SecuritySettingsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Message(message) => f.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for SecuritySettingsError {}
 
 fn clamp<T: Ord>(value: T, min: T, max: T) -> T {
     value.max(min).min(max)
