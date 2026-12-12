@@ -1,7 +1,7 @@
 use crate::clients::coinmetrics::config::CoinMetricsConfig;
 use crate::clients::coinmetrics::error::CoinMetricsError;
 use crate::clients::coinmetrics::types::ErrorResponse;
-use crate::clients::response::{read_limited, ResponseLimitError};
+use crate::clients::response::read_limited;
 use reqwest::{Client, RequestBuilder};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -10,13 +10,13 @@ use serde::Serialize;
 /// [`CoinMetricsError::Api`].
 #[derive(Clone)]
 pub struct HttpClient {
-    client: Client,
+    client: Result<Client, String>,
     base_url: String,
     api_key: Option<String>,
     max_response_bytes: usize,
 }
 impl HttpClient {
-    pub fn new(config: &CoinMetricsConfig) -> Self {
+    pub fn new(base_url: String, config: &CoinMetricsConfig) -> Self {
         let mut builder = Client::builder();
         if let Some(headers) = &config.headers {
             builder = builder.default_headers(headers.clone());
@@ -25,13 +25,18 @@ impl HttpClient {
         if let Some(timeout) = config.timeout {
             builder = builder.timeout(timeout);
         }
-        let client = builder.build().unwrap_or_else(|_| Client::new());
+        let client = builder.build().map_err(|error| error.to_string());
         Self {
             client,
-            base_url: config.base_url(),
+            base_url,
             api_key: config.api_key.clone(),
             max_response_bytes: config.max_response_bytes.max(1),
         }
+    }
+    fn client(&self) -> Result<&Client, CoinMetricsError> {
+        self.client
+            .as_ref()
+            .map_err(|error| CoinMetricsError::Build(error.clone()))
     }
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base_url, path.trim_start_matches('/'))
@@ -43,7 +48,7 @@ impl HttpClient {
         }
     }
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, CoinMetricsError> {
-        let request = self.with_api_key(self.client.get(self.url(path)));
+        let request = self.with_api_key(self.client()?.get(self.url(path)));
         self.send_json(request).await
     }
     pub async fn get_query<T, Q>(&self, path: &str, query: &Q) -> Result<T, CoinMetricsError>
@@ -51,7 +56,7 @@ impl HttpClient {
         T: DeserializeOwned,
         Q: Serialize + ?Sized,
     {
-        let request = self.with_api_key(self.client.get(self.url(path)).query(query));
+        let request = self.with_api_key(self.client()?.get(self.url(path)).query(query));
         self.send_json(request).await
     }
     pub async fn put_json<T, B>(&self, path: &str, body: &B) -> Result<T, CoinMetricsError>
@@ -59,7 +64,7 @@ impl HttpClient {
         T: DeserializeOwned,
         B: Serialize + ?Sized,
     {
-        let request = self.with_api_key(self.client.put(self.url(path)).json(body));
+        let request = self.with_api_key(self.client()?.put(self.url(path)).json(body));
         self.send_json(request).await
     }
     /// Builds an authenticated WebSocket URL for one of the
@@ -69,7 +74,7 @@ impl HttpClient {
         Q: Serialize + ?Sized,
     {
         let request = self
-            .with_api_key(self.client.get(self.url(path)).query(query))
+            .with_api_key(self.client()?.get(self.url(path)).query(query))
             .build()?;
         let mut url = request.url().clone();
         let scheme = if url.scheme() == "http" { "ws" } else { "wss" };
@@ -83,9 +88,7 @@ impl HttpClient {
     ) -> Result<T, CoinMetricsError> {
         let response = request.send().await?;
         let status = response.status();
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         if !status.is_success() {
             let body = String::from_utf8_lossy(&bytes);
             return Err(api_error(status.as_u16(), &body));
@@ -93,13 +96,6 @@ impl HttpClient {
         Ok(serde_json::from_slice(&bytes)?)
     }
 }
-fn limit_error(error: ResponseLimitError) -> CoinMetricsError {
-    match error {
-        ResponseLimitError::TooLarge => CoinMetricsError::ResponseTooLarge,
-        ResponseLimitError::Request(error) => CoinMetricsError::Http(error),
-    }
-}
-
 fn api_error(status: u16, body: &str) -> CoinMetricsError {
     match serde_json::from_str::<ErrorResponse>(body) {
         Ok(response) => CoinMetricsError::Api {

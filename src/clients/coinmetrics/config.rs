@@ -4,7 +4,7 @@ use std::time::Duration;
 ///
 /// The default configuration targets the free Community API, which needs no API
 /// key. Use [`CoinMetricsConfig::pro`] for the paid API with an API key.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct CoinMetricsConfig {
     /// Hostname (and optional port, e.g. "localhost:8000") of the API server.
     pub hostname: String,
@@ -28,6 +28,19 @@ impl CoinMetricsConfig {
             api_key: Some(api_key.into()),
             ..Default::default()
         }
+    }
+}
+impl std::fmt::Debug for CoinMetricsConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CoinMetricsConfig")
+            .field("hostname", &self.hostname)
+            .field("api_key", &self.api_key.as_ref().map(|_| "[redacted]"))
+            .field("protocol", &self.protocol)
+            .field("headers", &self.headers)
+            .field("timeout", &self.timeout)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .finish()
     }
 }
 impl Default for CoinMetricsConfig {
@@ -83,6 +96,13 @@ mod tests {
         assert_eq!(cfg.hostname, "api.coinmetrics.io");
         assert_eq!(cfg.api_key.as_deref(), Some("secret"));
         assert_eq!(cfg.base_url(), "https://api.coinmetrics.io/v4/");
+    }
+    #[test]
+    fn debug_redacts_the_api_key() {
+        let cfg = CoinMetricsConfig::pro("secret");
+        let debug = format!("{cfg:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(!debug.contains("secret"));
     }
     #[test]
     fn localhost_falls_back_to_http_and_ws() {

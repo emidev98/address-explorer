@@ -122,6 +122,9 @@ pub fn session_token() -> Option<String> {
 }
 
 /// Store a new session token, replacing any previous token.
+/// The native client holds the token in process memory. The browser client
+/// keeps it in per-tab `sessionStorage`: it survives a reload, clears when the
+/// tab closes or the vault locks, and is readable by scripts.
 pub fn set_session_token(token: &str) {
     if token.is_empty() {
         clear_session_token();

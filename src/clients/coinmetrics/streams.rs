@@ -208,7 +208,10 @@ mod tests {
     use super::*;
     use crate::clients::coinmetrics::config::CoinMetricsConfig;
     fn streams() -> Streams {
-        Streams::new(HttpClient::new(&CoinMetricsConfig::pro("secret key")))
+        Streams::new(HttpClient::new(
+            CoinMetricsConfig::pro("secret key").base_url(),
+            &CoinMetricsConfig::pro("secret key"),
+        ))
     }
     #[test]
     fn builds_an_authenticated_wss_url_with_comma_separated_lists() {
@@ -229,7 +232,10 @@ mod tests {
     }
     #[test]
     fn community_streams_use_the_community_host() {
-        let streams = Streams::new(HttpClient::new(&CoinMetricsConfig::default()));
+        let streams = Streams::new(HttpClient::new(
+            CoinMetricsConfig::default().base_url(),
+            &CoinMetricsConfig::default(),
+        ));
         let url = streams
             .market_trades_url(StreamMarketsQuery {
                 markets: vec!["coinbase-btc-usd-spot".into()],

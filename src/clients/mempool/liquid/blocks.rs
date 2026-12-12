@@ -1,5 +1,5 @@
 use crate::clients::mempool::error::MempoolError;
-use crate::clients::mempool::http::HttpClient;
+use crate::clients::mempool::http::{encode_path_segment, HttpClient};
 use crate::clients::mempool::liquid::types::{Block, BlockStatus, Tx};
 #[derive(Clone)]
 pub struct Blocks {
@@ -10,9 +10,11 @@ impl Blocks {
         Self { http }
     }
     pub async fn get_block(&self, hash: &str) -> Result<Block, MempoolError> {
+        let hash = encode_path_segment(hash);
         self.http.get(&format!("/v1/block/{}", hash)).await
     }
     pub async fn get_block_status(&self, hash: &str) -> Result<BlockStatus, MempoolError> {
+        let hash = encode_path_segment(hash);
         self.http.get(&format!("/block/{}/status", hash)).await
     }
     pub async fn get_block_txs(
@@ -20,20 +22,24 @@ impl Blocks {
         hash: &str,
         start_index: Option<i64>,
     ) -> Result<Tx, MempoolError> {
+        let hash = encode_path_segment(hash);
         match start_index {
             Some(i) => self.http.get(&format!("/block/{}/txs/{}", hash, i)).await,
             None => self.http.get(&format!("/block/{}/txs", hash)).await,
         }
     }
     pub async fn get_block_txids(&self, hash: &str) -> Result<Vec<String>, MempoolError> {
+        let hash = encode_path_segment(hash);
         self.http.get(&format!("/block/{}/txids", hash)).await
     }
     pub async fn get_block_txid(&self, hash: &str, index: i64) -> Result<String, MempoolError> {
+        let hash = encode_path_segment(hash);
         self.http
             .get_text(&format!("/block/{}/txid/{}", hash, index))
             .await
     }
     pub async fn get_block_raw(&self, hash: &str) -> Result<String, MempoolError> {
+        let hash = encode_path_segment(hash);
         self.http.get_text(&format!("/block/{}/raw", hash)).await
     }
     pub async fn get_block_height(&self, height: i64) -> Result<String, MempoolError> {

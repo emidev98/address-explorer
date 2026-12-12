@@ -1,10 +1,10 @@
 use crate::clients::mempool::error::MempoolError;
-use crate::clients::response::{read_limited, ResponseLimitError};
+use crate::clients::response::read_limited;
 use reqwest::{Client, Response, StatusCode};
 use serde::de::DeserializeOwned;
 #[derive(Clone)]
 pub struct HttpClient {
-    client: Client,
+    client: Result<Client, String>,
     base_url: String,
     max_response_bytes: usize,
 }
@@ -41,12 +41,17 @@ impl HttpClient {
         if let Some(timeout) = config.timeout {
             builder = builder.timeout(timeout);
         }
-        let client = builder.build().unwrap_or_else(|_| Client::new());
+        let client = builder.build().map_err(|error| error.to_string());
         Self {
             client,
             base_url,
             max_response_bytes: config.max_response_bytes.max(1),
         }
+    }
+    fn client(&self) -> Result<&Client, MempoolError> {
+        self.client
+            .as_ref()
+            .map_err(|error| MempoolError::Build(error.clone()))
     }
     fn url(&self, path: &str) -> String {
         let base = self.base_url.trim_end_matches('/');
@@ -57,40 +62,67 @@ impl HttpClient {
         }
     }
     pub async fn get_text(&self, path: &str) -> Result<String, MempoolError> {
-        let response = self.client.get(self.url(path)).send().await?;
+        let response = self.client()?.get(self.url(path)).send().await?;
         let response = error_for_status(response)?;
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
     pub async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, MempoolError> {
-        let response = self.client.get(self.url(path)).send().await?;
+        let response = self.client()?.get(self.url(path)).send().await?;
         let response = error_for_status(response)?;
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    pub async fn get_query<T: DeserializeOwned, Q>(
+        &self,
+        path: &str,
+        query: &Q,
+    ) -> Result<T, MempoolError>
+    where
+        Q: serde::Serialize + ?Sized,
+    {
+        let response = self
+            .client()?
+            .get(self.url(path))
+            .query(query)
+            .send()
+            .await?;
+        let response = error_for_status(response)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
+        Ok(serde_json::from_slice(&bytes)?)
+    }
+    /// GET with repeated key/value pairs, for array parameters that
+    /// `serde_urlencoded` cannot encode inside a struct.
+    pub async fn get_query_pairs<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, MempoolError> {
+        let response = self
+            .client()?
+            .get(self.url(path))
+            .query(query)
+            .send()
+            .await?;
+        let response = error_for_status(response)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(serde_json::from_slice(&bytes)?)
     }
     pub async fn post_text(&self, path: &str, body: String) -> Result<String, MempoolError> {
-        let response = self.client.post(self.url(path)).body(body).send().await?;
+        let response = self
+            .client()?
+            .post(self.url(path))
+            .body(body)
+            .send()
+            .await?;
         let response = error_for_status(response)?;
-        let bytes = read_limited(response, self.max_response_bytes)
-            .await
-            .map_err(limit_error)?;
+        let bytes = read_limited(response, self.max_response_bytes).await?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 /// `Response::error_for_status`, except that HTTP 429 maps to the dedicated
 /// [`MempoolError::RateLimited`] so callers can pause and resume instead of
 /// handling it as a generic HTTP failure.
-fn limit_error(error: ResponseLimitError) -> MempoolError {
-    match error {
-        ResponseLimitError::TooLarge => MempoolError::ResponseTooLarge,
-        ResponseLimitError::Request(error) => MempoolError::Http(error),
-    }
-}
-
 fn error_for_status(response: Response) -> Result<Response, MempoolError> {
     if response.status() == StatusCode::TOO_MANY_REQUESTS {
         return Err(MempoolError::RateLimited);

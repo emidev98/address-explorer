@@ -58,10 +58,12 @@ verification.
 ### PAT-SEC-004 — Keep one constant-time session
 
 **Status:** Required
-**Applies to:** `src/security/session.rs`
+**Applies to:** `src/security/session.rs`, `src/backend.rs`
 **Rule:** Unlock **MUST** issue one random bearer token, replacing the previous
 one. Validation **MUST** compare in constant time. Lock, timeout, reset, and a
 401 **MUST** clear it. The vault timer **MUST** be the only session lifetime.
+The browser client **MAY** keep the token in per-tab `sessionStorage`; it
+**MUST** describe the token as script-readable rather than zeroized.
 **Why:** One token prevents two clients from sharing one process vault.
 **Canonical:** `src/security/session.rs:21-59,129-138`.
 **Reject when:** a second token, a non-constant compare, or a second clock
@@ -122,12 +124,16 @@ Unix.
 **Status:** Required
 **Applies to:** `src/main.rs`, `src/security/tls.rs`, `src/security/headers.rs`, `src/api/cors.rs`
 **Rule:** A non-loopback server **MUST** serve TLS. CORS **MUST** use the
-explicit `ADDRESS_EXPLORER_CORS_ORIGINS` list and be the outermost layer. The
-hardening headers and the ordered session/version guards **MUST** apply to every
-response.
+explicit `ADDRESS_EXPLORER_CORS_ORIGINS` list, allow the `authorization` header,
+and be the outermost layer. The hardening headers, the ordered
+session/version guards, and the rate limiter **MUST** apply to every data
+response. Process hardening **MUST** stay scoped to the pure server, and a
+missing peer address **MUST NOT** share the loopback rate bucket.
 **Why:** There is no wildcard CORS or cleartext network default.
-**Canonical:** `src/main.rs:75-104`; `src/api/cors.rs:9-54`; `src/security/headers.rs:10-53`.
-**Reject when:** `*` CORS, cleartext non-loopback, or a layer inside CORS appears.
+**Canonical:** `src/main.rs:66-104`; `src/api/cors.rs:9-54`;
+`src/security/headers.rs:10-53`; `src/security/rate_limit.rs:48-54`.
+**Reject when:** `*` CORS, cleartext non-loopback, a layer inside CORS, or a
+loopback fallback key appears.
 **Verify:** preflight, unlisted-origin, and header tests.
 **Related:** `CONTRIBUTING.md` §5.15.
 **Approved by:** `CONTRIBUTING.md` §5.15.
@@ -195,77 +201,59 @@ before commit.
 
 ### PAT-SEC-013 — Redact the unlock token in debug
 
-**Status:** Planned
+**Status:** Required
 **Applies to:** `src/domain/encryption.rs`
 **Rule:** `UnlockResult` **MUST** redact `session_token` in `Debug` while keeping
 the plain JSON field.
 **Why:** The token is a bearer credential.
-**Canonical:** pending; follow-up [#81](https://github.com/emidev98/address-explorer/issues/81).
-**Transitional:** do not print `UnlockResult` with `{:?}`.
+**Canonical:** `src/domain/encryption.rs:127-144`.
 **Reject when:** a new debug line prints the token.
 **Verify:** redaction test.
 **Related:** `CONTRIBUTING.md` §8.4.
-**Approved by:** [#73](https://github.com/emidev98/address-explorer/issues/73).
+**Approved by:** [#81](https://github.com/emidev98/address-explorer/issues/81).
 
 ### PAT-SEC-014 — Enforce the browser import cap
 
-**Status:** Planned
+**Status:** Required
 **Applies to:** `crates/web-worker/src/worker.rs`
 **Rule:** Browser import **MUST** enforce `max_backup_bytes` before decoding and
 restoring, matching native and server import.
 **Why:** A large file can exhaust browser memory.
-**Canonical:** pending; follow-up [#81](https://github.com/emidev98/address-explorer/issues/81).
-**Transitional:** rely on the browser decode limit and report the failure.
+**Canonical:** `crates/web-worker/src/worker.rs:637-657`.
 **Reject when:** an oversized import reaches the VFS.
 **Verify:** oversized-import test.
 **Related:** `CONTRIBUTING.md` §6.7.
-**Approved by:** [#73](https://github.com/emidev98/address-explorer/issues/73).
+**Approved by:** [#81](https://github.com/emidev98/address-explorer/issues/81).
 
 ### PAT-SEC-015 — Re-verify the password on browser unlock
 
-**Status:** Planned
+**Status:** Required
 **Applies to:** `crates/web-worker/src/worker.rs`
 **Rule:** Browser unlock **MUST** derive and compare the key even when the vault
 is already unlocked, as native does.
 **Why:** A stale tab must not unlock with a wrong password.
-**Canonical:** pending; follow-up [#81](https://github.com/emidev98/address-explorer/issues/81).
-**Transitional:** the native behavior is the reference.
+**Canonical:** `crates/web-worker/src/worker.rs:443-463`.
 **Reject when:** an already-unlocked worker returns success without deriving.
 **Verify:** wrong-password-while-unlocked test.
 **Related:** `CONTRIBUTING.md` §5.15.
-**Approved by:** [#73](https://github.com/emidev98/address-explorer/issues/73).
+**Approved by:** [#81](https://github.com/emidev98/address-explorer/issues/81).
 
 ### PAT-SEC-016 — Apply the Argon2 gate everywhere
 
-**Status:** Planned
-**Applies to:** `src/data/vault.rs`, `src/api/encryption.rs`, `crates/web-worker/src/worker.rs`
+**Status:** Required
+**Applies to:** `src/data/vault.rs`, `src/api/encryption.rs`, `src/application/{encryption,data}.rs`, `crates/web-worker/src/worker.rs`
 **Rule:** Every Argon2 derivation **MUST** acquire the shared semaphore, including
 export/import and the browser worker.
 **Why:** The gate is the only memory ceiling.
-**Canonical:** pending; follow-up [#81](https://github.com/emidev98/address-explorer/issues/81).
-**Transitional:** only setup/unlock/rekey on a pure server are gated.
+**Canonical:** `src/application/encryption.rs:33-48`; worker
+`crates/web-worker/src/worker.rs:429-441`.
 **Reject when:** a new derivation bypasses the gate.
 **Verify:** concurrent-derivation test.
 **Related:** `CONTRIBUTING.md` §5.6.
-**Approved by:** [#73](https://github.com/emidev98/address-explorer/issues/73).
+**Approved by:** [#81](https://github.com/emidev98/address-explorer/issues/81).
 
 ## Known deviations
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `crates/web-worker/src/worker.rs:429-433` | Unlock skips verification when already unlocked. | PAT-SEC-003, PAT-SEC-015 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `crates/web-worker/src/worker.rs:599-627` | Browser import has no size cap. | PAT-SEC-006, PAT-SEC-014 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/domain/encryption.rs:121-126` | `UnlockResult` prints the token in `Debug`. | PAT-SEC-002, PAT-SEC-013 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/data/vault.rs:482-492,535-536` | Export/import derive outside the semaphore. | PAT-SEC-010, PAT-SEC-016 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/encryption.rs:80-86,128-133` | Desktop/mobile derive inline. | PAT-SEC-010 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/data.rs:65-68`, `src/data/vault.rs:666-671` | Nested `begin_operation`. | PAT-SEC-005 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/components/encryption.rs:303-310` | “Forgot password?” hidden on a capped server. | PAT-SEC-003, PAT-API-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/backend.rs:136-143` | Web token persists in `sessionStorage`. | PAT-SEC-004 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `crates/web-worker/src/worker.rs:616-622,806-812` | Worker passphrases are plain `String`. | PAT-SEC-002 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/data/backup.rs:385-463,595-600` | `cfg(test)` import duplicates the live path. | PAT-SEC-006 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/data/backup.rs:155-221` | Source/current schema validators differ. | PAT-SEC-006 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/cors.rs:45-49` | `authorization` header missing from CORS docs. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/remote.rs:132-134,261-263` | Remote response bodies are unbounded. | PAT-SEC-008, PAT-CLIENT-003 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/security/rate_limit.rs:49-53` | Missing `ConnectInfo` collapses to localhost. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/encryption.rs:178-219` | Change-password skips unlock backoff. | PAT-SEC-004 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/main.rs:29-30` | Hardening applies to every server build, including desktop. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
+| `src/data/backup.rs:385-463,595-600` | `cfg(test)` import duplicates the live path. | PAT-SEC-006 | [#123](https://github.com/emidev98/address-explorer/issues/123) |
