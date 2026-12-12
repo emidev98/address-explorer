@@ -409,14 +409,7 @@ pub async fn dispatch(
         }
 
         // ---- session ----
-        "session.status" => Ok(serde_json::Value::Null),
-
-        // ---- health ----
-        "health.get" => encode(domain::health::Health {
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
-            api_version: domain::health::API_VERSION,
-            tls_fingerprint: None,
-        }),
+        "session.status" => encode(()),
 
         // ---- prices ----
         "prices.latest" => {

@@ -155,7 +155,7 @@ stored numbers.
 `spawn_blocking` behind the shared semaphore. The permit **MUST** be held for the
 work.
 **Why:** Argon2 blocks the async executor and multiplies memory under load.
-**Canonical:** `src/api/encryption.rs:24-43`.
+**Canonical:** `src/application/encryption.rs:33-48`.
 **Reject when:** setup, unlock, rekey, export, or import derives inline on the
 runtime thread.
 **Verify:** concurrency test and review.

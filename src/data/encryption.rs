@@ -39,6 +39,8 @@ pub enum EncryptionError {
     NotConfigured,
     #[error("the database is locked; enter the password to continue")]
     Locked,
+    #[error("could not issue a session token: {0}")]
+    Session(String),
     #[error("{0}")]
     Message(String),
 }
