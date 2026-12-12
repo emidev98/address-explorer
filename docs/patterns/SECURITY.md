@@ -235,26 +235,23 @@ is already unlocked, as native does.
 
 ### PAT-SEC-016 — Apply the Argon2 gate everywhere
 
-**Status:** Planned
-**Applies to:** `src/data/vault.rs`, `src/api/encryption.rs`, `crates/web-worker/src/worker.rs`
+**Status:** Required
+**Applies to:** `src/data/vault.rs`, `src/api/encryption.rs`, `src/application/{encryption,data}.rs`, `crates/web-worker/src/worker.rs`
 **Rule:** Every Argon2 derivation **MUST** acquire the shared semaphore, including
 export/import and the browser worker.
 **Why:** The gate is the only memory ceiling.
-**Canonical:** pending; follow-up [#81](https://github.com/emidev98/address-explorer/issues/81).
-**Transitional:** only setup/unlock/rekey on a pure server are gated.
+**Canonical:** `src/application/encryption.rs:33-48`; worker
+`crates/web-worker/src/worker.rs:429-441`.
 **Reject when:** a new derivation bypasses the gate.
 **Verify:** concurrent-derivation test.
 **Related:** `CONTRIBUTING.md` §5.6.
-**Approved by:** [#73](https://github.com/emidev98/address-explorer/issues/73).
+**Approved by:** [#81](https://github.com/emidev98/address-explorer/issues/81).
 
 ## Known deviations
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
 | `src/domain/encryption.rs:121-126` | `UnlockResult` prints the token in `Debug`. | PAT-SEC-002, PAT-SEC-013 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/data/vault.rs:482-492,535-536` | Export/import derive outside the semaphore. | PAT-SEC-010, PAT-SEC-016 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/encryption.rs:80-86,128-133` | Desktop/mobile derive inline. | PAT-SEC-010 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/data.rs:65-68`, `src/data/vault.rs:666-671` | Nested `begin_operation`. | PAT-SEC-005 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/components/encryption.rs:303-310` | “Forgot password?” hidden on a capped server. | PAT-SEC-003, PAT-API-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/backend.rs:136-143` | Web token persists in `sessionStorage`. | PAT-SEC-004 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/data/backup.rs:385-463,595-600` | `cfg(test)` import duplicates the live path. | PAT-SEC-006 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
@@ -262,5 +259,4 @@ export/import and the browser worker.
 | `src/api/cors.rs:45-49` | `authorization` header missing from CORS docs. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/api/remote.rs:132-134,261-263` | Remote response bodies are unbounded. | PAT-SEC-008, PAT-CLIENT-003 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/security/rate_limit.rs:49-53` | Missing `ConnectInfo` collapses to localhost. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/encryption.rs:178-219` | Change-password skips unlock backoff. | PAT-SEC-004 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/main.rs:29-30` | Hardening applies to every server build, including desktop. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
