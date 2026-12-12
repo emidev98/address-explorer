@@ -16,7 +16,7 @@ dependencies = [
 
 [[package]]
 name = "address-explorer"
-version = "0.0.6"
+version = "0.0.7"
 dependencies = [
  "address-explorer-core",
  "argon2",
