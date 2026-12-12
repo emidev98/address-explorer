@@ -3057,11 +3057,12 @@
     overflow-y: auto;
   }
 
-  .md3-flow-evidence-header {
+  .md3-table-message {
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 1rem;
+    align-items: center;
+    justify-content: center;
+    gap: 0.75rem;
+    flex-wrap: wrap;
   }
 
   @media (max-width: 84rem) {

@@ -70,7 +70,7 @@ pub use security_settings::SecuritySettingsSection;
 pub use sync_prices_dialog::SyncPricesDialog;
 pub(crate) use sync_prices_dialog::{default_price_range, sync_outcome};
 pub use table_controls::{
-    use_table_selection, use_table_state, SortableHeader, TablePagination, TableSelection,
-    TableSelectionCell, TableSelectionHeader, TableState,
+    use_table_selection, use_table_state, SortableHeader, TableMessageRow, TablePagination,
+    TableSelection, TableSelectionCell, TableSelectionHeader, TableState,
 };
 pub use toast::{use_toast, use_toast_provider, Toast, ToastHost, ToastKind};

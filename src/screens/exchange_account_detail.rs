@@ -9,8 +9,8 @@ use crate::components::format::{format_btc, format_fiat, format_tx_hash};
 use crate::components::{
     import_data_summary_message, use_fiat_currency, use_interface_settings, use_table_selection,
     use_table_state, use_toast, ConfirmDialog, ExchangeInspector, ExchangeKpiGrid,
-    ExchangeLinkDialog, Icon, IconName, ImportDataDialog, SortableHeader, TablePagination,
-    TableSelection, TableSelectionCell, TableSelectionHeader, Toast,
+    ExchangeLinkDialog, Icon, IconName, ImportDataDialog, SortableHeader, TableMessageRow,
+    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, Toast,
 };
 use crate::domain::civil_time;
 use crate::domain::exchange::csv::is_bitcoin_currency;
@@ -123,163 +123,164 @@ pub fn ExchangeAccountDetail(
         loaded_query.set(None);
         navigate_to_detail(navigator, exchange_id, None);
     });
-    let table_content = match &transactions() {
-        None => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant", "Loading transactions..." }
-            }
-        }
-        Some(Err(error)) => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant",
-                    "Error loading transactions: {error}"
-                }
-            }
-        }
-        Some(Ok(page_data)) if page_data.items.is_empty() => {
-            rsx! {
-                p { class: "text-body-medium text-on-surface-variant",
-                    "No transactions imported yet. Import a CSV or add a transaction manually."
-                }
-            }
-        }
-        Some(Ok(page_data)) => {
-            let total = page_data.total;
-            let items = page_data.items.clone();
-            let page_ids = items.iter().map(|row| row.id).collect::<Vec<_>>();
-            let selected_snapshot = selection.snapshot();
-            let selected_count = selection.len();
-            let all_selected = selection.all_selected(&page_ids);
-            let selectable_ids = page_ids.clone();
-            let rows_for_bulk_delete = items.clone();
-            let delete_action_label = if selected_count == 0 {
-                "Select transactions to delete".to_string()
+    let transaction_state = transactions();
+    let page_ids = match &transaction_state {
+        Some(Ok(page_data)) => page_data.items.iter().map(|row| row.id).collect::<Vec<_>>(),
+        _ => Vec::new(),
+    };
+    let selected_snapshot = selection.snapshot();
+    let selected_count = selection.len();
+    let all_selected = selection.all_selected(&page_ids);
+    let selectable_ids = page_ids.clone();
+    let total = match &transaction_state {
+        Some(Ok(page_data)) => Some(page_data.total),
+        _ => None,
+    };
+    let delete_action_label = if selected_count == 0 {
+        "Select transactions to delete".to_string()
+    } else {
+        format!(
+            "Delete {selected_count} {}",
+            if selected_count == 1 {
+                "transaction"
             } else {
-                format!(
-                    "Delete {selected_count} {}",
-                    if selected_count == 1 {
-                        "transaction"
-                    } else {
-                        "transactions"
-                    },
-                )
-            };
-            rsx! {
-                div { class: "md3-table-container",
-                    table { class: "md3-table md3-exchange-transactions-table",
-                        thead {
-                            tr {
-                                TableSelectionHeader {
-                                    all_selected,
-                                    indeterminate: selection
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .some_selected(& page_ids) && ! all_selected,
-                                    select_all_label: "Select all transactions on this page".to_string(),
-                                    disabled: page_ids
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .is_empty(),
-                                    on_toggle_all: move |checked| {
-                                        selection.set_many(&selectable_ids, checked);
-                                    },
-                                    button {
-                                        r#type: "button",
-                                        class: "md3-icon-button md3-icon-button-danger",
-                                        disabled: selection
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .is_empty(),
-                                        title: "{delete_action_label}",
-                                        aria_label: "{delete_action_label}",
-                                        onclick: move |_| {
-                                            let snapshot = selection.snapshot();
-                                            let rows = rows_for_bulk_delete
-                                                .iter()
-                                                .filter(|row| snapshot.contains(&row.id))
-                                                .cloned()
-                                                .collect::<Vec<_>>();
-                                            if rows.is_empty() {
-                                                return;
-                                            }
-                                            if editor_transaction().as_ref().is_some_and(|row| snapshot.contains(&row.id)) {
-                                                close_editor.call(());
-                                            }
-                                            if confirm_destructive {
-                                                delete_target.set(Some(rows));
-                                            } else {
-                                                remove_transactions(
-                                                    toast,
-                                                    detail,
-                                                    transactions,
-                                                    exchange_id,
-                                                    selection,
-                                                    rows,
-                                                );
-                                            }
-                                        },
-                                        Icon { name: IconName::Delete, size: 20 }
+                "transactions"
+            },
+        )
+    };
+    let table_state_for_delete = transaction_state.clone();
+    let table_content = rsx! {
+        div { class: "md3-table-container",
+            table { class: "md3-table md3-exchange-transactions-table",
+                thead {
+                    tr {
+                        TableSelectionHeader {
+                            all_selected,
+                            indeterminate: selection.some_selected(&page_ids) && !all_selected,
+                            select_all_label: "Select all transactions on this page".to_string(),
+                            disabled: page_ids.is_empty(),
+                            on_toggle_all: move |checked| {
+                                selection.set_many(&selectable_ids, checked);
+                            },
+                            button {
+                                r#type: "button",
+                                class: "md3-icon-button md3-icon-button-danger",
+                                disabled: selection.is_empty(),
+                                title: "{delete_action_label}",
+                                aria_label: "{delete_action_label}",
+                                onclick: move |_| {
+                                    let snapshot = selection.snapshot();
+                                    let rows = match &table_state_for_delete {
+                                        Some(Ok(page_data)) => page_data
+                                            .items
+                                            .iter()
+                                            .filter(|row| snapshot.contains(&row.id))
+                                            .cloned()
+                                            .collect::<Vec<_>>(),
+                                        _ => Vec::new(),
+                                    };
+                                    if rows.is_empty() {
+                                        return;
                                     }
-                                }
-                                SortableHeader {
-                                    label: "Date".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("date"),
-                                    on_sort: move |_| {
-                                        table.sort("date", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "Type".to_string(),
-                                    active_direction: table.direction_for("type"),
-                                    on_sort: move |_| {
-                                        table.sort("type", SortDirection::Asc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "Amount".to_string(),
-                                    active_direction: table.direction_for("amount"),
-                                    on_sort: move |_| {
-                                        table.sort("amount", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
-                                th { "Value ({table_currency})" }
-                                SortableHeader {
-                                    label: "Fee".to_string(),
-                                    active_direction: table.direction_for("fee"),
-                                    on_sort: move |_| {
-                                        table.sort("fee", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "On-chain".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("on_chain"),
-                                    on_sort: move |_| {
-                                        table.sort("on_chain", SortDirection::Asc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "Exchange Tx Hash".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("tx_hash"),
-                                    on_sort: move |_| {
-                                        table.sort("tx_hash", SortDirection::Asc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
-                                    label: "Description".to_string(),
-                                    active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .direction_for("description"),
-                                    on_sort: move |_| {
-                                        table.sort("description", SortDirection::Asc);
-                                        selection.clear();
-                                    },
-                                }
+                                    if editor_transaction().as_ref().is_some_and(|row| snapshot.contains(&row.id)) {
+                                        close_editor.call(());
+                                    }
+                                    if confirm_destructive {
+                                        delete_target.set(Some(rows));
+                                    } else {
+                                        remove_transactions(
+                                            toast,
+                                            detail,
+                                            transactions,
+                                            exchange_id,
+                                            selection,
+                                            rows,
+                                        );
+                                    }
+                                },
+                                Icon { name: IconName::Delete, size: 20 }
                             }
                         }
-                        tbody {
-                            for transaction in &items {
+                        SortableHeader {
+                            label: "Date".to_string(),
+                            active_direction: table.direction_for("date"),
+                            on_sort: move |_| {
+                                table.sort("date", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "Type".to_string(),
+                            active_direction: table.direction_for("type"),
+                            on_sort: move |_| {
+                                table.sort("type", SortDirection::Asc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "Amount".to_string(),
+                            active_direction: table.direction_for("amount"),
+                            on_sort: move |_| {
+                                table.sort("amount", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                        th { "Value ({table_currency})" }
+                        SortableHeader {
+                            label: "Fee".to_string(),
+                            active_direction: table.direction_for("fee"),
+                            on_sort: move |_| {
+                                table.sort("fee", SortDirection::Desc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "On-chain".to_string(),
+                            active_direction: table.direction_for("on_chain"),
+                            on_sort: move |_| {
+                                table.sort("on_chain", SortDirection::Asc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "Exchange Tx Hash".to_string(),
+                            active_direction: table.direction_for("tx_hash"),
+                            on_sort: move |_| {
+                                table.sort("tx_hash", SortDirection::Asc);
+                                selection.clear();
+                            },
+                        }
+                        SortableHeader {
+                            label: "Description".to_string(),
+                            active_direction: table.direction_for("description"),
+                            on_sort: move |_| {
+                                table.sort("description", SortDirection::Asc);
+                                selection.clear();
+                            },
+                        }
+                    }
+                }
+                tbody {
+                    match &transaction_state {
+                        None => rsx! {
+                            TableMessageRow { colspan: 9, message: "Loading transactions...".to_string() }
+                        },
+                        Some(Err(error)) => rsx! {
+                            TableMessageRow {
+                                colspan: 9,
+                                message: format!("Error loading transactions: {error}"),
+                                retry: Some(EventHandler::new(move |_| transactions.restart())),
+                            }
+                        },
+                        Some(Ok(page_data)) if page_data.items.is_empty() => rsx! {
+                            TableMessageRow {
+                                colspan: 9,
+                                message: "No transactions imported yet. Import a CSV or add a transaction manually.".to_string(),
+                                retry: Some(EventHandler::new(move |_| transactions.restart())),
+                            }
+                        },
+                        Some(Ok(page_data)) => rsx! {
+                            for transaction in &page_data.items {
                                 {
                                     let row = transaction.clone();
                                     let edit_row = row.clone();
@@ -393,7 +394,7 @@ pub fn ExchangeAccountDetail(
                                             }
                                             td {
                                                 if let Some(amount) = row.converted_fiat_amount {
-                                                    "{format_fiat(amount, row.converted_fiat_currency.as_deref().unwrap_or(\"\"))}"
+                                                    "{format_fiat(amount, row.converted_fiat_currency.as_deref().unwrap_or(table_currency.as_str()))}"
                                                 } else {
                                                     "-"
                                                 }
@@ -409,6 +410,8 @@ pub fn ExchangeAccountDetail(
                         }
                     }
                 }
+            }
+            if let Some(total) = total {
                 TablePagination {
                     page: table.page(),
                     page_size: DEFAULT_PAGE_SIZE,
@@ -481,7 +484,7 @@ pub fn ExchangeAccountDetail(
                         r#type: "button",
                         class: "md3-button-tonal",
                         onclick: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        show_import_data.set(true),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                show_import_data.set(true),
                         "Import Data"
                     }
                     button {
@@ -522,7 +525,7 @@ pub fn ExchangeAccountDetail(
                         exchange_id,
                         transaction: editor_transaction(),
                         on_close: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        close_editor.call(()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                close_editor.call(()),
                         on_saved: move |saved: ExchangeTransaction| {
                             toast.success("Exchange transaction saved.");
                             close_editor.call(());
@@ -538,7 +541,7 @@ pub fn ExchangeAccountDetail(
             ImportDataDialog {
                 exchange_id: Some(exchange_id),
                 exchange_name: Some(account
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .name.clone()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .name.clone()),
                 on_close: move |_| show_import_data.set(false),
                 on_imported: move |summary: ImportDataSummary| {
                     toast.success(import_data_summary_message(&summary));
@@ -597,7 +600,7 @@ pub fn ExchangeAccountDetail(
                         confirm_text: "Remove".to_string(),
                         cancel_text: "Cancel".to_string(),
                         on_cancel: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        delete_target.set(None),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                delete_target.set(None),
                         on_confirm: move |_| {
                             let selected_transactions = selected_transactions.clone();
                             if editor_transaction()
