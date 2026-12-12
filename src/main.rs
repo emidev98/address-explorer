@@ -26,7 +26,7 @@ fn main() {
     api::version::install_client_header();
     backend::init();
 
-    #[cfg(feature = "server")]
+    #[cfg(all(feature = "server", not(any(feature = "desktop", feature = "mobile"))))]
     security::hardening::apply();
 
     #[cfg(feature = "server")]
