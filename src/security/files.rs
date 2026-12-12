@@ -1,6 +1,5 @@
 //! Private file creation, permission hardening, and stale temp cleanup.
 
-use crate::domain::security_settings::ExportFileMode;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -11,7 +10,7 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 
 const PRIVATE_FILE_MODE: u32 = 0o600;
 const PRIVATE_DIR_MODE: u32 = 0o700;
-const READ_ONLY_FILE_MODE: u32 = 0o400;
+const STALE_TEMP_AGE: Duration = Duration::from_secs(3600);
 const TEMP_PREFIX: &str = ".address-explorer-";
 
 /// Create a directory and, when it is new, restrict it to the owner on Unix.
@@ -87,22 +86,36 @@ pub fn set_private_file(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Apply the configured export mode after the file is complete.
-pub fn apply_export_mode(path: &Path, mode: ExportFileMode) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        let unix_mode = match mode {
-            ExportFileMode::OwnerReadWrite => PRIVATE_FILE_MODE,
-            ExportFileMode::OwnerReadOnly => READ_ONLY_FILE_MODE,
+/// Remove Address Explorer temporary files older than one hour.
+pub fn cleanup_stale_temp_files(directory: &Path) {
+    let Ok(entries) = fs::read_dir(directory) else {
+        return;
+    };
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
         };
-        fs::set_permissions(path, fs::Permissions::from_mode(unix_mode))
-            .map_err(|error| format!("could not set export permissions: {error}"))?;
+        if !name.starts_with(TEMP_PREFIX) {
+            continue;
+        }
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if now.duration_since(modified).unwrap_or_default() < STALE_TEMP_AGE {
+            continue;
+        }
+        best_effort_overwrite_and_remove(&path);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let _ = fs::remove_file(PathBuf::from(sidecar));
+        }
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, mode);
-    }
-    Ok(())
 }
 
 /// Best-effort overwrite before unlinking a plaintext database or safety copy.
@@ -129,39 +142,6 @@ pub fn best_effort_overwrite_and_remove(path: &Path) {
         eprintln!("could not overwrite {}: {error}", path.display());
     }
     let _ = fs::remove_file(path);
-}
-
-/// Remove old Address Explorer temporary files left by a crash.
-pub fn cleanup_stale_temp_files(directory: &Path, older_than_hours: u64) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    let cutoff = Duration::from_secs(older_than_hours.saturating_mul(3600).max(3600));
-    let now = SystemTime::now();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-            continue;
-        };
-        if !name.starts_with(TEMP_PREFIX) {
-            continue;
-        }
-        let Ok(metadata) = entry.metadata() else {
-            continue;
-        };
-        let Ok(modified) = metadata.modified() else {
-            continue;
-        };
-        if now.duration_since(modified).unwrap_or_default() < cutoff {
-            continue;
-        }
-        best_effort_overwrite_and_remove(&path);
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let mut sidecar = path.as_os_str().to_os_string();
-            sidecar.push(suffix);
-            let _ = fs::remove_file(PathBuf::from(sidecar));
-        }
-    }
 }
 
 fn temporary_sibling(path: &Path) -> PathBuf {
@@ -202,9 +182,23 @@ mod tests {
         assert_eq!(directory_mode.permissions().mode() & 0o777, 0o700);
         let file_mode = fs::metadata(&file).unwrap(); // allow-unwrap: test setup.
         assert_eq!(file_mode.permissions().mode() & 0o777, 0o600);
-        apply_export_mode(&file, ExportFileMode::OwnerReadOnly).unwrap(); // allow-unwrap: test setup.
-        let exported_mode = fs::metadata(&file).unwrap(); // allow-unwrap: test setup.
-        assert_eq!(exported_mode.permissions().mode() & 0o777, 0o400);
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn stale_temp_cleanup_keeps_recent_files() {
+        let directory = temp_dir("cleanup-recent");
+        let old = directory.join(".address-explorer-old.sqlite");
+        let recent = directory.join(".address-explorer-recent.sqlite");
+        fs::write(&old, b"old").unwrap(); // allow-unwrap: test setup.
+        fs::write(&recent, b"recent").unwrap(); // allow-unwrap: test setup.
+        let old_time = SystemTime::now() - Duration::from_secs(7200);
+        let recent_time = SystemTime::now() - Duration::from_secs(1800);
+        let _ = filetime_set(&old, old_time);
+        let _ = filetime_set(&recent, recent_time);
+        cleanup_stale_temp_files(&directory);
+        assert!(!old.exists());
+        assert!(recent.exists());
         let _ = fs::remove_dir_all(directory);
     }
 
@@ -215,7 +209,7 @@ mod tests {
         fs::write(&old, b"old").unwrap(); // allow-unwrap: test setup.
         let now = SystemTime::now() - Duration::from_secs(7200);
         let _ = filetime_set(&old, now);
-        cleanup_stale_temp_files(&directory, 1);
+        cleanup_stale_temp_files(&directory);
         assert!(!old.exists());
         let _ = fs::remove_dir_all(directory);
     }

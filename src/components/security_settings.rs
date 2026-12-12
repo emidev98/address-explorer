@@ -7,13 +7,9 @@
 use crate::api::settings::{get_security_settings_api, save_security_settings_api};
 use crate::components::use_toast;
 use crate::domain::security_settings::{
-    ExportFileMode, SecuritySettings, MAX_API_BURST, MAX_API_REQUESTS_PER_MINUTE,
-    MAX_ARGON2_CONCURRENCY, MAX_BACKUP_BYTES, MAX_EXTERNAL_TIMEOUT_SECS, MAX_JSON_BODY_BYTES,
-    MAX_PASSWORD_MIN_LENGTH, MAX_RESPONSE_BYTES, MAX_STALE_TEMP_HOURS, MAX_TOKEN_BYTES,
-    MAX_UNLOCK_BACKOFF_SECS, MAX_UNLOCK_FAILURES, MIN_API_BURST, MIN_API_REQUESTS_PER_MINUTE,
-    MIN_ARGON2_CONCURRENCY, MIN_BACKUP_BYTES, MIN_EXTERNAL_TIMEOUT_SECS, MIN_JSON_BODY_BYTES,
-    MIN_PASSWORD_MIN_LENGTH, MIN_RESPONSE_BYTES, MIN_STALE_TEMP_HOURS, MIN_TOKEN_BYTES,
-    MIN_UNLOCK_BACKOFF_SECS, MIN_UNLOCK_FAILURES,
+    SecuritySettings, MAX_BACKUP_BYTES, MAX_EXTERNAL_TIMEOUT_SECS, MAX_PASSWORD_MIN_LENGTH,
+    MAX_RESPONSE_BYTES, MIN_BACKUP_BYTES, MIN_EXTERNAL_TIMEOUT_SECS, MIN_PASSWORD_MIN_LENGTH,
+    MIN_RESPONSE_BYTES,
 };
 use dioxus::prelude::*;
 
@@ -112,26 +108,6 @@ pub fn SecuritySettingsSection() -> Element {
                         },
                     }
                     SecurityField {
-                        id: "security-json-body".to_string(),
-                        label: "Normal API body limit (MiB)".to_string(),
-                        hint: format!(
-                            "Allowed: {} KiB–{} MiB.",
-                            MIN_JSON_BODY_BYTES / 1024,
-                            MAX_JSON_BODY_BYTES / (1024 * 1024),
-                        ),
-                        value: (current.max_json_body_bytes / (1024 * 1024)).to_string(),
-                        disabled: *saving.read(),
-                        on_input: move |value: String| {
-                            if let Ok(parsed) = value.parse::<u64>() {
-                                if let Some(bytes) = parsed.checked_mul(1024 * 1024) {
-                                    let mut next = draft();
-                                    next.max_json_body_bytes = bytes;
-                                    draft.set(next);
-                                }
-                            }
-                        },
-                    }
-                    SecurityField {
                         id: "security-backup-max".to_string(),
                         label: "Maximum imported backup (MiB)".to_string(),
                         hint: format!(
@@ -148,96 +124,6 @@ pub fn SecuritySettingsSection() -> Element {
                                     next.max_backup_bytes = bytes;
                                     draft.set(next);
                                 }
-                            }
-                        },
-                    }
-                    SecurityField {
-                        id: "security-token-bytes".to_string(),
-                        label: "Session token length (bytes)".to_string(),
-                        hint: format!("Allowed: {MIN_TOKEN_BYTES}–{MAX_TOKEN_BYTES}. Applies to new sessions."),
-                        value: current.session_token_bytes.to_string(),
-                        disabled: *saving.read(),
-                        on_input: move |value: String| {
-                            if let Ok(parsed) = value.parse::<u8>() {
-                                let mut next = draft();
-                                next.session_token_bytes = parsed;
-                                draft.set(next);
-                            }
-                        },
-                    }
-                    SecurityField {
-                        id: "security-argon2".to_string(),
-                        label: "Concurrent Argon2 operations".to_string(),
-                        hint: format!(
-                            "Allowed: {MIN_ARGON2_CONCURRENCY}–{MAX_ARGON2_CONCURRENCY}. Each operation uses about 64 MiB.",
-                        ),
-                        value: current.max_concurrent_argon2.to_string(),
-                        disabled: *saving.read(),
-                        on_input: move |value: String| {
-                            if let Ok(parsed) = value.parse::<u8>() {
-                                let mut next = draft();
-                                next.max_concurrent_argon2 = parsed;
-                                draft.set(next);
-                            }
-                        },
-                    }
-                    SecurityField {
-                        id: "security-unlock-failures".to_string(),
-                        label: "Failed unlocks before backoff".to_string(),
-                        hint: format!("Allowed: {MIN_UNLOCK_FAILURES}–{MAX_UNLOCK_FAILURES}."),
-                        value: current.unlock_failure_threshold.to_string(),
-                        disabled: *saving.read(),
-                        on_input: move |value: String| {
-                            if let Ok(parsed) = value.parse::<u32>() {
-                                let mut next = draft();
-                                next.unlock_failure_threshold = parsed;
-                                draft.set(next);
-                            }
-                        },
-                    }
-                    SecurityField {
-                        id: "security-unlock-backoff".to_string(),
-                        label: "Unlock backoff (seconds)".to_string(),
-                        hint: format!(
-                            "Allowed: {MIN_UNLOCK_BACKOFF_SECS}–{MAX_UNLOCK_BACKOFF_SECS}. Grows exponentially after the threshold.",
-                        ),
-                        value: current.unlock_backoff_secs.to_string(),
-                        disabled: *saving.read(),
-                        on_input: move |value: String| {
-                            if let Ok(parsed) = value.parse::<u64>() {
-                                let mut next = draft();
-                                next.unlock_backoff_secs = parsed;
-                                draft.set(next);
-                            }
-                        },
-                    }
-                    SecurityField {
-                        id: "security-api-rate".to_string(),
-                        label: "API requests per minute".to_string(),
-                        hint: format!(
-                            "Allowed: {MIN_API_REQUESTS_PER_MINUTE}–{MAX_API_REQUESTS_PER_MINUTE} per client.",
-                        ),
-                        value: current.api_requests_per_minute.to_string(),
-                        disabled: *saving.read(),
-                        on_input: move |value: String| {
-                            if let Ok(parsed) = value.parse::<u32>() {
-                                let mut next = draft();
-                                next.api_requests_per_minute = parsed;
-                                draft.set(next);
-                            }
-                        },
-                    }
-                    SecurityField {
-                        id: "security-api-burst".to_string(),
-                        label: "API rate burst".to_string(),
-                        hint: format!("Allowed: {MIN_API_BURST}–{MAX_API_BURST}."),
-                        value: current.api_rate_burst.to_string(),
-                        disabled: *saving.read(),
-                        on_input: move |value: String| {
-                            if let Ok(parsed) = value.parse::<u32>() {
-                                let mut next = draft();
-                                next.api_rate_burst = parsed;
-                                draft.set(next);
                             }
                         },
                     }
@@ -276,54 +162,6 @@ pub fn SecuritySettingsSection() -> Element {
                                 }
                             }
                         },
-                    }
-                    SecurityField {
-                        id: "security-stale-temp".to_string(),
-                        label: "Stale temporary-file age (hours)".to_string(),
-                        hint: format!(
-                            "Allowed: {MIN_STALE_TEMP_HOURS}–{MAX_STALE_TEMP_HOURS}. Older Address Explorer temp files are removed at startup.",
-                        ),
-                        value: current.stale_temp_cleanup_hours.to_string(),
-                        disabled: *saving.read(),
-                        on_input: move |value: String| {
-                            if let Ok(parsed) = value.parse::<u64>() {
-                                let mut next = draft();
-                                next.stale_temp_cleanup_hours = parsed;
-                                draft.set(next);
-                            }
-                        },
-                    }
-                    div { class: "md3-settings-field",
-                        label {
-                            class: "text-body-medium text-on-surface-variant",
-                            r#for: "security-export-mode",
-                            "Exported file permissions"
-                        }
-                        div { class: "md3-text-field",
-                            select {
-                                id: "security-export-mode",
-                                class: "md3-input",
-                                value: current.export_file_mode.as_str(),
-                                disabled: *saving.read(),
-                                onchange: move |event| {
-                                    if let Some(mode) = ExportFileMode::from_value(&event.value()) {
-                                        let mut next = draft();
-                                        next.export_file_mode = mode;
-                                        draft.set(next);
-                                    }
-                                },
-                                for mode in ExportFileMode::ALL {
-                                    option {
-                                        value: "{mode.as_str()}",
-                                        selected: current.export_file_mode == mode,
-                                        "{mode.label()}"
-                                    }
-                                }
-                            }
-                        }
-                        p { class: "text-body-small text-on-surface-variant",
-                            "Only stricter export modes are available. Live database and key files stay 0600."
-                        }
                     }
                 }
                 if let Some(message) = error() {

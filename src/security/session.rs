@@ -6,7 +6,6 @@
 //! Session lifetime is the vault inactivity timer; there is no second clock.
 #![allow(dead_code, unused_imports)]
 
-use crate::security::policy;
 use base64::Engine;
 use dioxus::server::axum::{
     extract::Request,
@@ -18,6 +17,8 @@ use dioxus::server::axum::{
 use std::sync::{LazyLock, RwLock};
 use zeroize::Zeroizing;
 
+const SESSION_TOKEN_BYTES: usize = 32;
+
 struct ActiveSession {
     token: Zeroizing<Vec<u8>>,
 }
@@ -26,8 +27,7 @@ static SESSION: LazyLock<RwLock<Option<ActiveSession>>> = LazyLock::new(|| RwLoc
 
 /// Issue a new session, invalidating the previous one.
 pub fn issue() -> Result<String, String> {
-    let length = policy::current().session_token_bytes as usize;
-    let mut token = Zeroizing::new(vec![0u8; length]);
+    let mut token = Zeroizing::new(vec![0u8; SESSION_TOKEN_BYTES]);
     getrandom::getrandom(token.as_mut_slice())
         .map_err(|_| "the operating system random generator failed".to_string())?;
     let encoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(token.as_slice());
@@ -152,6 +152,18 @@ mod tests {
         let second = issue().expect("session"); // allow-unwrap: test setup.
         assert!(!validate(&first));
         assert!(validate(&second));
+        clear();
+    }
+
+    #[test]
+    fn new_tokens_are_thirty_two_bytes() {
+        let _guard = TEST_LOCK.lock().expect("session test lock"); // allow-unwrap: test setup.
+        clear();
+        let token = issue().expect("session"); // allow-unwrap: test setup.
+        let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(token)
+            .expect("base64url token"); // allow-unwrap: test setup.
+        assert_eq!(decoded.len(), 32);
         clear();
     }
 

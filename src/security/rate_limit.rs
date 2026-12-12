@@ -1,7 +1,6 @@
 //! Per-client request limiting and failed-unlock backoff.
 #![allow(dead_code, unused_imports)]
 
-use crate::security::policy;
 use dioxus::server::axum::{
     extract::{ConnectInfo, Request},
     http::StatusCode,
@@ -13,6 +12,12 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
+const UNLOCK_FAILURE_THRESHOLD: u32 = 5;
+const UNLOCK_BACKOFF_SECS: u64 = 30;
+const UNLOCK_BACKOFF_MAX_SECS: u64 = 300;
+const API_RATE_BURST: u32 = 50;
+const API_REQUESTS_PER_MINUTE: u32 = 60;
 
 struct Bucket {
     tokens: f64,
@@ -45,7 +50,6 @@ pub async fn layer(request: Request, next: Next) -> Response {
     {
         return next.run(request).await;
     }
-    let settings = policy::current();
     let ip = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -53,8 +57,8 @@ pub async fn layer(request: Request, next: Next) -> Response {
         // A missing extension shares a distinct bucket instead of pretending
         // to be loopback, so local traffic keeps its own identity.
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-    let capacity = settings.api_rate_burst.max(1) as f64;
-    let refill_per_second = settings.api_requests_per_minute.max(1) as f64 / 60.0;
+    let capacity = API_RATE_BURST as f64;
+    let refill_per_second = API_REQUESTS_PER_MINUTE as f64 / 60.0;
     if !allow(ip, capacity, refill_per_second) {
         let body = Json(serde_json::json!({
             "message": "too many requests; retry shortly",
@@ -91,21 +95,22 @@ pub fn unlock_allowed() -> Result<(), u64> {
 /// Record a failed password attempt and start exponential backoff once the
 /// configured threshold is reached.
 pub fn record_unlock_failure() {
-    let settings = policy::current();
     let mut state = match UNLOCK.lock() {
         Ok(state) => state,
         Err(poisoned) => poisoned.into_inner(),
     };
     state.failures = state.failures.saturating_add(1);
-    if state.failures < settings.unlock_failure_threshold {
+    if state.failures < UNLOCK_FAILURE_THRESHOLD {
         return;
     }
     let extra = state
         .failures
-        .saturating_sub(settings.unlock_failure_threshold)
+        .saturating_sub(UNLOCK_FAILURE_THRESHOLD)
         .min(6);
     let factor = 1u64 << extra;
-    let delay = settings.unlock_backoff_secs.saturating_mul(factor).min(300);
+    let delay = UNLOCK_BACKOFF_SECS
+        .saturating_mul(factor)
+        .min(UNLOCK_BACKOFF_MAX_SECS);
     state.blocked_until = Instant::now().checked_add(Duration::from_secs(delay));
 }
 
@@ -140,4 +145,45 @@ fn allow(ip: IpAddr, capacity: f64, refill_per_second: f64) -> bool {
     }
     bucket.tokens -= 1.0;
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn limiter_values_are_fixed() {
+        assert_eq!(UNLOCK_FAILURE_THRESHOLD, 5);
+        assert_eq!(UNLOCK_BACKOFF_SECS, 30);
+        assert_eq!(UNLOCK_BACKOFF_MAX_SECS, 300);
+        assert_eq!(API_RATE_BURST, 50);
+        assert_eq!(API_REQUESTS_PER_MINUTE, 60);
+    }
+
+    #[test]
+    fn burst_allows_fifty_then_rejects() {
+        let _guard = TEST_LOCK.lock().expect("rate test lock"); // allow-unwrap: test setup.
+        let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
+        for _ in 0..50 {
+            assert!(allow(ip, API_RATE_BURST as f64, 0.0));
+        }
+        assert!(!allow(ip, API_RATE_BURST as f64, 0.0));
+    }
+
+    #[test]
+    fn unlock_backoff_starts_on_the_fifth_failure() {
+        let _guard = TEST_LOCK.lock().expect("rate test lock"); // allow-unwrap: test setup.
+        record_unlock_success();
+        for _ in 0..UNLOCK_FAILURE_THRESHOLD - 1 {
+            record_unlock_failure();
+        }
+        assert!(unlock_allowed().is_ok());
+        record_unlock_failure();
+        let seconds = unlock_allowed().expect_err("blocked"); // allow-unwrap: test setup.
+        assert!((UNLOCK_BACKOFF_SECS - 1..=UNLOCK_BACKOFF_SECS).contains(&seconds));
+        record_unlock_success();
+        assert!(unlock_allowed().is_ok());
+    }
 }

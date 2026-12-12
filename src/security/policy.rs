@@ -22,24 +22,20 @@ pub const fn is_network_server() -> bool {
     ))
 }
 
+const ARGON2_CONCURRENCY: usize = 2;
+
 static CURRENT: LazyLock<RwLock<SecuritySettings>> =
     LazyLock::new(|| RwLock::new(SecuritySettings::default()));
-static ARGON2_GATE: LazyLock<RwLock<Arc<Semaphore>>> = LazyLock::new(|| {
-    let permits = SecuritySettings::default().max_concurrent_argon2 as usize;
-    RwLock::new(Arc::new(Semaphore::new(permits)))
-});
+static ARGON2_GATE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(ARGON2_CONCURRENCY)));
 
 /// The policy that currently applies to this process.
 pub fn current() -> SecuritySettings {
     read().clone()
 }
 
-/// Replace the active policy and rebuild the Argon2 concurrency gate.
+/// Replace the active policy.
 pub fn replace(settings: SecuritySettings) {
-    let permits = settings.max_concurrent_argon2.max(1) as usize;
-    if let Ok(mut gate) = ARGON2_GATE.write() {
-        *gate = Arc::new(Semaphore::new(permits));
-    }
     if let Ok(mut current) = CURRENT.write() {
         *current = settings;
     }
@@ -59,7 +55,7 @@ pub fn load_from_database(database: &Database) -> Result<SecuritySettings, Datab
     settings_repository::save_security_settings(database, &settings)?;
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(parent) = database.path().and_then(std::path::Path::parent) {
-        crate::security::files::cleanup_stale_temp_files(parent, settings.stale_temp_cleanup_hours);
+        crate::security::files::cleanup_stale_temp_files(parent);
     }
     replace(settings.clone());
     Ok(settings)
@@ -77,15 +73,12 @@ pub fn save_to_database(
     Ok(settings.clone())
 }
 
-/// Snapshot of the Argon2 concurrency gate. Operations hold a clone of the
-/// semaphore for their lifetime, so changing the policy cannot deadlock an
+/// Snapshot of the process-wide Argon2 concurrency gate. Operations hold a
+/// permit for their lifetime, so a policy replacement cannot deadlock an
 /// operation that already started.
 #[allow(dead_code)]
 pub fn argon2_gate() -> Arc<Semaphore> {
-    match ARGON2_GATE.read() {
-        Ok(gate) => Arc::clone(&gate),
-        Err(poisoned) => Arc::clone(&poisoned.into_inner()),
-    }
+    Arc::clone(&ARGON2_GATE)
 }
 
 fn read() -> std::sync::RwLockReadGuard<'static, SecuritySettings> {
@@ -110,13 +103,23 @@ mod tests {
 
         let mut next = initial;
         next.password_min_length = 16;
-        next.max_concurrent_argon2 = 2;
         let saved = save_to_database(&database, &next).expect("save"); // allow-unwrap: test setup.
         assert_eq!(saved.password_min_length, 16);
-        assert_eq!(current().max_concurrent_argon2, 2);
+        assert_eq!(current().password_min_length, 16);
+
+        let stored = settings_repository::load_security_settings(&database)
+            .expect("reload") // allow-unwrap: test setup.
+            .expect("stored policy"); // allow-unwrap: test setup.
+        let value = serde_json::to_value(stored).expect("json"); // allow-unwrap: test setup.
+        assert_eq!(value.as_object().map(serde_json::Map::len), Some(4));
 
         reset_to_defaults();
         assert_eq!(current(), SecuritySettings::default());
+    }
+
+    #[test]
+    fn argon2_concurrency_is_two() {
+        assert_eq!(ARGON2_CONCURRENCY, 2);
     }
 
     #[test]
