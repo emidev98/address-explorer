@@ -86,7 +86,7 @@ pub fn ExchangeLinkDialog(
                 }
                 Err(error) => {
                     indexing.set(false);
-                    toast.error(format!("Could not index the on-chain window: {error}"));
+                    toast.error(format!("Could not index the surrounding blocks: {error}"));
                 }
             }
         });
@@ -150,7 +150,7 @@ pub fn ExchangeLinkDialog(
                             if *indexing.read() {
                                 "Indexing…"
                             } else {
-                                "Index 1h on-chain window"
+                                "Index surrounding blocks"
                             }
                         }
                     }
@@ -255,7 +255,7 @@ pub fn ExchangeLinkDialog(
                     r#type: "button",
                     class: "md3-button-tonal",
                     disabled: current_txid.is_none()
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            || * loading.read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                || * loading.read(),
                     onclick: clear,
                     "Clear link"
                 }
@@ -264,7 +264,7 @@ pub fn ExchangeLinkDialog(
         if let Some((txid, info)) = duplicate() {
             ConfirmDialog {
                 title: "Reuse on-chain transaction"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
                 message: format!(
                     "This on-chain transaction is already linked to another exchange row: {}. Link this row to the same transaction too?",
                     duplicate_summary(&info),
@@ -386,23 +386,27 @@ fn gap_index_toast(summary: &ExchangeGapIndexSummary) -> (ToastKind, String) {
             ToastKind::Info,
             "That transaction is already cached.".to_string(),
         ),
+        ExchangeGapIndexSource::Window if summary.rate_limited && summary.fetched == 0 => (
+            ToastKind::Info,
+            "The rate limit stopped the block lookup.".to_string(),
+        ),
         ExchangeGapIndexSource::Window if summary.inserted > 0 => (
             ToastKind::Success,
             format!(
-                "Indexed {} confirmed transaction(s) in the 1h window, {} newly stored.",
+                "Indexed {} confirmed transaction(s) in the surrounding blocks, {} newly stored.",
                 summary.fetched, summary.inserted,
             ),
         ),
         ExchangeGapIndexSource::Window if summary.fetched > 0 => (
             ToastKind::Info,
             format!(
-                "All {} confirmed transactions in the 1h window are already cached.",
+                "All {} confirmed transactions in the surrounding blocks are already cached.",
                 summary.fetched,
             ),
         ),
         ExchangeGapIndexSource::Window => (
             ToastKind::Info,
-            "No confirmed transaction was found in the 1h window.".to_string(),
+            "No confirmed transaction was found in the surrounding blocks.".to_string(),
         ),
     };
     if !summary.failures.is_empty() {
@@ -422,7 +426,7 @@ fn gap_index_toast(summary: &ExchangeGapIndexSummary) -> (ToastKind, String) {
     }
     if summary.truncated {
         kind = ToastKind::Info;
-        message.push_str(" The 100-page cap was reached; the window may be partial.");
+        message.push_str(" The 100-page cap was reached; the block window may be partial.");
     }
     (kind, message)
 }
@@ -464,12 +468,14 @@ mod gap_index_tests {
         let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 2, 1));
         assert_eq!(kind, ToastKind::Success);
         assert!(text.contains("2 confirmed"));
+        assert!(text.contains("surrounding blocks"));
         let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 2, 0));
         assert_eq!(kind, ToastKind::Info);
         assert!(text.contains("already cached"));
         let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 0, 0));
         assert_eq!(kind, ToastKind::Info);
         assert!(text.contains("No confirmed transaction"));
+        assert!(text.contains("surrounding blocks"));
     }
 
     #[test]
@@ -488,6 +494,7 @@ mod gap_index_tests {
         let (kind, text) = gap_index_toast(&limited);
         assert_eq!(kind, ToastKind::Info);
         assert!(text.contains("rate limit"));
+        assert!(text.contains("block lookup"));
 
         let mut cut = summary(ExchangeGapIndexSource::Window, 1, 0, 0);
         cut.truncated = true;

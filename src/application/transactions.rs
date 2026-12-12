@@ -21,6 +21,7 @@ use crate::domain::transaction::{
     TransactionSyncBatchSummary, TransactionSyncFailure, TransactionSyncSummary,
 };
 use std::collections::HashSet;
+use std::future::Future;
 /// Failures of the transaction sync service.
 #[derive(Debug, thiserror::Error)]
 pub enum TransactionSyncError {
@@ -131,16 +132,31 @@ impl TransactionService {
         )
         .map_err(Into::into)
     }
-    /// Fetch at most the one-hour history of `address` after `from` and store
-    /// the confirmed transactions that fall inside the inclusive window.
+    /// Height of the best-chain block nearest to `timestamp`.
     ///
-    /// Walks newest-first and stops after a page whose oldest confirmed time
-    /// predates the window. Empty results insert no anchor address.
+    /// Ties choose the lower height. The search reads fifteen-block pages
+    /// newest-first and never probes above the current tip.
+    pub async fn nearest_block_height(&self, timestamp: i64) -> Result<i64, TransactionSyncError> {
+        let tip = self.mempool.bitcoin.blocks.get_blocks_tip_height().await?;
+        nearest_block_height_with(timestamp, tip, |height| async move {
+            let page = self.mempool.bitcoin.blocks.get_blocks(Some(height)).await?;
+            Ok(page
+                .into_iter()
+                .map(|block| (block.height, block.timestamp))
+                .collect())
+        })
+        .await
+    }
+    /// Fetch the history of `address` and store the confirmed transactions
+    /// whose block height falls inside the inclusive window.
+    ///
+    /// Walks newest-first and stops after a page whose oldest confirmed height
+    /// precedes the window. Empty results insert no anchor address.
     pub async fn sync_address_window(
         &self,
         address: &str,
-        from: i64,
-        to: i64,
+        from_height: i64,
+        to_height: i64,
     ) -> Result<TransactionSyncSummary, TransactionSyncError> {
         let mut selected = Vec::new();
         let mut seen_txids = HashSet::new();
@@ -167,8 +183,14 @@ impl TransactionService {
                 break;
             }
             let next_after_txid = page.last().map(|transaction| transaction.txid.clone());
-            let oldest = collect_window_page(&page, from, to, &mut seen_txids, &mut selected);
-            if oldest.is_some_and(|time| time < from) || next_after_txid == after_txid {
+            let oldest = collect_window_page(
+                &page,
+                from_height,
+                to_height,
+                &mut seen_txids,
+                &mut selected,
+            );
+            if oldest.is_some_and(|height| height < from_height) || next_after_txid == after_txid {
                 more_may_exist = false;
                 break;
             }
@@ -345,28 +367,114 @@ fn transaction_anchor(transaction: &Tx) -> Option<String> {
 fn validate_address(address: &str) -> Option<String> {
     crate::domain::address::validate_bitcoin_address(address).ok()
 }
-/// Add the confirmed page rows inside the inclusive window to `selected`,
-/// once per txid, and return the page's oldest confirmed block time.
+/// The block before and after `center`, clamped at genesis.
 ///
-/// The oldest time drives the backward walk: a page older than the window
-/// means later pages cannot contain an in-window row.
+/// The upper side needs no tip clamp: one past the tip simply matches no
+/// indexed transaction.
+pub(crate) fn block_window(center: i64) -> (i64, i64) {
+    (center.saturating_sub(1).max(0), center.saturating_add(1))
+}
+/// Highest best-chain height whose block time is at or before `timestamp`.
+///
+/// `page_at` returns a newest-first page of `(height, timestamp)` pairs. The
+/// search never leaves `0..=tip`; a timestamp before genesis resolves to `0`.
+async fn block_at_or_before_with<F, Fut>(
+    timestamp: i64,
+    tip: i64,
+    mut page_at: F,
+) -> Result<i64, TransactionSyncError>
+where
+    F: FnMut(i64) -> Fut,
+    Fut: Future<Output = Result<Vec<(i64, i64)>, TransactionSyncError>>,
+{
+    let mut low = 0;
+    let mut high = tip;
+    while low < high {
+        let mid = low + (high - low + 1) / 2;
+        let mut page = page_at(mid)
+            .await?
+            .into_iter()
+            .filter(|(height, _)| *height >= low && *height <= high)
+            .collect::<Vec<_>>();
+        page.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        let Some(&(newest_height, newest_time)) = page.first() else {
+            high = mid.saturating_sub(1);
+            continue;
+        };
+        let oldest_time = page.last().map_or(newest_time, |(_, time)| *time);
+        if timestamp >= newest_time {
+            low = newest_height;
+        } else if timestamp < oldest_time {
+            let oldest_height = page.last().map_or(newest_height, |(height, _)| *height);
+            high = oldest_height.saturating_sub(1);
+        } else if let Some((height, _)) = page.iter().find(|(_, time)| *time <= timestamp) {
+            return Ok(*height);
+        } else {
+            high = mid.saturating_sub(1);
+        }
+    }
+    Ok(low)
+}
+/// Best-chain block nearest to `timestamp`; ties choose the lower height.
+async fn nearest_block_height_with<F, Fut>(
+    timestamp: i64,
+    tip: i64,
+    mut page_at: F,
+) -> Result<i64, TransactionSyncError>
+where
+    F: FnMut(i64) -> Fut,
+    Fut: Future<Output = Result<Vec<(i64, i64)>, TransactionSyncError>>,
+{
+    let floor = block_at_or_before_with(timestamp, tip, &mut page_at).await?;
+    if floor >= tip {
+        return Ok(floor);
+    }
+    let floor_time = page_at(floor)
+        .await?
+        .iter()
+        .find(|(height, _)| *height == floor)
+        .map(|(_, time)| *time);
+    let Some(floor_time) = floor_time else {
+        return Ok(floor);
+    };
+    let Some(&(after_height, after_time)) = page_at(floor.saturating_add(1))
+        .await?
+        .iter()
+        .find(|(height, _)| *height > floor)
+    else {
+        return Ok(floor);
+    };
+    if timestamp.saturating_sub(floor_time) <= after_time.saturating_sub(timestamp) {
+        Ok(floor)
+    } else {
+        Ok(after_height)
+    }
+}
+/// Add the confirmed page rows inside the inclusive height window to
+/// `selected`, once per txid, and return the page's oldest confirmed height.
+///
+/// The oldest height drives the backward walk: a page below the window means
+/// later pages cannot contain an in-window row.
 fn collect_window_page(
     page: &[Tx],
-    from: i64,
-    to: i64,
+    from_height: i64,
+    to_height: i64,
     seen: &mut HashSet<String>,
     selected: &mut Vec<Tx>,
 ) -> Option<i64> {
     let mut oldest = None;
     for transaction in page {
-        let Some(block_time) = transaction.status.block_time else {
+        let Some(block_height) = transaction.status.block_height else {
             continue;
         };
         if !transaction.status.confirmed {
             continue;
         }
-        oldest = Some(oldest.map_or(block_time, |current: i64| current.min(block_time)));
-        if block_time >= from && block_time <= to && seen.insert(transaction.txid.clone()) {
+        oldest = Some(oldest.map_or(block_height, |current: i64| current.min(block_height)));
+        if block_height >= from_height
+            && block_height <= to_height
+            && seen.insert(transaction.txid.clone())
+        {
             selected.push(transaction.clone());
         }
     }
@@ -460,7 +568,7 @@ mod tests {
             std::task::Poll::Pending => panic!("test future unexpectedly yielded"),
         }
     }
-    fn page_tx(txid: &str, block_time: Option<i64>, confirmed: bool) -> Tx {
+    fn page_tx(txid: &str, block_height: Option<i64>, confirmed: bool) -> Tx {
         Tx {
             txid: txid.to_string(),
             version: 2,
@@ -472,9 +580,9 @@ mod tests {
             fee: 250,
             status: crate::clients::mempool::bitcoin::types::TxStatus {
                 confirmed,
-                block_height: None,
-                block_hash: None,
-                block_time,
+                block_height,
+                block_hash: block_height.map(|height| format!("block-{height}")),
+                block_time: block_height.map(|height| height * 600),
             },
         }
     }
@@ -491,30 +599,115 @@ mod tests {
         )
     }
     #[test]
-    fn window_selection_is_inclusive_and_ignores_pending_rows() {
+    fn window_selection_is_inclusive_and_ignores_unconfirmed_rows() {
         let page = vec![
-            page_tx("before", Some(999), true),
-            page_tx("lower", Some(1_000), true),
-            page_tx("upper", Some(4_600), true),
-            page_tx("pending", Some(1_500), false),
-            page_tx("no-time", None, true),
-            page_tx("after", Some(4_601), true),
+            page_tx("before", Some(99), true),
+            page_tx("lower", Some(100), true),
+            page_tx("upper", Some(102), true),
+            page_tx("pending", None, false),
+            page_tx("no-height", None, true),
+            page_tx("after", Some(103), true),
         ];
         assert_eq!(
-            selected_txids(&page, 1_000, 4_600).0,
+            selected_txids(&page, 100, 102).0,
             ["lower".to_string(), "upper".to_string()],
         );
     }
     #[test]
-    fn window_selection_reports_the_oldest_confirmed_row_and_dedupes() {
+    fn window_selection_reports_the_oldest_confirmed_height_and_dedupes() {
         let page = vec![
-            page_tx("newer", Some(2_000), true),
-            page_tx("older", Some(500), true),
-            page_tx("newer", Some(2_000), true),
+            page_tx("newer", Some(101), true),
+            page_tx("older", Some(99), true),
+            page_tx("newer", Some(101), true),
         ];
-        let (selected, oldest) = selected_txids(&page, 1_000, 4_600);
+        let (selected, oldest) = selected_txids(&page, 100, 102);
         assert_eq!(selected, ["newer".to_string()]);
-        assert_eq!(oldest, Some(500));
+        assert_eq!(oldest, Some(99));
+    }
+    #[test]
+    fn pending_only_pages_do_not_close_the_window_walk() {
+        let page = vec![page_tx("pending", None, false)];
+        assert_eq!(selected_txids(&page, 100, 102), (Vec::new(), None));
+    }
+    #[test]
+    fn block_window_clamps_only_at_genesis() {
+        assert_eq!(block_window(0), (0, 1));
+        assert_eq!(block_window(1), (0, 2));
+        assert_eq!(block_window(100), (99, 101));
+    }
+    fn chain_page(chain: &[(i64, i64)], height: i64) -> Vec<(i64, i64)> {
+        let mut page = chain
+            .iter()
+            .copied()
+            .filter(|(candidate, _)| {
+                *candidate <= height && *candidate >= height.saturating_sub(14)
+            })
+            .collect::<Vec<_>>();
+        page.sort_by_key(|entry| std::cmp::Reverse(entry.0));
+        page
+    }
+    fn uniform_chain(tip: i64) -> Vec<(i64, i64)> {
+        (0..=tip).map(|height| (height, height * 600)).collect()
+    }
+    #[test]
+    fn block_search_finds_the_floor_with_bounded_probes() {
+        let chain = uniform_chain(100);
+        let calls = std::cell::Cell::new(0);
+        let floor = block_on(block_at_or_before_with(55 * 600 + 300, 100, |height| {
+            calls.set(calls.get() + 1);
+            let page = chain_page(&chain, height);
+            async move { Ok(page) }
+        }));
+        assert_eq!(floor.unwrap(), 55); // allow-unwrap: test setup.
+        assert!(calls.get() <= 9);
+    }
+    #[test]
+    fn block_search_clamps_at_genesis_and_the_tip() {
+        let chain = uniform_chain(100);
+        let before = block_on(block_at_or_before_with(-600, 100, |height| {
+            let page = chain_page(&chain, height);
+            async move { Ok(page) }
+        }));
+        assert_eq!(before.unwrap(), 0); // allow-unwrap: test setup.
+        let after = block_on(block_at_or_before_with(200 * 600, 100, |height| {
+            let page = chain_page(&chain, height);
+            async move { Ok(page) }
+        }));
+        assert_eq!(after.unwrap(), 100); // allow-unwrap: test setup.
+    }
+    #[test]
+    fn nearest_block_prefers_the_lower_height_on_a_tie() {
+        let chain = uniform_chain(100);
+        let tie = block_on(nearest_block_height_with(55 * 600 + 300, 100, |height| {
+            let page = chain_page(&chain, height);
+            async move { Ok(page) }
+        }));
+        assert_eq!(tie.unwrap(), 55); // allow-unwrap: test setup.
+        let later = block_on(nearest_block_height_with(55 * 600 + 301, 100, |height| {
+            let page = chain_page(&chain, height);
+            async move { Ok(page) }
+        }));
+        assert_eq!(later.unwrap(), 56); // allow-unwrap: test setup.
+        let before = block_on(nearest_block_height_with(-600, 100, |height| {
+            let page = chain_page(&chain, height);
+            async move { Ok(page) }
+        }));
+        assert_eq!(before.unwrap(), 0); // allow-unwrap: test setup.
+        let after = block_on(nearest_block_height_with(200 * 600, 100, |height| {
+            let page = chain_page(&chain, height);
+            async move { Ok(page) }
+        }));
+        assert_eq!(after.unwrap(), 100); // allow-unwrap: test setup.
+    }
+    #[test]
+    fn nearest_block_search_propagates_a_rate_limit() {
+        let result = block_on(nearest_block_height_with(1_000, 100, |_| async {
+            Err(TransactionSyncError::Mempool(MempoolError::RateLimited))
+        }));
+        assert!(matches!(
+            result,
+            Err(TransactionSyncError::Mempool(MempoolError::RateLimited))
+        ));
     }
     #[test]
     fn bulk_selection_is_sorted_and_deduplicated() {

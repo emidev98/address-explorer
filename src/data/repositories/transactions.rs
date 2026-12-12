@@ -114,6 +114,26 @@ pub fn oldest_confirmed_txid(
         .optional()
         .map_err(Into::into)
 }
+/// Block height of one confirmed transaction, wherever it is stored.
+///
+/// A txid can appear under several addresses, but every copy carries the
+/// same confirmation metadata, so the first confirmed row is enough.
+pub fn load_transaction_block_height(
+    database: &Database,
+    txid: &str,
+) -> Result<Option<i64>, DatabaseError> {
+    let connection = database.connection()?;
+    connection
+        .query_row(
+            "SELECT block_height FROM transactions
+             WHERE txid = ?1 AND confirmed = 1 AND block_height IS NOT NULL
+             LIMIT 1",
+            [txid],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(Into::into)
+}
 /// Store one confirmed wallet transaction with a single output.
 ///
 /// Application service tests need a persisted relation without driving a
@@ -543,6 +563,32 @@ mod tests {
         assert_eq!(height, 810_000);
         assert_eq!(hash, "new-block");
         assert_eq!(time, 1_700_000_100);
+    }
+    #[test]
+    fn block_height_is_loaded_only_for_confirmed_rows() {
+        let database = database_with_address(ADDRESS);
+        let mut confirmed = sample_tx("tx-confirmed");
+        confirmed.status.block_height = Some(800_123);
+        let mut pending = sample_tx("tx-pending");
+        pending.status = TxStatus {
+            confirmed: false,
+            block_height: None,
+            block_hash: None,
+            block_time: None,
+        };
+        sync(&database, ADDRESS, &[confirmed, pending], false).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            load_transaction_block_height(&database, "tx-confirmed").unwrap(), // allow-unwrap: test setup.
+            Some(800_123),
+        );
+        assert_eq!(
+            load_transaction_block_height(&database, "tx-pending").unwrap(), // allow-unwrap: test setup.
+            None,
+        );
+        assert_eq!(
+            load_transaction_block_height(&database, "tx-unknown").unwrap(), // allow-unwrap: test setup.
+            None,
+        );
     }
     #[test]
     fn deleting_an_address_cascades_to_its_transactions() {
