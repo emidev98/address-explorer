@@ -10,6 +10,7 @@ use crate::data::repositories::{
 use crate::data::{Database, DatabaseError};
 use crate::domain::address::validate_bitcoin_address;
 use crate::domain::civil_time;
+use crate::domain::csv::CsvError;
 use crate::domain::exchange::{
     csv::{self, ParsedExchangeTx},
     matching::{self, MatchContext, OnChainClaims, OnChainLinkCandidate},
@@ -38,6 +39,8 @@ const LINK_GAP_WINDOW_SECONDS: i64 = 3_600;
 pub enum ExchangeServiceError {
     #[error("{0}")]
     Validation(String),
+    #[error("{0}")]
+    Csv(#[from] CsvError),
     #[error("exchange account not found")]
     AccountNotFound,
     #[error("exchange transaction not found")]
@@ -983,7 +986,7 @@ fn parse_document(text: &str) -> Result<csv::CsvDocument, ExchangeServiceError> 
             "The CSV file is too large.".to_string(),
         ));
     }
-    let document = csv::parse_csv_text(text).map_err(ExchangeServiceError::Validation)?;
+    let document = csv::parse_csv_text(text)?;
     if document.rows.len() > MAX_CSV_ROWS {
         return Err(ExchangeServiceError::Validation(
             "The CSV file contains too many rows.".to_string(),

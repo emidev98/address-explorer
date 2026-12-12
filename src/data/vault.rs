@@ -188,7 +188,7 @@ pub fn setup(password: &str) -> Result<EncryptionStatus, EncryptionError> {
         password,
         policy::current().password_min_length,
     )
-    .map_err(EncryptionError::Message)?;
+    .map_err(|error| EncryptionError::Message(error.to_string()))?;
 
     let salt = generate_salt()?;
     let key = derive_key(password, &salt)?;
@@ -364,7 +364,7 @@ pub fn change_password(
         new_password,
         policy::current().password_min_length,
     )
-    .map_err(EncryptionError::Message)?;
+    .map_err(|error| EncryptionError::Message(error.to_string()))?;
     let (path, current_key, current_salt) = {
         let vault = VAULT
             .read()
@@ -485,7 +485,7 @@ pub fn export_encrypted(passphrase: &str) -> Result<Vec<u8>, EncryptionError> {
         passphrase,
         policy::current().password_min_length,
     )
-    .map_err(EncryptionError::Message)?;
+    .map_err(|error| EncryptionError::Message(error.to_string()))?;
     let database = open_database().map_err(|_| EncryptionError::Locked)?;
     let source = database.connection().map_err(EncryptionError::from)?;
     let salt = generate_salt()?;
@@ -955,6 +955,27 @@ mod tests {
         directory.join("app.db")
     }
 
+    /// Restore an environment variable even when an assertion panics.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<std::ffi::OsString>,
+    }
+    impl EnvGuard {
+        fn set(key: &'static str, value: &std::path::Path) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(previous) => std::env::set_var(self.key, previous),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
+
     #[test]
     fn full_vault_lifecycle_never_falls_back_to_plaintext() {
         let directory = std::env::temp_dir().join(format!(
@@ -966,9 +987,8 @@ mod tests {
         let path = directory.join("app.db");
         let _path_guard = super::super::database::DEFAULT_PATH_TEST_LOCK
             .lock()
-            .unwrap(); // allow-unwrap: test setup.
-        let previous_path = std::env::var_os("DATABASE_PATH");
-        std::env::set_var("DATABASE_PATH", &path);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _env_guard = EnvGuard::set("DATABASE_PATH", &path);
         init().unwrap(); // allow-unwrap: test setup.
         assert!(!status().unwrap().configured); // allow-unwrap: test setup.
         assert!(!path.exists());
@@ -1026,11 +1046,6 @@ mod tests {
         assert!(!reset_locked_status.locked);
         assert!(!path.exists());
         assert!(open_database().is_err());
-        if let Some(previous) = previous_path {
-            std::env::set_var("DATABASE_PATH", previous);
-        } else {
-            std::env::remove_var("DATABASE_PATH");
-        }
         let _ = fs::remove_dir_all(&directory);
     }
 

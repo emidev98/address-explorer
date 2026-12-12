@@ -197,7 +197,7 @@ pub const fn pure_server() -> bool {
 pub fn init() {
     #[cfg(target_arch = "wasm32")]
     {
-        *CONFIG.write().expect("backend config lock poisoned") = load_config();
+        *CONFIG.write().expect("backend config lock poisoned") = load_config(); // allow-unwrap: the config singleton lock has no recovery path.
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -207,7 +207,7 @@ pub fn init() {
         } else {
             resolve_native_config(load_config())
         };
-        *CONFIG.write().expect("backend config lock poisoned") = resolved;
+        *CONFIG.write().expect("backend config lock poisoned") = resolved; // allow-unwrap: the config singleton lock has no recovery path.
     }
 }
 
@@ -287,19 +287,19 @@ fn verify_remote(url: &str) -> Result<Health, BackendAlert> {
 
 /// Current active configuration.
 pub fn config() -> BackendConfig {
-    CONFIG.read().expect("backend config lock poisoned").clone()
+    CONFIG.read().expect("backend config lock poisoned").clone() // allow-unwrap: the config singleton lock has no recovery path.
 }
 
 /// Replace the active configuration. A backend change always triggers a hard
 /// reload, so this only needs to update the process-local value.
 pub fn set_config(config: BackendConfig) {
     clear_remote_block();
-    *CONFIG.write().expect("backend config lock poisoned") = config;
+    *CONFIG.write().expect("backend config lock poisoned") = config; // allow-unwrap: the config singleton lock has no recovery path.
 }
 
 /// Current active mode.
 pub fn mode() -> BackendMode {
-    CONFIG.read().expect("backend config lock poisoned").mode
+    CONFIG.read().expect("backend config lock poisoned").mode // allow-unwrap: the config singleton lock has no recovery path.
 }
 
 /// Whether the local backend is active.
@@ -314,7 +314,7 @@ pub fn is_remote() -> bool {
 
 /// Configured remote URL, if the active mode is Remote.
 pub fn remote_base_url() -> Option<String> {
-    let config = CONFIG.read().expect("backend config lock poisoned");
+    let config = CONFIG.read().expect("backend config lock poisoned"); // allow-unwrap: the config singleton lock has no recovery path.
     if config.mode == BackendMode::Remote {
         config.base_url.clone()
     } else {
@@ -327,17 +327,17 @@ pub fn take_startup_alert() -> Option<BackendAlert> {
     STARTUP_ALERT
         .lock()
         .expect("backend alert lock poisoned")
-        .take()
+        .take() // allow-unwrap: the alert singleton lock has no recovery path.
 }
 
 fn set_startup_alert(alert: BackendAlert) {
-    *STARTUP_ALERT.lock().expect("backend alert lock poisoned") = Some(alert);
+    *STARTUP_ALERT.lock().expect("backend alert lock poisoned") = Some(alert); // allow-unwrap: the alert singleton lock has no recovery path.
 }
 
 /// Record a runtime block. The remote helper refuses further requests and the
 /// app root shows the alert once.
 pub fn block_remote(alert: BackendAlert) {
-    *REMOTE_BLOCK.lock().expect("backend block lock poisoned") = Some(alert);
+    *REMOTE_BLOCK.lock().expect("backend block lock poisoned") = Some(alert); // allow-unwrap: the block singleton lock has no recovery path.
 }
 
 /// Current runtime block, if any.
@@ -345,12 +345,12 @@ pub fn remote_blocked() -> Option<BackendAlert> {
     REMOTE_BLOCK
         .lock()
         .expect("backend block lock poisoned")
-        .clone()
+        .clone() // allow-unwrap: the block singleton lock has no recovery path.
 }
 
 /// Clear a runtime block after the user chooses a new backend.
 pub fn clear_remote_block() {
-    *REMOTE_BLOCK.lock().expect("backend block lock poisoned") = None;
+    *REMOTE_BLOCK.lock().expect("backend block lock poisoned") = None; // allow-unwrap: the block singleton lock has no recovery path.
 }
 
 /// Validate and normalize a backend base URL.
@@ -606,6 +606,28 @@ pub fn hard_reload() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
+
+    /// Restore an environment variable even when an assertion panics.
+    struct EnvGuard {
+        key: &'static str,
+        previous: Option<OsString>,
+    }
+    impl EnvGuard {
+        fn set(key: &'static str, value: &std::path::Path) -> Self {
+            let previous = std::env::var_os(key);
+            std::env::set_var(key, value);
+            Self { key, previous }
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(previous) => std::env::set_var(self.key, previous),
+                None => std::env::remove_var(self.key),
+            }
+        }
+    }
 
     #[test]
     fn validate_base_url_normalizes_trailing_slashes() {
@@ -658,25 +680,24 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&path);
-        std::env::set_var("BACKEND_CONFIG_PATH", &path);
+        let _env_guard = EnvGuard::set("BACKEND_CONFIG_PATH", &path);
 
         let remote = BackendConfig::with_mode(
             BackendMode::Remote,
             Some("http://127.0.0.1:8080".to_string()),
         );
-        save_config(&remote).expect("save remote config");
+        save_config(&remote).expect("save remote config"); // allow-unwrap: test setup.
         let loaded = load_config();
         assert_eq!(loaded.mode, BackendMode::Remote);
         assert_eq!(loaded.base_url.as_deref(), Some("http://127.0.0.1:8080"));
 
         let local =
             BackendConfig::with_mode(BackendMode::Local, Some("https://example.com".to_string()));
-        save_config(&local).expect("save local config");
+        save_config(&local).expect("save local config"); // allow-unwrap: test setup.
         let loaded = load_config();
         assert_eq!(loaded.mode, BackendMode::Local);
         assert_eq!(loaded.base_url.as_deref(), Some("https://example.com"));
 
         let _ = std::fs::remove_file(&path);
-        std::env::remove_var("BACKEND_CONFIG_PATH");
     }
 }
