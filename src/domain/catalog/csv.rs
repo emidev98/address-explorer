@@ -61,7 +61,7 @@ pub fn plan_import(
     }
     let document = match parse_csv_text(text) {
         Ok(document) => document,
-        Err(error) => return CatalogImportPlan::fatal(error),
+        Err(error) => return CatalogImportPlan::fatal(error.to_string()),
     };
     if document.rows.len() > MAX_IMPORT_ROWS {
         return CatalogImportPlan::fatal(format!(
