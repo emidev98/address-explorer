@@ -6,8 +6,8 @@ use crate::components::format::format_fiat;
 use crate::components::{
     use_fiat_currency, use_interface_settings, use_table_selection, use_table_state, use_toast,
     ConfirmDialog, DatePicker, EditPriceDialog, Icon, IconName, PageHeader, PriceTrendChart,
-    SortableHeader, SyncPricesDialog, TablePagination, TableSelection, TableSelectionCell,
-    TableSelectionHeader, TableState, Toast,
+    SortableHeader, SyncPricesDialog, TableMessageRow, TablePagination, TableSelection,
+    TableSelectionCell, TableSelectionHeader, TableState, Toast,
 };
 use crate::domain::civil_time::{end_of_day, format_datetime, start_of_day};
 use crate::domain::date_selection::{DateSelection, IsoDate};
@@ -287,183 +287,193 @@ pub fn HistoricalPrices() -> Element {
                     }
                 }
             }
-            match prices() {
-                None => rsx! {
-                    p { class: "text-body-medium text-on-surface-variant", "Loading prices..." }
-                },
-                Some(Err(error)) => rsx! {
-                    p { class: "text-body-medium text-on-surface-variant", "Error loading prices: {error}" }
-                },
-                Some(Ok(None)) => rsx! {
-                    p { class: "text-body-medium text-on-surface-variant", "Loading prices..." }
-                },
-                Some(Ok(Some(page_data))) if page_data.items.is_empty() => rsx! {
-                    p { class: "text-body-medium text-on-surface-variant",
-                        "No prices stored for {symbol} matching this filter. Prices in other currencies appear here once they have been resolved or synced."
-                    }
-                },
-                Some(Ok(Some(page_data))) => {
-                    let page_ids = page_data
+            {
+                let page_ids = match prices() {
+                    Some(Ok(Some(page_data))) => page_data
                         .items
                         .iter()
                         .map(|row| row.price.close_time)
-                        .collect::<Vec<_>>();
-                    let selected_snapshot = selection.snapshot();
-                    let selected_count = selection.len();
-                    let all_selected = selection.all_selected(&page_ids);
-                    let selectable_ids = page_ids.clone();
-                    let delete_action_label = if selected_count == 0 {
-                        "Select prices to delete".to_string()
-                    } else {
-                        format!(
-                            "Delete {selected_count} {}",
-                            if selected_count == 1 {
-                                "price snapshot"
-                            } else {
-                                "price snapshots"
-                            },
-                        )
-                    };
-                    rsx! {
-                        div { class: "md3-table-container",
-                            table { class: "md3-table md3-prices-table",
-                                thead {
-                                    tr {
-                                        TableSelectionHeader {
-                                            all_selected,
-                                            indeterminate: selection.some_selected(&
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        page_ids) && ! all_selected,
-                                            select_all_label: "Select all prices on this page"
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
-                                            disabled: page_ids.is_empty() || deleting(),
-                                            on_toggle_all: move |checked| {
-                                                selection.set_many(&selectable_ids, checked);
+                        .collect::<Vec<_>>(),
+                    _ => Vec::new(),
+                };
+                let selected_snapshot = selection.snapshot();
+                let selected_count = selection.len();
+                let all_selected = selection.all_selected(&page_ids);
+                let selectable_ids = page_ids.clone();
+                let delete_action_label = if selected_count == 0 {
+                    "Select prices to delete".to_string()
+                } else {
+                    format!(
+                        "Delete {selected_count} {}",
+                        if selected_count == 1 {
+                            "price snapshot"
+                        } else {
+                            "price snapshots"
+                        },
+                    )
+                };
+                let selected_state = prices();
+                let total = match &selected_state {
+                    Some(Ok(Some(page_data))) => Some(page_data.total),
+                    _ => None,
+                };
+                rsx! {
+                    div { class: "md3-table-container",
+                        table { class: "md3-table md3-prices-table",
+                            thead {
+                                tr {
+                                    TableSelectionHeader {
+                                        all_selected,
+                                        indeterminate: selection.some_selected(&page_ids) && !all_selected,
+                                        select_all_label: "Select all prices on this page".to_string(),
+                                        disabled: page_ids.is_empty() || deleting(),
+                                        on_toggle_all: move |checked| {
+                                            selection.set_many(&selectable_ids, checked);
+                                        },
+                                        button {
+                                            r#type: "button",
+                                            class: "md3-icon-button md3-icon-button-danger",
+                                            disabled: selection.is_empty() || deleting(),
+                                            title: "{delete_action_label}",
+                                            aria_label: "{delete_action_label}",
+                                            onclick: move |_| {
+                                                let close_times = selection.selected_ids();
+                                                if close_times.is_empty() {
+                                                    return;
+                                                }
+                                                if confirm_destructive {
+                                                    delete_target.set(Some(close_times));
+                                                } else {
+                                                    remove_prices(
+                                                        toast,
+                                                        deleting,
+                                                        selection,
+                                                        prices,
+                                                        series,
+                                                        conversions,
+                                                        close_times,
+                                                    );
+                                                }
                                             },
-                                            button {
-                                                r#type: "button",
-                                                class: "md3-icon-button md3-icon-button-danger",
-                                                disabled: selection
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .is_empty() || deleting(),
-                                                title: "{delete_action_label}",
-                                                aria_label: "{delete_action_label}",
-                                                onclick: move |_| {
-                                                    let close_times = selection.selected_ids();
-                                                    if close_times.is_empty() {
-                                                        return;
-                                                    }
-                                                    if confirm_destructive {
-                                                        delete_target.set(Some(close_times));
-                                                    } else {
-                                                        remove_prices(
-                                                            toast,
-                                                            deleting,
-                                                            selection,
-                                                            prices,
-                                                            series,
-                                                            conversions,
-                                                            close_times,
-                                                        );
-                                                    }
-                                                },
-                                                Icon { name: IconName::Delete, size: 20 }
-                                            }
+                                            Icon { name: IconName::Delete, size: 20 }
                                         }
-                                        SortableHeader {
-                                            label: "Date".to_string(),
-                                            active_direction: table.direction_for("date"),
-                                            on_sort: move |_| {
-                                                table.sort("date", SortDirection::Desc);
-                                                selection.clear();
-                                            },
-                                        }
-                                        SortableHeader {
-                                            label: format!("Price ({symbol})"),
-                                            active_direction: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .direction_for("price"),
-                                            on_sort: move |_| {
-                                                table.sort("price", SortDirection::Desc);
-                                                selection.clear();
-                                            },
-                                        }
-                                        th { "Other available currencies" }
                                     }
+                                    SortableHeader {
+                                        label: "Date".to_string(),
+                                        active_direction: table.direction_for("date"),
+                                        on_sort: move |_| {
+                                            table.sort("date", SortDirection::Desc);
+                                            selection.clear();
+                                        },
+                                    }
+                                    SortableHeader {
+                                        label: format!("Price ({symbol})"),
+                                        active_direction: table.direction_for("price"),
+                                        on_sort: move |_| {
+                                            table.sort("price", SortDirection::Desc);
+                                            selection.clear();
+                                        },
+                                    }
+                                    th { "Other available currencies" }
                                 }
-                                tbody {
-                                    for price in &page_data.items {
-                                        {
-                                            let row = price.clone();
-                                            let close_time = row.price.close_time;
-                                            let row_selected = selected_snapshot.contains(&close_time);
-                                            let state = conversions.read().get(&close_time).cloned();
-                                            let hover_symbol = symbol.clone();
-                                            let focus_symbol = symbol.clone();
-                                            let edit_row = row.price.clone();
-                                            let other_exchanges = row.other_symbols.join(", ");
-                                            rsx! {
-                                                tr { class: if row_selected { "md3-table-row-selected" } else { "" },
-                                                    TableSelectionCell {
-                                                        checked: row_selected,
-                                                        label: format!("Select every stored price at {}", format_datetime(close_time)),
-                                                        on_change: move |checked| {
-                                                            selection.set(close_time, checked);
-                                                        },
-                                                    }
-                                                    td {
-                                                        div { class: "md3-table-actions",
-                                                            button {
-                                                                r#type: "button",
-                                                                class: "md3-icon-button md3-icon-button-danger",
-                                                                title: "Delete price snapshot",
-                                                                aria_label: "Delete every stored price at {format_datetime(close_time)}",
-                                                                disabled: deleting(),
-                                                                onclick: move |_| {
-                                                                    let close_times = vec![close_time];
-                                                                    if confirm_destructive {
-                                                                        delete_target.set(Some(close_times));
-                                                                    } else {
-                                                                        remove_prices(
-                                                                            toast,
-                                                                            deleting,
-                                                                            selection,
-                                                                            prices,
-                                                                            series,
-                                                                            conversions,
-                                                                            close_times,
-                                                                        );
-                                                                    }
-                                                                },
-                                                                Icon { name: IconName::Delete, size: 20 }
-                                                            }
-                                                            button {
-                                                                r#type: "button",
-                                                                class: "md3-icon-button",
-                                                                title: "Modify price",
-                                                                aria_label: "Modify the price at {format_datetime(close_time)}",
-                                                                onclick: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        edit_target.set(Some(edit_row.clone())),
-                                                                Icon { name: IconName::Edit, size: 20 }
+                            }
+                            tbody {
+                                match &selected_state {
+                                    None | Some(Ok(None)) => rsx! {
+                                        TableMessageRow { colspan: 4, message: "Loading prices...".to_string() }
+                                    },
+                                    Some(Err(error)) => rsx! {
+                                        TableMessageRow {
+                                            colspan: 4,
+                                            message: format!("Error loading prices: {error}"),
+                                            retry: Some(EventHandler::new(move |_| prices.restart())),
+                                        }
+                                    },
+                                    Some(Ok(Some(page_data))) if page_data.items.is_empty() => rsx! {
+                                        TableMessageRow {
+                                            colspan: 4,
+                                            message: format!(
+                                                "No prices stored for {symbol} matching this filter. Prices in other currencies appear here once they have been resolved or synced."
+                                            ),
+                                            retry: Some(EventHandler::new(move |_| prices.restart())),
+                                        }
+                                    },
+                                    Some(Ok(Some(page_data))) => rsx! {
+                                        for price in &page_data.items {
+                                            {
+                                                let row = price.clone();
+                                                let close_time = row.price.close_time;
+                                                let row_selected = selected_snapshot.contains(&close_time);
+                                                let state = conversions.read().get(&close_time).cloned();
+                                                let hover_symbol = symbol.clone();
+                                                let focus_symbol = symbol.clone();
+                                                let edit_row = row.price.clone();
+                                                let other_exchanges = row.other_symbols.join(", ");
+                                                rsx! {
+                                                    tr { class: if row_selected { "md3-table-row-selected" } else { "" },
+                                                        TableSelectionCell {
+                                                            checked: row_selected,
+                                                            label: format!("Select every stored price at {}", format_datetime(close_time)),
+                                                            on_change: move |checked| {
+                                                                selection.set(close_time, checked);
+                                                            },
+                                                        }
+                                                        td {
+                                                            div { class: "md3-table-actions",
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "md3-icon-button md3-icon-button-danger",
+                                                                    title: "Delete price snapshot",
+                                                                    aria_label: "Delete every stored price at {format_datetime(close_time)}",
+                                                                    disabled: deleting(),
+                                                                    onclick: move |_| {
+                                                                        let close_times = vec![close_time];
+                                                                        if confirm_destructive {
+                                                                            delete_target.set(Some(close_times));
+                                                                        } else {
+                                                                            remove_prices(
+                                                                                toast,
+                                                                                deleting,
+                                                                                selection,
+                                                                                prices,
+                                                                                series,
+                                                                                conversions,
+                                                                                close_times,
+                                                                            );
+                                                                        }
+                                                                    },
+                                                                    Icon { name: IconName::Delete, size: 20 }
+                                                                }
+                                                                button {
+                                                                    r#type: "button",
+                                                                    class: "md3-icon-button",
+                                                                    title: "Modify price",
+                                                                    aria_label: "Modify the price at {format_datetime(close_time)}",
+                                                                    onclick: move |_| edit_target.set(Some(edit_row.clone())),
+                                                                    Icon { name: IconName::Edit, size: 20 }
+                                                                }
                                                             }
                                                         }
-                                                    }
-                                                    td { "{format_datetime(close_time)}" }
-                                                    td { "{format_fiat(row.price.close, &row.price.symbol)}" }
-                                                    td {
-                                                        if row.other_symbols.is_empty() {
-                                                            "-"
-                                                        } else {
-                                                            div {
-                                                                class: "md3-price-info",
-                                                                tabindex: "0",
-                                                                onmouseenter: move |_| {
-                                                                    ensure_conversions(conversions, hover_symbol.clone(), close_time);
-                                                                },
-                                                                onfocus: move |_| {
-                                                                    ensure_conversions(conversions, focus_symbol.clone(), close_time);
-                                                                },
-                                                                span { "{other_exchanges}" }
-                                                                div { class: "md3-price-tooltip", role: "tooltip",
-                                                                    span { class: "text-label-large text-on-surface-variant", "Other conversions" }
-                                                                    {conversion_tooltip(state)}
+                                                        td { "{format_datetime(close_time)}" }
+                                                        td { "{format_fiat(row.price.close, &row.price.symbol)}" }
+                                                        td {
+                                                            if row.other_symbols.is_empty() {
+                                                                "-"
+                                                            } else {
+                                                                div {
+                                                                    class: "md3-price-info",
+                                                                    tabindex: "0",
+                                                                    onmouseenter: move |_| {
+                                                                        ensure_conversions(conversions, hover_symbol.clone(), close_time);
+                                                                    },
+                                                                    onfocus: move |_| {
+                                                                        ensure_conversions(conversions, focus_symbol.clone(), close_time);
+                                                                    },
+                                                                    span { "{other_exchanges}" }
+                                                                    div { class: "md3-price-tooltip", role: "tooltip",
+                                                                        span { class: "text-label-large text-on-surface-variant", "Other conversions" }
+                                                                        {conversion_tooltip(state)}
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -471,15 +481,16 @@ pub fn HistoricalPrices() -> Element {
                                                 }
                                             }
                                         }
-                                    }
+                                    },
                                 }
                             }
                         }
+                    }
+                    if let Some(total) = total {
                         TablePagination {
-                            page: table
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .page(),
+                            page: table.page(),
                             page_size: DEFAULT_PAGE_SIZE,
-                            total: page_data.total,
+                            total,
                             on_page: move |next_page| {
                                 table.page.set(next_page);
                                 selection.clear();

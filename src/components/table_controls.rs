@@ -305,6 +305,31 @@ pub fn TableSelectionCell(checked: bool, label: String, on_change: EventHandler<
         }
     }
 }
+/// One full-width table row for loading, empty, or failed content.
+#[component]
+pub fn TableMessageRow(
+    colspan: usize,
+    message: String,
+    #[props(default)] retry: Option<EventHandler<()>>,
+) -> Element {
+    rsx! {
+        tr {
+            td { colspan: "{colspan}", class: "md3-table-empty text-body-medium",
+                div { class: "md3-table-message",
+                    span { "{message}" }
+                    if let Some(retry) = retry {
+                        button {
+                            r#type: "button",
+                            class: "md3-text-button",
+                            onclick: move |_| retry.call(()),
+                            "Retry"
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::toggled_sort;
