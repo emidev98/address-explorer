@@ -4,7 +4,7 @@
 use crate::data::{Database, DatabaseError};
 use crate::domain::price::{Price, PriceRow};
 use crate::domain::table::SortDirection;
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 /// Sortable columns of the historical prices table: the fixed allowlist the
 /// dynamic `ORDER BY` identifier is selected from. Client sort keys never reach SQL directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,7 +252,7 @@ pub fn list_prices_in_range(
 /// untouched, like [`store_price`].
 pub fn store_prices_bulk(database: &Database, prices: &[Price]) -> Result<u64, DatabaseError> {
     let mut connection = database.connection()?;
-    let transaction = connection.transaction()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut inserted = 0_u64;
     {
         let mut statement = transaction.prepare(
@@ -289,7 +289,7 @@ pub fn delete_prices(database: &Database, close_times: &[i64]) -> Result<usize, 
         return Ok(0);
     }
     let mut connection = database.connection()?;
-    let transaction = connection.transaction()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut deleted = 0_usize;
     {
         let mut statement =

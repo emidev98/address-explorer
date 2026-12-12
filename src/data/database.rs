@@ -17,31 +17,51 @@ use std::time::Duration;
 const APP_NAME: &str = "address-explorer";
 #[cfg(not(target_arch = "wasm32"))]
 const DB_FILE_NAME: &str = "app.db";
-#[derive(Debug, Clone)]
-pub struct DatabaseError {
-    message: String,
+#[derive(Debug)]
+pub enum DatabaseError {
+    Message(String),
+    Sqlite(rusqlite::Error),
+    Io(std::io::Error),
+    Json(serde_json::Error),
 }
 impl DatabaseError {
     pub fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
-        }
+        Self::Message(message.into())
     }
 }
 impl std::fmt::Display for DatabaseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.message)
+        match self {
+            Self::Message(message) => write!(f, "{message}"),
+            Self::Sqlite(error) => write!(f, "{error}"),
+            Self::Io(error) => write!(f, "{error}"),
+            Self::Json(error) => write!(f, "{error}"),
+        }
     }
 }
-impl std::error::Error for DatabaseError {}
+impl std::error::Error for DatabaseError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Message(_) => None,
+            Self::Sqlite(error) => Some(error),
+            Self::Io(error) => Some(error),
+            Self::Json(error) => Some(error),
+        }
+    }
+}
 impl From<rusqlite::Error> for DatabaseError {
     fn from(value: rusqlite::Error) -> Self {
-        Self::new(value.to_string())
+        Self::Sqlite(value)
     }
 }
 impl From<std::io::Error> for DatabaseError {
     fn from(value: std::io::Error) -> Self {
-        Self::new(value.to_string())
+        Self::Io(value)
+    }
+}
+impl From<serde_json::Error> for DatabaseError {
+    fn from(value: serde_json::Error) -> Self {
+        Self::Json(value)
     }
 }
 /// Connection metadata and thread-safe ownership wrapper.
@@ -282,5 +302,11 @@ mod tests {
         let path = Database::default_path().unwrap(); // allow-unwrap: test setup.
         assert!(path.ends_with(DB_FILE_NAME));
         assert!(path.to_string_lossy().contains("target/db"));
+    }
+    #[test]
+    fn database_error_preserves_the_sqlite_source() {
+        let error = DatabaseError::from(rusqlite::Error::InvalidQuery);
+        assert!(matches!(error, DatabaseError::Sqlite(_)));
+        assert!(std::error::Error::source(&error).is_some());
     }
 }
