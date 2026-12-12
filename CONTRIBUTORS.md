@@ -20,8 +20,8 @@ description* so the trailer survives the merge. Without that, this table silentl
 undercounts.
 
 ```
-Agent: claude-code
-Agent-Model: claude-opus-4.7
+Agent: <agent-name>
+Agent-Model: <model-id>
 Agent-Task: #123
 Human-Reviewer: @emidev98
 ```

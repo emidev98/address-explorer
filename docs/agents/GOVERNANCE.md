@@ -160,8 +160,8 @@ request title and description* so the trailer survives the merge. Without that,
 the ledger silently undercounts.
 
 ```
-Agent: claude-code
-Agent-Model: claude-opus-4.7
+Agent: <agent-name>
+Agent-Model: <model-id>
 Agent-Task: #123
 Human-Reviewer: @emidev98
 ```
@@ -175,11 +175,10 @@ Human-Reviewer: @emidev98
 | `pr-guard.yml` → **Shape and description** | server-side |
 | `verify-agent.sh` in CI | server-side |
 | `verify-agent.sh` locally | advisory; an agent can skip it, CI cannot |
-| `.claude/hooks/protect-files.sh` | convenience only; `PreToolUse` hooks are bypassable through shell commands |
 | `scripts/install-hooks.sh` (git `pre-commit`) | convenience only; `--no-verify` exists |
 
-The last two exist to prevent accidents. They are not a security boundary and are
-documented as such so nobody relies on them.
+The `pre-commit` hook exists to prevent accidents. It is not a security boundary and is
+documented as such so nobody relies on it.
 
 ## 8. Changing a gate
 
