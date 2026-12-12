@@ -12,8 +12,8 @@ use crate::data::repositories::{addresses as address_repository, catalogs as cat
 use crate::data::{Database, DatabaseError};
 use crate::domain::address::{
     address_type_label, normalize_description, validate_bitcoin_address, AddressActivity,
-    AddressImportResult, AddressOverview, AddressOverviewItem, AddressOverviewQuery, AddressScope,
-    AddressScopeFilter, StoredAddress,
+    AddressImportResult, AddressInputError, AddressOverview, AddressOverviewItem,
+    AddressOverviewQuery, AddressScope, AddressScopeFilter, StoredAddress,
 };
 use crate::domain::civil_time::{self, SECONDS_PER_DAY};
 use crate::domain::table::TablePage;
@@ -22,7 +22,10 @@ const MAX_PAGE_SIZE: u32 = 100;
 /// Failures of the address service.
 #[derive(Debug, thiserror::Error)]
 pub enum AddressServiceError {
-    /// User-facing validation failure (address, description, or owner).
+    /// User-facing input failure from the address domain.
+    #[error("{0}")]
+    AddressInput(#[from] AddressInputError),
+    /// User-facing validation failure for the owner classification.
     #[error("{0}")]
     Validation(String),
     /// The import dialog is create-only: the address is already stored and
@@ -163,8 +166,7 @@ impl AddressService {
         exchange_id: Option<i64>,
         wallet_id: Option<i64>,
     ) -> Result<AddressImportResult, AddressServiceError> {
-        let canonical =
-            validate_bitcoin_address(address).map_err(AddressServiceError::Validation)?;
+        let canonical = validate_bitcoin_address(address)?;
         if address_repository::get_address(&self.database, &canonical)?.is_some() {
             return Err(AddressServiceError::AlreadyExists);
         }
@@ -197,9 +199,8 @@ impl AddressService {
         exchange_id: Option<i64>,
         wallet_id: Option<i64>,
     ) -> Result<StoredAddress, AddressServiceError> {
-        let address = validate_bitcoin_address(address).map_err(AddressServiceError::Validation)?;
-        let description =
-            normalize_description(description).map_err(AddressServiceError::Validation)?;
+        let address = validate_bitcoin_address(address)?;
+        let description = normalize_description(description)?;
         validate_owner(&self.database, exchange_id, wallet_id)
             .map_err(AddressServiceError::Validation)?;
         if !address_repository::update_address_details(
@@ -226,9 +227,8 @@ impl AddressService {
         exchange_id: Option<i64>,
         wallet_id: Option<i64>,
     ) -> Result<StoredAddress, AddressServiceError> {
-        let address = validate_bitcoin_address(address).map_err(AddressServiceError::Validation)?;
-        let description =
-            normalize_description(description).map_err(AddressServiceError::Validation)?;
+        let address = validate_bitcoin_address(address)?;
+        let description = normalize_description(description)?;
         validate_owner(&self.database, exchange_id, wallet_id)
             .map_err(AddressServiceError::Validation)?;
         let mempool_address = self.mempool.bitcoin.addresses.get_address(&address).await?;
@@ -290,7 +290,7 @@ fn start_of_year(now: i64) -> i64 {
 /// The import dialog calls this before pasting a clipboard value so invalid
 /// text never reaches the dialog input.
 pub fn validate_address(value: &str) -> Result<String, AddressServiceError> {
-    validate_bitcoin_address(value).map_err(AddressServiceError::Validation)
+    Ok(validate_bitcoin_address(value)?)
 }
 /// Map one repository overview row to the page's item: the spendable
 /// balance derives from the stored mempool chain statistics and the address

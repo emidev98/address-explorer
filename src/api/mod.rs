@@ -86,6 +86,8 @@ pub(crate) fn open_database() -> Result<Database, ServerFnError> {
     crate::data::vault::open_database().map_err(|error| ServerFnError::new(error.to_string()))
 }
 
+#[cfg(test)]
+mod endpoint_parity_tests;
 #[cfg(all(test, feature = "remote-backend", not(target_arch = "wasm32")))]
 mod remote_forward_tests {
     use crate::backend::{BackendConfig, BackendMode};

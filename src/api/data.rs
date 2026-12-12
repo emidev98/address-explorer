@@ -1,4 +1,5 @@
 //! Data management endpoints for the active local or remote database.
+use crate::application::data as data_service;
 use crate::domain::secret::SecretString;
 use base64::Engine;
 use dioxus::prelude::*;
@@ -7,18 +8,14 @@ use dioxus::prelude::*;
 #[server]
 #[post("/api/data/export-encrypted")]
 pub async fn export_encrypted_data_api(passphrase: SecretString) -> Result<String, ServerFnError> {
-    #[cfg(feature = "remote-backend")]
-    if crate::backend::is_remote() {
-        return crate::api::remote::call_with_timeout(
-            dioxus::fullstack::Method::POST,
-            "/api/data/export-encrypted",
-            Some(serde_json::json!({})),
-            Some(serde_json::json!({ "passphrase": passphrase.as_str() })),
-            crate::api::remote::DATA_TRANSFER_TIMEOUT,
-        )
-        .await;
-    }
-    let bytes = crate::data::vault::export_encrypted(passphrase.as_str())
+    remote_post_with_timeout!(
+        "/api/data/export-encrypted",
+        [],
+        [],
+        [passphrase],
+        crate::api::remote::DATA_TRANSFER_TIMEOUT
+    );
+    let bytes = data_service::export_encrypted(passphrase.as_str())
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
@@ -32,22 +29,17 @@ pub async fn import_encrypted_data_api(
     file: String,
     passphrase: SecretString,
 ) -> Result<(), ServerFnError> {
-    #[cfg(feature = "remote-backend")]
-    if crate::backend::is_remote() {
-        return crate::api::remote::call_with_timeout(
-            dioxus::fullstack::Method::POST,
-            "/api/data/import-encrypted",
-            Some(serde_json::json!({})),
-            Some(serde_json::json!({ "file": &file, "passphrase": passphrase.as_str() })),
-            crate::api::remote::DATA_TRANSFER_TIMEOUT,
-        )
-        .await;
-    }
+    remote_post_with_timeout!(
+        "/api/data/import-encrypted",
+        [],
+        [],
+        [file, passphrase],
+        crate::api::remote::DATA_TRANSFER_TIMEOUT
+    );
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(file.trim())
         .map_err(|_| ServerFnError::new("the backup upload is not valid base64 data"))?;
-    crate::data::vault::import_encrypted(&bytes, passphrase.as_str())
-        .map(|_| ())
+    crate::application::data::import_encrypted(&bytes, passphrase.as_str())
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
@@ -62,9 +54,5 @@ pub async fn clear_data_api() -> Result<(), ServerFnError> {
         [],
         crate::api::remote::DATA_TRANSFER_TIMEOUT
     );
-    let _operation = crate::data::vault::begin_operation()
-        .map_err(|error| ServerFnError::new(error.to_string()))?;
-    crate::data::vault::reset_to_defaults()
-        .map(|_| ())
-        .map_err(|error| ServerFnError::new(error.to_string()))
+    data_service::clear().map_err(|error| ServerFnError::new(error.to_string()))
 }

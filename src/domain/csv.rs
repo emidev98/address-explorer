@@ -8,21 +8,31 @@ pub struct CsvDocument {
     pub headers: Vec<String>,
     pub rows: Vec<BTreeMap<String, String>>,
 }
+/// Unreadable CSV input.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum CsvError {
+    /// The file has no content.
+    #[error("The selected file is empty.")]
+    Empty,
+    /// The file has no header row.
+    #[error("The selected file has no header row.")]
+    MissingHeader,
+}
 /// Parse RFC 4180-style CSV text with quoted fields, escaped quotes, CRLF,
 /// and newlines inside quoted fields. Blank lines are skipped and a missing
 /// trailing cell is read as an empty string.
-pub fn parse_csv_text(text: &str) -> Result<CsvDocument, String> {
+pub fn parse_csv_text(text: &str) -> Result<CsvDocument, CsvError> {
     let text = text.trim_start_matches('\u{feff}').trim_end();
     if text.is_empty() {
-        return Err("The selected file is empty.".to_string());
+        return Err(CsvError::Empty);
     }
     let lines = split_csv_lines(text);
     let Some(header_line) = lines.first() else {
-        return Err("The selected file has no header row.".to_string());
+        return Err(CsvError::MissingHeader);
     };
     let headers = parse_csv_line(header_line);
     if headers.iter().all(|header| header.trim().is_empty()) {
-        return Err("The selected file has no header row.".to_string());
+        return Err(CsvError::MissingHeader);
     }
     let mut rows = Vec::new();
     for line in lines.iter().skip(1) {
@@ -114,7 +124,8 @@ mod tests {
     }
     #[test]
     fn empty_files_and_missing_headers_are_rejected() {
-        assert!(parse_csv_text("   ").is_err());
-        assert!(parse_csv_text("\n\n").is_err());
+        assert_eq!(parse_csv_text("   "), Err(CsvError::Empty));
+        assert_eq!(parse_csv_text("\n\n"), Err(CsvError::Empty));
+        assert_eq!(parse_csv_text(" , \nvalue"), Err(CsvError::MissingHeader));
     }
 }

@@ -279,13 +279,34 @@ pub enum AddressSaveOutcome {
 }
 /// Longest accepted `description` for an imported address.
 const MAX_DESCRIPTION_LENGTH: usize = 200;
+/// Invalid address or description input.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AddressInputError {
+    /// The description exceeds [`MAX_DESCRIPTION_LENGTH`].
+    #[error("The description is limited to {0} characters.")]
+    DescriptionTooLong(usize),
+    /// The address is blank.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    #[error("Enter a Bitcoin address.")]
+    Empty,
+    /// The address does not parse.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    #[error("Enter a valid Bitcoin address.")]
+    Invalid,
+    /// The address belongs to another network.
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    #[error("The address is not valid on Bitcoin mainnet.")]
+    WrongNetwork,
+}
 /// Normalize the optional description of an address for storage.
 ///
 /// Whitespace-only input means "no description". The length cap keeps the
 /// addresses table free of unbounded text; the dialog surfaces a shortened,
 /// actionable error for longer input.
 #[cfg_attr(not(feature = "server"), allow(dead_code))]
-pub fn normalize_description(description: Option<&str>) -> Result<Option<String>, String> {
+pub fn normalize_description(
+    description: Option<&str>,
+) -> Result<Option<String>, AddressInputError> {
     let Some(description) = description else {
         return Ok(None);
     };
@@ -294,8 +315,8 @@ pub fn normalize_description(description: Option<&str>) -> Result<Option<String>
         return Ok(None);
     }
     if trimmed.chars().count() > MAX_DESCRIPTION_LENGTH {
-        return Err(format!(
-            "The description is limited to {MAX_DESCRIPTION_LENGTH} characters."
+        return Err(AddressInputError::DescriptionTooLong(
+            MAX_DESCRIPTION_LENGTH,
         ));
     }
     Ok(Some(trimmed.to_string()))
@@ -306,15 +327,15 @@ pub fn normalize_description(description: Option<&str>) -> Result<Option<String>
 /// rust-bitcoin's C dependencies, and clients send addresses through
 /// `save_address_api`, which performs this validation before any network call.
 #[cfg(feature = "server")]
-pub fn validate_bitcoin_address(value: &str) -> Result<String, String> {
+pub fn validate_bitcoin_address(value: &str) -> Result<String, AddressInputError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return Err("Enter a Bitcoin address.".to_string());
+        return Err(AddressInputError::Empty);
     }
-    let address = BitcoinAddress::from_str(trimmed)
-        .map_err(|_| "Enter a valid Bitcoin address.".to_string())?
+    let address = BitcoinAddress::from_str(trimmed).map_err(|_| AddressInputError::Invalid)?;
+    let address = address
         .require_network(Network::Bitcoin)
-        .map_err(|_| "The address is not valid on Bitcoin mainnet.".to_string())?;
+        .map_err(|_| AddressInputError::WrongNetwork)?;
     Ok(address.to_string())
 }
 /// Address type label of a stored address (`p2pkh`, `p2sh`, `p2wpkh`,
@@ -339,8 +360,8 @@ pub fn address_type_label(value: &str) -> Option<&'static str> {
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::{
-        address_type_label, normalize_description, validate_bitcoin_address, AddressOverviewQuery,
-        AddressScopeFilter,
+        address_type_label, normalize_description, validate_bitcoin_address, AddressInputError,
+        AddressOverviewQuery, AddressScopeFilter,
     };
     use crate::domain::table::SortDirection;
     #[test]
@@ -381,9 +402,15 @@ mod tests {
     }
     #[test]
     fn rejects_empty_invalid_and_testnet_addresses() {
-        assert!(validate_bitcoin_address("").is_err());
-        assert!(validate_bitcoin_address("not-a-bitcoin-address").is_err());
-        assert!(validate_bitcoin_address("mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn").is_err());
+        assert_eq!(validate_bitcoin_address(""), Err(AddressInputError::Empty));
+        assert_eq!(
+            validate_bitcoin_address("not-a-bitcoin-address"),
+            Err(AddressInputError::Invalid)
+        );
+        assert_eq!(
+            validate_bitcoin_address("mipcBbFg9gMiCh81Kj8tqqdgoZub1ZJRfn"),
+            Err(AddressInputError::WrongNetwork)
+        );
     }
     #[test]
     fn address_type_labels_match_the_utxo_utils_type_column() {
@@ -429,7 +456,10 @@ mod tests {
             Some("Binance hot wallet 3".to_string()),
         );
         let too_long = "x".repeat(201);
-        assert!(normalize_description(Some(&too_long)).is_err());
+        assert_eq!(
+            normalize_description(Some(&too_long)),
+            Err(AddressInputError::DescriptionTooLong(200))
+        );
         let at_cap = "x".repeat(200);
         assert_eq!(
             normalize_description(Some(&at_cap)).unwrap(),
