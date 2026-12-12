@@ -1,4 +1,8 @@
 //! Public local-CA download.
+//!
+//! Native-only: Remote clients are expected to trust the server certificate
+//! through the browser or operating system. Local mode has no TLS listener, so
+//! no web wrapper installs the CA.
 
 use dioxus::prelude::*;
 
