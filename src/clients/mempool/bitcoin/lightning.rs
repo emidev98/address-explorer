@@ -112,7 +112,7 @@ mod tests {
     use super::*;
     #[test]
     fn txids_serialize_as_repeated_array_keys() {
-        let txids = vec!["a".to_string(), "b".to_string()];
+        let txids = ["a".to_string(), "b".to_string()];
         let query = txids
             .iter()
             .map(|id| ("txId[]", id.clone()))
