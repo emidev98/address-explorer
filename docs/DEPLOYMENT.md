@@ -154,7 +154,7 @@ and exempt from the API version guard.
 
 Every other remote `/api/*` request **MUST** carry
 `x-address-explorer-api-version` equal to the server's `API_VERSION` (currently
-`11`). A missing or mismatched header receives HTTP 426 with a structured error
+`12`). A missing or mismatched header receives HTTP 426 with a structured error
 body. Settings “Test connection” checks `/api/health` before a remote URL can be
 saved; a mismatch blocks the backend and shows both versions.
 
@@ -239,11 +239,15 @@ be a separate application change.
 database:
 
 - password minimum length (12–64 characters);
-- normal API body limit and maximum imported backup size;
-- session token length, concurrent Argon2 operations, failed-unlock threshold,
-  unlock backoff, and general API rate limits;
-- external request timeout and response cap;
-- exported-file permission mode (0600 or stricter 0400).
+- maximum imported backup size;
+- external request timeout and response cap.
+
+Normal JSON requests use the router's 720 MiB extractor ceiling; import bodies
+are capped from the maximum backup size. The remaining policy is compiled into
+the build: 32-byte session tokens, two concurrent Argon2 operations, a 30-second
+exponential unlock backoff after five failures (capped at 300 seconds), 60 API
+requests per minute with a 50-request burst, one-hour stale temporary-file
+cleanup, and owner-only 0600 native exports.
 
 The **Lock after inactivity** control lives in the same screen. It bounds the
 database key and the remote session; a network server applies at most one hour.

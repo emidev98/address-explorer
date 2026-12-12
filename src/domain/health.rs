@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// path changes incompatibly. The server rejects API requests from clients
 /// with a different version, and clients reject remote servers whose version
 /// does not match.
-pub const API_VERSION: u32 = 11;
+pub const API_VERSION: u32 = 12;
 
 /// HTTP header carrying [`API_VERSION`] on API requests.
 pub const API_VERSION_HEADER: &str = "x-address-explorer-api-version";
@@ -26,4 +26,14 @@ pub struct Health {
     /// SHA-256 fingerprint of the app-generated TLS leaf, when available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tls_fingerprint: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::API_VERSION;
+
+    #[test]
+    fn api_version_is_twelve() {
+        assert_eq!(API_VERSION, 12);
+    }
 }

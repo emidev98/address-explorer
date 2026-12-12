@@ -1,0 +1,7 @@
+# Mutation tests target the backend where the security policy is exercised.
+no_default_features = true
+features = ["server"]
+
+# 60 requests per minute is exactly 1.0 per second, so replacing
+# `refill_per_second` with the literal is behaviorally identical.
+exclude_re = ["replace refill_per_second -> f64 with 1.0"]

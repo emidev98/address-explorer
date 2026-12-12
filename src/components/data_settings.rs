@@ -12,7 +12,6 @@ use crate::components::{
     ConfirmDialog, Modal, Toast,
 };
 use crate::domain::backup::{normalize_backup_file_name, DEFAULT_BACKUP_FILE_NAME};
-use crate::domain::security_settings::ExportFileMode;
 use base64::Engine;
 use dioxus::prelude::*;
 #[cfg(target_arch = "wasm32")]
@@ -61,7 +60,6 @@ pub fn DataSettingsSection() -> Element {
     let mut import_error = use_signal(|| Option::<String>::None);
     let mut export_passphrase = use_signal(String::new);
     let mut export_passphrase_confirm = use_signal(String::new);
-    let mut export_mode = use_signal(ExportFileMode::default);
     let mut password_min = use_signal(|| 12u8);
     let mut clear_open = use_signal(|| false);
     let mut status = use_signal(|| Option::<String>::None);
@@ -120,7 +118,6 @@ pub fn DataSettingsSection() -> Element {
             }
         }
         if let Ok(settings) = get_security_settings_api().await {
-            export_mode.set(settings.export_file_mode);
             password_min.set(settings.password_min_length);
         }
     });
@@ -157,7 +154,6 @@ pub fn DataSettingsSection() -> Element {
         error_message.set(None);
         operation.set(DataOperation::Exporting);
         status.set(Some("Preparing the database export…".to_string()));
-        let mode = export_mode();
         let mut operation = operation;
         let mut export_open = export_open;
         let mut export_error = export_error;
@@ -169,7 +165,7 @@ pub fn DataSettingsSection() -> Element {
             let exported = export_encrypted_data_api(passphrase.into()).await;
             let result = match exported {
                 Ok(encoded) => match base64::engine::general_purpose::STANDARD.decode(encoded) {
-                    Ok(bytes) => save_export(&normalized, &bytes, mode),
+                    Ok(bytes) => save_export(&normalized, &bytes),
                     Err(_) => Err("Could not decode the exported database.".to_string()),
                 },
                 Err(error) => Err(format!("Could not export the database: {error}")),
@@ -709,19 +705,17 @@ async fn read_mobile_file() -> Result<(String, String), String> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn save_export(file_name: &str, bytes: &[u8], _mode: ExportFileMode) -> Result<String, String> {
+fn save_export(file_name: &str, bytes: &[u8]) -> Result<String, String> {
     download_bytes(file_name, bytes, "application/x-sqlite3")?;
     Ok("Export started. Check your browser's Downloads folder.".to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn save_export(file_name: &str, bytes: &[u8], mode: ExportFileMode) -> Result<String, String> {
+fn save_export(file_name: &str, bytes: &[u8]) -> Result<String, String> {
     let directory = native_export_directory()?;
     let path = unique_export_path(&directory, file_name);
     crate::security::files::write_private(&path, bytes)
         .map_err(|error| format!("Could not save the database: {error}"))?;
-    crate::security::files::apply_export_mode(&path, mode)
-        .map_err(|error| format!("Could not secure the export: {error}"))?;
     Ok(format!("Database exported to {}.", path.display()))
 }
 
@@ -868,8 +862,33 @@ fn encoded_backup_is_encrypted(encoded: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    use super::save_export;
     use super::{backup_passphrase_present, encoded_backup_is_encrypted};
     use base64::Engine;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn native_export_writes_bytes_to_a_private_file() {
+        let name = format!("address-explorer-{}-export.sqlite", std::process::id());
+        let message = save_export(&name, b"backup").expect("export"); // allow-unwrap: test setup.
+        let path = message
+            .strip_prefix("Database exported to ")
+            .and_then(|value| value.strip_suffix('.'))
+            .expect("export path"); // allow-unwrap: test setup.
+        assert_eq!(std::fs::read(path).expect("read export"), b"backup"); // allow-unwrap: test setup.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(path)
+                .expect("export metadata") // allow-unwrap: test setup.
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = std::fs::remove_file(path);
+    }
 
     #[test]
     fn backup_passphrases_are_not_bound_to_the_database_password_policy() {
