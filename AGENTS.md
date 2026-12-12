@@ -1,7 +1,6 @@
 # Agent Instructions
 
-This file is the operating manual for any coding agent — Copilot, Claude, Codex,
-Jules, Cursor, OpenCode, or a human using one.
+This file is the operating manual for any coding agent or human contributor.
 
 [`CONTRIBUTING.md`](CONTRIBUTING.md) is the binding specification and the single
 source of truth. This file does not replace it; it tells you **which sections
@@ -72,11 +71,11 @@ too large.
 
 | You are touching | Read first | Hard rules that bite |
 | --- | --- | --- |
-| `src/data/**` | §6, §6.5, §12 | SQL only in `src/data/repositories/`. Bound parameters only. Never edit a shipped migration; append `00NN_`. |
+| `src/data/**` | §6, §6.5, §12 | SQL only in `src/data/repositories/`. Bound parameters only. Never edit a shipped migration; append `00NN_`. Reuse an existing repository function before adding a query. |
 | `src/data/migrations/**` | §6.5.1–§6.5.3 | **Frozen.** Open an issue instead. |
 | `src/data/backup.rs` | §6.6, §6.7 | Await the commit barrier before reporting success. |
 | `crates/web-worker/**`, `src/web/**` | §6.1, §6.2, §6.6 | No `std::fs`, `dirs`, `Path`, or `DATABASE_PATH`. One worker owns the connection. |
-| `src/components/**`, `src/screens/**` | §5.2–§5.5, §5.14 | Use the shared primitives. No SQL, no blocking I/O, no direct ECharts. |
+| `src/components/**`, `src/screens/**` | §5.2–§5.5, §5.14 | Use the shared primitives. No SQL, no blocking I/O, no direct ECharts. Verify both light and dark, and record the check in `## Compliance`. |
 | `src/components/charts/**` | §5.10 | One component per chart. Theme tokens only, never hardcoded colors. |
 | `styles/tailwind.css` | §5.3 | The only editable theme file. Never commit generated CSS. |
 | `build.rs` | §5.3, §6.1 | **Frozen.** Generates the stylesheet into `OUT_DIR` for every target and profile. |
@@ -86,7 +85,7 @@ too large.
 | `src/domain/**`, `src/application/**` | §7, §8 | Pure logic, no RSX, no SQL, no HTTP. Dependencies point inward. |
 | `src/clients/**` | §7.2, §7.4 | One provider per module; map wire types to domain types at the boundary. |
 | `src/api/**`, `crates/web-worker/src/rpc.rs` | §5.15 | Endpoint parity across native, worker RPC, and web wrapper. Bump `API_VERSION`/`WORKER_PROTOCOL_VERSION` on shape changes. |
-| Tests anywhere | §9 | Deterministic, hermetic, no real database or network. |
+| Tests anywhere | §9 | Deterministic, hermetic, no real database or network. A revealed bug is reported, not fixed, in the same pull request. New tests must kill a mutant with `cargo-mutants --in-diff`; never weaken an existing assertion. Keep the change to tests plus the minimum fixture or helper edit. |
 | Any Rust | §8 | Clean code, error handling, comment discipline. |
 
 ## 5. The ten rules agents break most
