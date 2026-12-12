@@ -154,4 +154,4 @@ surface fails.
 | `src/application/transactions.rs:267`, `src/application/prices/tests.rs:15`, `src/application/exchange_fiat.rs:354` | Test `Waker::from_raw` without `// SAFETY:`. | PAT-TEST-001 | [#80](https://github.com/emidev98/address-explorer/issues/80) |
 | `src/data/seeds.rs:222-229` | Wall-clock temporary file name. | PAT-TEST-003 | [#80](https://github.com/emidev98/address-explorer/issues/80) |
 | `src/data/vault.rs:948-972,1028-1034` | Environment restore does not run on panic. | PAT-TEST-004 | [#80](https://github.com/emidev98/address-explorer/issues/80) |
-| `crates/web-worker/tests/` | No dispatch, `is_write`, or parity coverage. | PAT-TEST-010 | [#80](https://github.com/emidev98/address-explorer/issues/80) |
+| `crates/web-worker/tests/` | No dispatch, `is_write`, or parity coverage. | PAT-TEST-010 | [#110](https://github.com/emidev98/address-explorer/issues/110) |
