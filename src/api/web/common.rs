@@ -135,21 +135,3 @@ macro_rules! web_delete_query {
         .await
     }};
 }
-
-#[macro_export]
-macro_rules! web_post_query {
-    ($endpoint:literal, $path:expr, $args:tt) => {{
-        let payload = serde_json::json!($args);
-        $crate::api::web::common::call(
-            $endpoint,
-            payload.clone(),
-            $crate::api::web::common::RemoteRequest {
-                method: reqwest::Method::POST,
-                path: $path,
-                query: Some(payload),
-                body: None,
-            },
-        )
-        .await
-    }};
-}

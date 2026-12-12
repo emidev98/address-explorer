@@ -535,6 +535,43 @@ impl OnChainLinkScoringSettings {
 mod tests {
     use super::*;
     #[test]
+    fn transaction_type_keys_round_trip() {
+        for value in [
+            ExchangeTxType::Buy,
+            ExchangeTxType::Sell,
+            ExchangeTxType::Reward,
+            ExchangeTxType::Withdrawal,
+            ExchangeTxType::Deposit,
+            ExchangeTxType::Unknown,
+        ] {
+            assert_eq!(ExchangeTxType::from_str(value.as_str()), Some(value));
+        }
+        assert_eq!(ExchangeTxType::from_str("bogus"), None);
+    }
+    #[test]
+    fn match_state_keys_round_trip() {
+        for value in [
+            MatchState::HashMatch,
+            MatchState::AmountDateMatch,
+            MatchState::ManualMatch,
+            MatchState::Unmatched,
+        ] {
+            assert_eq!(MatchState::from_str(value.as_str()), Some(value));
+        }
+        assert_eq!(MatchState::from_str("bogus"), None);
+    }
+    #[test]
+    fn link_source_keys_round_trip() {
+        for value in [
+            OnChainLinkSource::Hash,
+            OnChainLinkSource::AmountDate,
+            OnChainLinkSource::Manual,
+        ] {
+            assert_eq!(OnChainLinkSource::from_str(value.as_str()), Some(value));
+        }
+        assert_eq!(OnChainLinkSource::from_str("bogus"), None);
+    }
+    #[test]
     fn default_scoring_is_the_single_constant() {
         assert_eq!(
             OnChainLinkScoringSettings::default(),

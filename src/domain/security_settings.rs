@@ -4,7 +4,7 @@
 //! may store stricter or slightly more permissive values inside the safe
 //! ranges, but it can never turn off the protections required by the security
 //! contract.
-#![allow(dead_code)]
+#![cfg_attr(not(feature = "server"), allow(dead_code))]
 
 use serde::{Deserialize, Serialize};
 
@@ -215,6 +215,7 @@ impl SecuritySettings {
     }
 
     /// Largest JSON request body that can carry the configured backup.
+    #[cfg_attr(any(feature = "desktop", feature = "mobile"), allow(dead_code))]
     pub fn max_backup_request_bytes(&self) -> u64 {
         let base64 = self.max_backup_bytes.saturating_add(2) / 3 * 4;
         base64.saturating_add(64 * 1024)
@@ -222,20 +223,11 @@ impl SecuritySettings {
 }
 
 /// Validation failure of one or more security policy fields.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SecuritySettingsError {
+    #[error("{0}")]
     Message(String),
 }
-
-impl std::fmt::Display for SecuritySettingsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Message(message) => f.write_str(message),
-        }
-    }
-}
-
-impl std::error::Error for SecuritySettingsError {}
 
 fn clamp<T: Ord>(value: T, min: T, max: T) -> T {
     value.max(min).min(max)
@@ -250,18 +242,34 @@ fn check_range(field: &str, value: u64, min: u64, max: u64) -> Result<(), Securi
     )))
 }
 
+/// Invalid password input.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum PasswordError {
+    /// The password is blank.
+    #[error("the password must not be empty")]
+    Empty,
+    /// The password is shorter than the configured minimum.
+    #[error("the password must contain at least {0} characters")]
+    TooShort(u8),
+    /// The password exceeds the storage cap.
+    #[error("the password must not exceed 1024 bytes")]
+    TooLong,
+}
+impl From<PasswordError> for String {
+    fn from(value: PasswordError) -> Self {
+        value.to_string()
+    }
+}
 /// Enforce the configured password length without imposing composition rules.
-pub fn validate_password(password: &str, min_length: u8) -> Result<(), String> {
+pub fn validate_password(password: &str, min_length: u8) -> Result<(), PasswordError> {
     if password.trim().is_empty() {
-        return Err("the password must not be empty".to_string());
+        return Err(PasswordError::Empty);
     }
     if password.chars().count() < min_length as usize {
-        return Err(format!(
-            "the password must contain at least {min_length} characters"
-        ));
+        return Err(PasswordError::TooShort(min_length));
     }
     if password.len() > 1024 {
-        return Err("the password must not exceed 1024 bytes".to_string());
+        return Err(PasswordError::TooLong);
     }
     Ok(())
 }
@@ -362,10 +370,19 @@ mod tests {
 
     #[test]
     fn password_policy_enforces_length_without_composition_rules() {
-        assert!(validate_password("short", 12).is_err());
+        assert_eq!(
+            validate_password("short", 12),
+            Err(PasswordError::TooShort(12))
+        );
         assert!(validate_password("twelve chars", 12).is_ok());
-        assert!(validate_password("            ", 12).is_err());
-        assert!(validate_password(&"x".repeat(1025), 12).is_err());
+        assert_eq!(
+            validate_password("            ", 12),
+            Err(PasswordError::Empty)
+        );
+        assert_eq!(
+            validate_password(&"x".repeat(1025), 12),
+            Err(PasswordError::TooLong)
+        );
     }
 
     #[test]
