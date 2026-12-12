@@ -15,7 +15,8 @@ pub async fn export_encrypted_data_api(passphrase: SecretString) -> Result<Strin
         [passphrase],
         crate::api::remote::DATA_TRANSFER_TIMEOUT
     );
-    let bytes = data_service::export_encrypted(passphrase.as_str())
+    let bytes = data_service::export_encrypted(passphrase)
+        .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
@@ -39,7 +40,8 @@ pub async fn import_encrypted_data_api(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(file.trim())
         .map_err(|_| ServerFnError::new("the backup upload is not valid base64 data"))?;
-    crate::application::data::import_encrypted(&bytes, passphrase.as_str())
+    crate::application::data::import_encrypted(bytes, passphrase)
+        .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 
