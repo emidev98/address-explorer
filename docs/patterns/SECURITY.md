@@ -195,17 +195,16 @@ before commit.
 
 ### PAT-SEC-013 — Redact the unlock token in debug
 
-**Status:** Planned
+**Status:** Required
 **Applies to:** `src/domain/encryption.rs`
 **Rule:** `UnlockResult` **MUST** redact `session_token` in `Debug` while keeping
 the plain JSON field.
 **Why:** The token is a bearer credential.
-**Canonical:** pending; follow-up [#81](https://github.com/emidev98/address-explorer/issues/81).
-**Transitional:** do not print `UnlockResult` with `{:?}`.
+**Canonical:** `src/domain/encryption.rs:127-144`.
 **Reject when:** a new debug line prints the token.
 **Verify:** redaction test.
 **Related:** `CONTRIBUTING.md` §8.4.
-**Approved by:** [#73](https://github.com/emidev98/address-explorer/issues/73).
+**Approved by:** [#81](https://github.com/emidev98/address-explorer/issues/81).
 
 ### PAT-SEC-014 — Enforce the browser import cap
 
@@ -251,12 +250,9 @@ export/import and the browser worker.
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |
 | --- | --- | --- | --- |
-| `src/domain/encryption.rs:121-126` | `UnlockResult` prints the token in `Debug`. | PAT-SEC-002, PAT-SEC-013 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/components/encryption.rs:303-310` | “Forgot password?” hidden on a capped server. | PAT-SEC-003, PAT-API-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/backend.rs:136-143` | Web token persists in `sessionStorage`. | PAT-SEC-004 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/data/backup.rs:385-463,595-600` | `cfg(test)` import duplicates the live path. | PAT-SEC-006 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/data/backup.rs:155-221` | Source/current schema validators differ. | PAT-SEC-006 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/api/cors.rs:45-49` | `authorization` header missing from CORS docs. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/api/remote.rs:132-134,261-263` | Remote response bodies are unbounded. | PAT-SEC-008, PAT-CLIENT-003 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
-| `src/security/rate_limit.rs:49-53` | Missing `ConnectInfo` collapses to localhost. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |
 | `src/main.rs:29-30` | Hardening applies to every server build, including desktop. | PAT-SEC-008 | [#81](https://github.com/emidev98/address-explorer/issues/81) |

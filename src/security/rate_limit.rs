@@ -50,7 +50,9 @@ pub async fn layer(request: Request, next: Next) -> Response {
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|connect| connect.0.ip())
-        .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        // A missing extension shares a distinct bucket instead of pretending
+        // to be loopback, so local traffic keeps its own identity.
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
     let capacity = settings.api_rate_burst.max(1) as f64;
     let refill_per_second = settings.api_requests_per_minute.max(1) as f64 / 60.0;
     if !allow(ip, capacity, refill_per_second) {
