@@ -118,11 +118,23 @@ pub struct EncryptionStatus {
 /// The token is present only for a pure server. Local desktop, mobile, and the
 /// browser worker return `None` because their server functions execute
 /// in-process and do not have a network session to authorize.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UnlockResult {
     pub status: EncryptionStatus,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_token: Option<String>,
+}
+impl std::fmt::Debug for UnlockResult {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("UnlockResult")
+            .field("status", &self.status)
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
 }
 
 #[allow(dead_code)]
@@ -153,6 +165,22 @@ mod tests {
         }
         assert_eq!(IdleTimeout::from_value("2h"), None);
         assert_eq!(IdleTimeout::from_value("never"), None);
+    }
+
+    #[test]
+    fn unlock_result_debug_redacts_the_token() {
+        let result = UnlockResult::with_token(
+            EncryptionStatus {
+                configured: true,
+                locked: false,
+                idle_timeout: IdleTimeout::default(),
+                server_capped: false,
+            },
+            "secret".into(),
+        );
+        let debug = format!("{result:?}");
+        assert!(debug.contains("[redacted]"));
+        assert!(!debug.contains("secret"));
     }
 
     #[test]

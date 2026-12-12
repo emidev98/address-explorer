@@ -6,6 +6,7 @@ use crate::clients::coinmetrics::types::{
     BlockchainFullSingleTransaction, BlockchainFullTransaction, BlockchainRebasingChange,
     BlockchainSubAccount, BlockchainTransaction, ListResponse, TxTrackerTransaction,
 };
+use crate::clients::mempool::http::encode_path_segment;
 use serde::Serialize;
 /// Time and height interval shared by the blockchain-v2 endpoints.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -249,8 +250,9 @@ impl Blockchain {
         asset: &str,
         query: BlocksQuery,
     ) -> Result<ListResponse<BlockchainBlock>, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
         self.http
-            .get_query(&format!("/blockchain-v2/{}/blocks", asset), &query)
+            .get_query(&format!("/blockchain-v2/{asset}/blocks"), &query)
             .await
     }
     pub async fn get_accounts(
@@ -258,8 +260,9 @@ impl Blockchain {
         asset: &str,
         query: AccountsQuery,
     ) -> Result<ListResponse<BlockchainAccount>, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
         self.http
-            .get_query(&format!("/blockchain-v2/{}/accounts", asset), &query)
+            .get_query(&format!("/blockchain-v2/{asset}/accounts"), &query)
             .await
     }
     pub async fn get_sub_accounts(
@@ -267,8 +270,9 @@ impl Blockchain {
         asset: &str,
         query: AccountsQuery,
     ) -> Result<ListResponse<BlockchainSubAccount>, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
         self.http
-            .get_query(&format!("/blockchain-v2/{}/sub-accounts", asset), &query)
+            .get_query(&format!("/blockchain-v2/{asset}/sub-accounts"), &query)
             .await
     }
     pub async fn get_transactions(
@@ -276,8 +280,9 @@ impl Blockchain {
         asset: &str,
         query: TransactionsQuery,
     ) -> Result<ListResponse<BlockchainTransaction>, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
         self.http
-            .get_query(&format!("/blockchain-v2/{}/transactions", asset), &query)
+            .get_query(&format!("/blockchain-v2/{asset}/transactions"), &query)
             .await
     }
     pub async fn get_balance_updates(
@@ -285,8 +290,9 @@ impl Blockchain {
         asset: &str,
         query: BalanceUpdatesQuery,
     ) -> Result<ListResponse<BlockchainBalanceUpdate>, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
         self.http
-            .get_query(&format!("/blockchain-v2/{}/balance-updates", asset), &query)
+            .get_query(&format!("/blockchain-v2/{asset}/balance-updates"), &query)
             .await
     }
     pub async fn get_rebasing_changes(
@@ -294,11 +300,9 @@ impl Blockchain {
         asset: &str,
         query: RebasingChangesQuery,
     ) -> Result<ListResponse<BlockchainRebasingChange>, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
         self.http
-            .get_query(
-                &format!("/blockchain-v2/{}/rebasing-changes", asset),
-                &query,
-            )
+            .get_query(&format!("/blockchain-v2/{asset}/rebasing-changes"), &query)
             .await
     }
     pub async fn get_account_balance_updates(
@@ -307,12 +311,11 @@ impl Blockchain {
         account: &str,
         query: AccountBalanceUpdatesQuery,
     ) -> Result<ListResponse<BlockchainBalanceUpdate>, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
+        let account = encode_path_segment(account);
         self.http
             .get_query(
-                &format!(
-                    "/blockchain-v2/{}/accounts/{}/balance-updates",
-                    asset, account,
-                ),
+                &format!("/blockchain-v2/{asset}/accounts/{account}/balance-updates"),
                 &query,
             )
             .await
@@ -323,9 +326,11 @@ impl Blockchain {
         block_hash: &str,
         query: FullEntityQuery,
     ) -> Result<BlockchainFullBlock, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
+        let block_hash = encode_path_segment(block_hash);
         self.http
             .get_query(
-                &format!("/blockchain-v2/{}/blocks/{}", asset, block_hash),
+                &format!("/blockchain-v2/{asset}/blocks/{block_hash}"),
                 &query,
             )
             .await
@@ -336,9 +341,11 @@ impl Blockchain {
         txid: &str,
         query: FullEntityQuery,
     ) -> Result<BlockchainFullSingleTransaction, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
+        let txid = encode_path_segment(txid);
         self.http
             .get_query(
-                &format!("/blockchain-v2/{}/transactions/{}", asset, txid),
+                &format!("/blockchain-v2/{asset}/transactions/{txid}"),
                 &query,
             )
             .await
@@ -350,12 +357,12 @@ impl Blockchain {
         txid: &str,
         query: FullEntityQuery,
     ) -> Result<BlockchainFullTransaction, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
+        let block_hash = encode_path_segment(block_hash);
+        let txid = encode_path_segment(txid);
         self.http
             .get_query(
-                &format!(
-                    "/blockchain-v2/{}/blocks/{}/transactions/{}",
-                    asset, block_hash, txid,
-                ),
+                &format!("/blockchain-v2/{asset}/blocks/{block_hash}/transactions/{txid}"),
                 &query,
             )
             .await
@@ -365,11 +372,9 @@ impl Blockchain {
         asset: &str,
         query: TxTrackerQuery,
     ) -> Result<ListResponse<TxTrackerTransaction>, CoinMetricsError> {
+        let asset = encode_path_segment(asset);
         self.http
-            .get_query(
-                &format!("/blockchain/{}/transaction-tracker", asset),
-                &query,
-            )
+            .get_query(&format!("/blockchain/{asset}/transaction-tracker"), &query)
             .await
     }
 }

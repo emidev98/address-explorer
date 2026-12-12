@@ -4,6 +4,7 @@
 //! query parameters are serialized through `ClientRequest`, bodies are JSON
 //! objects keyed by argument name, successful responses are plain JSON, and
 //! errors use the `{ message, code, data }` envelope.
+use crate::clients::response::read_limited;
 use crate::domain::health::Health;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::domain::health::{API_VERSION, API_VERSION_HEADER};
@@ -21,7 +22,6 @@ const HEALTH_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Backup export/import can move large files and run migrations on the
 /// server, so it needs a much larger budget than ordinary API calls.
-#[cfg(not(target_arch = "wasm32"))]
 pub const DATA_TRANSFER_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// A gap index can walk twenty address histories on a serialized worker.
 pub const LINK_GAP_INDEX_TIMEOUT: Duration = Duration::from_secs(600);
@@ -78,6 +78,55 @@ pub async fn health_at_current() -> Result<Health, ServerFnError> {
     health_at(&base_url).await
 }
 
+/// Error envelope returned by the server-function transport.
+#[derive(serde::Deserialize)]
+struct RemoteErrorPayload {
+    message: String,
+    code: u16,
+    #[serde(default)]
+    data: Option<Value>,
+}
+
+/// Largest response accepted for the call budget: backup transfers use the
+/// request cap, ordinary calls the policy response cap.
+fn response_cap(timeout: Duration) -> usize {
+    #[cfg(feature = "server")]
+    {
+        let settings = crate::security::policy::current();
+        if timeout >= DATA_TRANSFER_TIMEOUT {
+            settings.max_backup_request_bytes() as usize
+        } else {
+            settings.external_response_max_bytes as usize
+        }
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        // The browser has no security settings module; mirror the compiled
+        // default cap while leaving room for base64 backup growth.
+        const WEB_BACKUP_RESPONSE_BYTES: usize = 192 * 1024 * 1024;
+        if timeout >= DATA_TRANSFER_TIMEOUT {
+            WEB_BACKUP_RESPONSE_BYTES
+        } else {
+            crate::clients::response::DEFAULT_MAX_RESPONSE_BYTES
+        }
+    }
+}
+/// Translate a non-success response into the shared server-function error.
+fn remote_error(path: &str, status: reqwest::StatusCode, bytes: &[u8]) -> ServerFnError {
+    match serde_json::from_slice::<RemoteErrorPayload>(bytes) {
+        Ok(error) => ServerFnError::ServerError {
+            message: error.message,
+            code: error.code,
+            details: error.data,
+        },
+        Err(_) => ServerFnError::ServerError {
+            message: format!("The remote server returned HTTP {status} for {path}."),
+            code: status.as_u16(),
+            details: None,
+        },
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 async fn call_at<T>(
     base_url: &str,
@@ -131,9 +180,9 @@ where
         ServerFnError::Request(dioxus::fullstack::reqwest_error_to_request_error(error))
     })?;
     let status = response.status();
-    let bytes = response.bytes().await.map_err(|error| {
-        ServerFnError::Request(dioxus::fullstack::reqwest_error_to_request_error(error))
-    })?;
+    let bytes = read_limited(response, response_cap(timeout))
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
         crate::backend::clear_session_token();
     }
@@ -146,26 +195,7 @@ where
         });
     }
 
-    #[derive(serde::Deserialize)]
-    struct RemoteErrorPayload {
-        message: String,
-        code: u16,
-        #[serde(default)]
-        data: Option<Value>,
-    }
-
-    match serde_json::from_slice::<RemoteErrorPayload>(&bytes) {
-        Ok(error) => Err(ServerFnError::ServerError {
-            message: error.message,
-            code: error.code,
-            details: error.data,
-        }),
-        Err(_) => Err(ServerFnError::ServerError {
-            message: format!("The remote server returned HTTP {status} for {path}."),
-            code: status.as_u16(),
-            details: None,
-        }),
-    }
+    Err(remote_error(path, status, &bytes))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -201,7 +231,7 @@ async fn call_at<T>(
     path: &str,
     query: Option<Value>,
     body: Option<Value>,
-    _timeout: Duration,
+    timeout: Duration,
 ) -> Result<T, ServerFnError>
 where
     T: DeserializeOwned,
@@ -253,6 +283,7 @@ where
         }
         _ => request,
     };
+    let request = request.timeout(timeout);
 
     let response = request.send().await.map_err(|error| {
         ServerFnError::new(format!(
@@ -260,9 +291,11 @@ where
         ))
     })?;
     let status = response.status();
-    let bytes = response.bytes().await.map_err(|error| {
-        ServerFnError::new(format!("Could not read the remote response: {error}"))
-    })?;
+    let bytes = read_limited(response, response_cap(timeout))
+        .await
+        .map_err(|error| {
+            ServerFnError::new(format!("Could not read the remote response: {error}"))
+        })?;
     if status == reqwest::StatusCode::UNAUTHORIZED {
         crate::backend::clear_session_token();
     }
@@ -275,26 +308,7 @@ where
         });
     }
 
-    #[derive(serde::Deserialize)]
-    struct RemoteErrorPayload {
-        message: String,
-        code: u16,
-        #[serde(default)]
-        data: Option<Value>,
-    }
-
-    match serde_json::from_slice::<RemoteErrorPayload>(&bytes) {
-        Ok(error) => Err(ServerFnError::ServerError {
-            message: error.message,
-            code: error.code,
-            details: error.data,
-        }),
-        Err(_) => Err(ServerFnError::ServerError {
-            message: format!("The remote server returned HTTP {status} for {path}."),
-            code: status.as_u16(),
-            details: None,
-        }),
-    }
+    Err(remote_error(path, status, &bytes))
 }
 
 #[cfg(test)]
@@ -395,6 +409,43 @@ mod tests {
         assert_eq!(result.get("close_time").map(String::as_str), Some("42"));
     }
 
+    #[test]
+    fn error_envelope_preserves_message_code_and_details() {
+        let bytes = br#"{"message":"conflict","code":409,"data":{"reason":"duplicate"}}"#;
+        match remote_error("/api/example", StatusCode::CONFLICT, bytes) {
+            ServerFnError::ServerError {
+                message,
+                code,
+                details,
+            } => {
+                assert_eq!(message, "conflict");
+                assert_eq!(code, 409);
+                assert_eq!(
+                    details
+                        .as_ref()
+                        .and_then(|details| details.get("reason"))
+                        .and_then(Value::as_str),
+                    Some("duplicate")
+                );
+            }
+            other => panic!("expected a server error, got {other}"),
+        }
+    }
+    #[test]
+    fn non_json_error_uses_the_status_and_path() {
+        match remote_error("/api/example", StatusCode::BAD_GATEWAY, b"not json") {
+            ServerFnError::ServerError {
+                message,
+                code,
+                details,
+            } => {
+                assert_eq!(code, 502);
+                assert!(message.contains("/api/example"));
+                assert!(details.is_none());
+            }
+            other => panic!("expected a server error, got {other}"),
+        }
+    }
     #[tokio::test]
     async fn version_error_envelope_is_preserved() {
         let base = mock_server().await;

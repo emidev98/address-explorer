@@ -5,7 +5,7 @@
 pub mod body_limit;
 #[cfg(feature = "server")]
 pub mod files;
-#[cfg(feature = "server")]
+#[cfg(all(feature = "server", not(any(feature = "desktop", feature = "mobile"))))]
 pub mod hardening;
 #[cfg(all(feature = "server", not(any(feature = "desktop", feature = "mobile"))))]
 pub mod headers;

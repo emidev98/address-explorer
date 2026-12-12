@@ -1404,7 +1404,13 @@ mod tests {
             },
         )
         .unwrap();
-        transaction_repository::sync_transactions(database, TEST_ADDRESS, &[tx], false).unwrap();
+        transaction_repository::sync_transactions(
+            database,
+            TEST_ADDRESS,
+            &[crate::application::transactions::transaction_record(&tx)],
+            false,
+        )
+        .unwrap(); // allow-unwrap: test setup.
     }
     fn import_mapping() -> ImportDataMapping {
         ImportDataMapping {
@@ -1881,8 +1887,15 @@ mod tests {
                 block_time: Some(TEST_BLOCK_TIME),
             },
         };
-        transaction_repository::sync_transactions(&database, TEST_ADDRESS, &[transaction], false)
-            .unwrap(); // allow-unwrap: test setup.
+        transaction_repository::sync_transactions(
+            &database,
+            TEST_ADDRESS,
+            &[crate::application::transactions::transaction_record(
+                &transaction,
+            )],
+            false,
+        )
+        .unwrap(); // allow-unwrap: test setup.
         let service = ExchangeService::connect(database);
         // Between the unfamiliar first row and the reused second row.
         set_minimum(&service, 0.7);

@@ -161,14 +161,16 @@ saved; a mismatch blocks the backend and shows both versions.
 `POST /api/encryption/unlock` verifies the vault password and returns a random
 session token. Every data or encryption-control request must send
 `Authorization: Bearer <token>`. A new unlock replaces the previous token.
-Health, encryption status, setup, unlock, and the CA download are public.
+The browser client keeps the token in per-tab `sessionStorage`, so it survives
+a reload but is script-readable. Health, encryption status, setup, unlock, and
+the CA download are public.
 
 `ADDRESS_EXPLORER_CORS_ORIGINS` is a comma-separated allowlist of absolute
 origins. There is no permissive `*` default; when unset or empty, the server
 sends no CORS headers and only same-origin requests are accepted. The CORS
-layer allows `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS`, the `content-type` and
-`x-address-explorer-api-version` headers, and answers `OPTIONS` preflight
-before the version guard.
+layer allows `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS`, the `content-type`,
+`authorization`, and `x-address-explorer-api-version` headers, and answers
+`OPTIONS` preflight before the version guard.
 
 ## Security
 

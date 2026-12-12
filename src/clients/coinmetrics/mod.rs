@@ -59,7 +59,7 @@ pub use catalog::{Catalog, CatalogScope};
 pub use config::CoinMetricsConfig;
 pub use constituents::Constituents;
 pub use error::CoinMetricsError;
-use http::HttpClient;
+pub use http::HttpClient;
 pub use jobs::Jobs;
 pub use profiles::Profiles;
 pub use reference_data::ReferenceData;
@@ -88,7 +88,7 @@ impl CoinMetrics {
     /// Creates a client for the API described by `config`; the default targets
     /// the free Community API and needs no API key.
     pub fn new(config: CoinMetricsConfig) -> Self {
-        let http = HttpClient::new(&config);
+        let http = HttpClient::new(config.base_url(), &config);
         Self {
             blockchain: Blockchain::new(http.clone()),
             blockchain_metadata: BlockchainMetadata::new(http.clone()),

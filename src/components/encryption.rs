@@ -300,14 +300,12 @@ fn UnlockScreen(on_refresh: EventHandler<()>) -> Element {
                             "Unlock"
                         }
                     }
-                    if !network_server {
-                        button {
-                            r#type: "button",
-                            class: "md3-button-text",
-                            disabled: *busy.read(),
-                            onclick: move |_| reset_open.set(true),
-                            "Forgot password?"
-                        }
+                    button {
+                        r#type: "button",
+                        class: "md3-button-text",
+                        disabled: *busy.read(),
+                        onclick: move |_| reset_open.set(true),
+                        "Forgot password?"
                     }
                     if crate::backend::settings_section_available() {
                         button {
@@ -323,6 +321,7 @@ fn UnlockScreen(on_refresh: EventHandler<()>) -> Element {
         }
         if reset_open() {
             ResetEncryptedDialog {
+                network_server,
                 on_done: move |saved| {
                     reset_open.set(false);
                     status.set(Some(saved));
@@ -368,6 +367,7 @@ fn ChangeBackendDialog(on_close: EventHandler<()>) -> Element {
 
 #[component]
 fn ResetEncryptedDialog(
+    #[props(default)] network_server: bool,
     on_done: EventHandler<EncryptionStatus>,
     on_cancel: EventHandler<()>,
 ) -> Element {
@@ -392,48 +392,66 @@ fn ResetEncryptedDialog(
 
     rsx! {
         Modal {
-            title: "Erase encrypted database",
+            title: if network_server { "Reset on the server host".to_string() } else { "Erase encrypted database".to_string() },
             title_id: "vault-reset-title",
             dismissible: !*busy.read(),
             on_close: move |_| on_cancel.call(()),
-            p { class: "text-body-medium text-on-surface-variant",
-                "The password cannot be recovered. This permanently erases the encrypted database. Address Explorer then asks for a new password and starts with an empty database."
-            }
-            label {
-                class: "text-body-medium text-on-surface-variant",
-                r#for: "vault-reset-confirm",
-                "Type ERASE to confirm"
-            }
-            div { class: "md3-text-field",
-                input {
-                    id: "vault-reset-confirm",
-                    class: "md3-input",
-                    r#type: "text",
-                    value: "{confirmation}",
-                    disabled: *busy.read(),
-                    oninput: move |event| confirmation.set(event.value()),
+            if network_server {
+                p { class: "text-body-medium text-on-surface-variant",
+                    "The password cannot be recovered. On the server host run `address-explorer reset-vault` and type ERASE. The command erases the encrypted database and the server returns to the setup screen."
                 }
-            }
-            if let Some(message) = error() {
-                p { style: "color: var(--md-sys-color-error);", role: "alert", "{message}" }
-            }
-            div { class: "md3-dialog-actions",
-                button {
-                    r#type: "button",
-                    class: "md3-button-text",
-                    disabled: *busy.read(),
-                    onclick: move |_| on_cancel.call(()),
-                    "Cancel"
+                div { class: "md3-dialog-actions",
+                    button {
+                        r#type: "button",
+                        class: "md3-button-filled",
+                        onclick: move |_| on_cancel.call(()),
+                        "Close"
+                    }
                 }
-                button {
-                    r#type: "button",
-                    class: "md3-button-filled",
-                    disabled: *busy.read() || confirmation().trim() != "ERASE",
-                    onclick: move |_| submit.call(()),
-                    if *busy.read() {
-                        "Erasing…"
-                    } else {
-                        "Erase database"
+            } else {
+                p { class: "text-body-medium text-on-surface-variant",
+                    "The password cannot be recovered. This permanently erases the encrypted database. Address Explorer then asks for a new password and starts with an empty database."
+                }
+                label {
+                    class: "text-body-medium text-on-surface-variant",
+                    r#for: "vault-reset-confirm",
+                    "Type ERASE to confirm"
+                }
+                div { class: "md3-text-field",
+                    input {
+                        id: "vault-reset-confirm",
+                        class: "md3-input",
+                        r#type: "text",
+                        value: "{confirmation}",
+                        disabled: *busy.read(),
+                        oninput: move |event| confirmation.set(event.value()),
+                    }
+                }
+                if let Some(message) = error() {
+                    p {
+                        style: "color: var(--md-sys-color-error);",
+                        role: "alert",
+                        "{message}"
+                    }
+                }
+                div { class: "md3-dialog-actions",
+                    button {
+                        r#type: "button",
+                        class: "md3-button-text",
+                        disabled: *busy.read(),
+                        onclick: move |_| on_cancel.call(()),
+                        "Cancel"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "md3-button-filled",
+                        disabled: *busy.read() || confirmation().trim() != "ERASE",
+                        onclick: move |_| submit.call(()),
+                        if *busy.read() {
+                            "Erasing…"
+                        } else {
+                            "Erase database"
+                        }
                     }
                 }
             }
@@ -554,8 +572,8 @@ fn SetupScreen(on_done: EventHandler<EncryptionStatus>) -> Element {
                         r#type: "button",
                         class: "md3-button-filled",
                         disabled: *busy.read()
-                                                    || password().is_empty()
-                                                    || password() != confirmation()
+                                                                            || password().is_empty()
+                                                                            || password() != confirmation()
                             || !*acknowledged.read(),
                         onclick: move |_| submit.call(()),
                         if *busy.read() {
@@ -683,8 +701,8 @@ fn ChangePasswordDialog(
                     r#type: "button",
                     class: "md3-button-filled",
                     disabled: *busy.read()
-                                            || current().is_empty()
-                                            || new_password().is_empty()
+                                                                || current().is_empty()
+                                                                || new_password().is_empty()
                         || new_password() != confirmation(),
                     onclick: move |_| submit.call(()),
                     if *busy.read() {

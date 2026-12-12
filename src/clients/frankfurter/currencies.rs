@@ -1,6 +1,10 @@
 use crate::clients::frankfurter::error::FrankfurterError;
+use crate::clients::mempool::http::encode_path_segment;
+
 use crate::clients::frankfurter::http::HttpClient;
+use crate::clients::frankfurter::rates::join_comma_strings;
 use crate::clients::frankfurter::types::{Currency, CurrencyDetail};
+use serde::Serialize;
 /// Optional scope for the currency catalogue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CurrencyScope {
@@ -13,6 +17,15 @@ impl CurrencyScope {
             Self::All => "all",
         }
     }
+}
+fn slice_is_empty<T>(values: &[T]) -> bool {
+    values.is_empty()
+}
+fn join_comma_slice<S>(values: &[&str], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&values.join(","))
 }
 #[derive(Clone)]
 pub struct Currencies {
@@ -34,19 +47,27 @@ impl Currencies {
         scope: Option<CurrencyScope>,
         providers: &[&str],
     ) -> Result<Vec<Currency>, FrankfurterError> {
-        let mut params: Vec<(&'static str, String)> = Vec::new();
-        if let Some(scope) = scope {
-            params.push(("scope", scope.as_param().to_string()));
+        #[derive(Serialize)]
+        struct Query<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            scope: Option<&'a str>,
+            #[serde(
+                skip_serializing_if = "slice_is_empty",
+                serialize_with = "join_comma_slice"
+            )]
+            providers: &'a [&'a str],
         }
-        if !providers.is_empty() {
-            params.push(("providers", providers.join(",")));
-        }
-        self.http.get_query("/currencies", &params).await
+        let query = Query {
+            scope: scope.map(|scope| scope.as_param()),
+            providers,
+        };
+        self.http.get_query("/currencies", &query).await
     }
     /// Returns details for a single currency, including provider information
     /// or peg metadata.
     pub async fn get_currency(&self, code: &str) -> Result<CurrencyDetail, FrankfurterError> {
-        self.http.get(&format!("/currency/{}", code)).await
+        let code = encode_path_segment(code);
+        self.http.get(&format!("/currency/{code}")).await
     }
 }
 #[cfg(test)]

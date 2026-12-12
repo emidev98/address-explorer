@@ -11,7 +11,7 @@ pub use config::FrankfurterConfig;
 use coverage::CoverageEndpoints;
 pub use currencies::{Currencies, CurrencyScope};
 pub use error::FrankfurterError;
-use http::HttpClient;
+pub use http::HttpClient;
 pub use providers::{ProviderRatesQuery, Providers};
 pub use rates::{Expand, Group, Rates, RatesQuery};
 #[derive(Clone)]

@@ -1,8 +1,12 @@
 use crate::clients::frankfurter::error::FrankfurterError;
+use crate::clients::mempool::http::encode_path_segment;
+
 use crate::clients::frankfurter::http::HttpClient;
 use crate::clients::frankfurter::types::Rate;
+use serde::Serialize;
 /// Downsample a date range by time period.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Group {
     /// One record per ISO week.
     Week,
@@ -18,7 +22,8 @@ impl Group {
     }
 }
 /// Optional fields to expand per rate record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Expand {
     /// Adds a per-provider rate breakdown to each record.
     Providers,
@@ -36,58 +41,74 @@ impl Expand {
 /// `date` cannot be combined with `from`/`to`; the server rejects such
 /// combinations with HTTP 422. Without any date parameter the latest rates
 /// are returned.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct RatesQuery {
     /// Single date (YYYY-MM-DD) to query.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     /// Start of a date range (YYYY-MM-DD).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// End of a date range (YYYY-MM-DD); defaults to today.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     /// Base currency code; defaults to EUR.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// Quote currency codes to include, e.g. `["USD", "GBP"]`.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "join_comma_strings"
+    )]
     pub quotes: Vec<String>,
     /// Provider keys to blend, e.g. `["ECB", "TCMB"]`.
     ///
     /// Requests naming providers recompute the blend per date, so at daily
     /// granularity they return HTTP 422 for ranges longer than five years: a
     /// single provider is exempt and serves any range.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "join_comma_strings"
+    )]
     pub providers: Vec<String>,
     /// Downsample a date range by week or month.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<Group>,
     /// Optional fields to expand per rate record.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expand: Option<Expand>,
 }
 impl RatesQuery {
-    pub(crate) fn to_params(&self) -> Vec<(&'static str, String)> {
-        let mut params = Vec::new();
-        if let Some(date) = &self.date {
-            params.push(("date", date.clone()));
-        }
-        if let Some(from) = &self.from {
-            params.push(("from", from.clone()));
-        }
-        if let Some(to) = &self.to {
-            params.push(("to", to.clone()));
-        }
-        if let Some(base) = &self.base {
-            params.push(("base", base.clone()));
-        }
-        if !self.quotes.is_empty() {
-            params.push(("quotes", self.quotes.join(",")));
-        }
-        if !self.providers.is_empty() {
-            params.push(("providers", self.providers.join(",")));
-        }
-        if let Some(group) = self.group {
-            params.push(("group", group.as_param().to_string()));
-        }
-        if let Some(expand) = self.expand {
-            params.push(("expand", expand.as_param().to_string()));
-        }
-        params
+    #[cfg(test)]
+    pub(crate) fn to_params(&self) -> Result<String, serde_urlencoded::ser::Error> {
+        serde_urlencoded::to_string(self)
     }
+}
+/// Join string values as one comma-delimited query value.
+pub(crate) fn join_comma_strings<S>(values: &[String], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&values.join(","))
+}
+#[derive(Serialize)]
+struct RateQuery<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<&'a str>,
+    #[serde(
+        skip_serializing_if = "slice_is_empty",
+        serialize_with = "join_comma_slice"
+    )]
+    providers: &'a [&'a str],
+}
+fn slice_is_empty<T>(values: &[T]) -> bool {
+    values.is_empty()
+}
+fn join_comma_slice<S>(values: &[&str], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&values.join(","))
 }
 #[derive(Clone)]
 pub struct Rates {
@@ -106,7 +127,7 @@ impl Rates {
     /// [Expand::Providers]); aggregate with [Group], narrow with quotes, or
     /// split the range into shorter requests in that case.
     pub async fn get_rates(&self, query: RatesQuery) -> Result<Vec<Rate>, FrankfurterError> {
-        self.http.get_query("/rates", &query.to_params()).await
+        self.http.get_query("/rates", &query).await
     }
     /// Returns the blended exchange rate for a single currency pair. Without
     /// `date`, returns the latest rate. A same-currency pair returns the
@@ -118,15 +139,11 @@ impl Rates {
         date: Option<&str>,
         providers: &[&str],
     ) -> Result<Rate, FrankfurterError> {
-        let path = format!("/rate/{}/{}", base, quote);
-        let mut params: Vec<(&'static str, String)> = Vec::new();
-        if let Some(date) = date {
-            params.push(("date", date.to_string()));
-        }
-        if !providers.is_empty() {
-            params.push(("providers", providers.join(",")));
-        }
-        self.http.get_query(&path, &params).await
+        let base = encode_path_segment(base);
+        let quote = encode_path_segment(quote);
+        let path = format!("/rate/{base}/{quote}");
+        let query = RateQuery { date, providers };
+        self.http.get_query(&path, &query).await
     }
 }
 #[cfg(test)]
@@ -135,7 +152,7 @@ mod tests {
     #[test]
     fn default_query_sends_no_params() {
         let query = RatesQuery::default();
-        assert!(query.to_params().is_empty());
+        assert_eq!(query.to_params().unwrap(), ""); // allow-unwrap: test setup.
     }
     #[test]
     fn dates_map_to_their_query_names() {
@@ -146,12 +163,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            query.to_params(),
-            vec![
-                ("date", "2024-01-15".to_string()),
-                ("from", "2024-01-01".to_string()),
-                ("to", "2024-01-31".to_string()),
-            ],
+            query.to_params().unwrap(), // allow-unwrap: test setup.
+            "date=2024-01-15&from=2024-01-01&to=2024-01-31"
         );
     }
     #[test]
@@ -165,14 +178,8 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            query.to_params(),
-            vec![
-                ("base", "USD".to_string()),
-                ("quotes", "GBP,JPY".to_string()),
-                ("providers", "ECB,TCMB".to_string()),
-                ("group", "month".to_string()),
-                ("expand", "providers".to_string()),
-            ],
+            query.to_params().unwrap(), // allow-unwrap: test setup.
+            "base=USD&quotes=GBP%2CJPY&providers=ECB%2CTCMB&group=month&expand=providers"
         );
     }
     #[test]
