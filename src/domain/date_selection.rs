@@ -257,46 +257,32 @@ fn split_range(raw: &str) -> Option<(&str, &str)> {
     None
 }
 /// User-facing validation failure of a date selection.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum DateSelectionError {
+    #[error("Use a date in the YYYY-MM-DD format.")]
     InvalidFormat,
+    #[error("{0} is not a real calendar date.")]
     InvalidDate(String),
+    #[error("The From date must be on or before the To date.")]
     Order,
+    #[error("{}", bounds_message(.min, .max))]
     OutOfBounds {
         min: Option<IsoDate>,
         max: Option<IsoDate>,
     },
+    #[error("Choose a single date, not a range.")]
     SingleDateOnly,
+    #[error("The minimum date must be on or before the maximum date.")]
     InvalidBounds,
 }
-impl fmt::Display for DateSelectionError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidFormat => formatter.write_str("Use a date in the YYYY-MM-DD format."),
-            Self::InvalidDate(raw) => {
-                write!(formatter, "{raw} is not a real calendar date.")
-            }
-            Self::Order => formatter.write_str("The From date must be on or before the To date."),
-            Self::OutOfBounds { min, max } => match (min, max) {
-                (Some(min), Some(max)) => {
-                    write!(formatter, "Choose a date between {min} and {max}.")
-                }
-                (Some(min), None) => {
-                    write!(formatter, "Choose a date on or after {min}.")
-                }
-                (None, Some(max)) => {
-                    write!(formatter, "Choose a date on or before {max}.")
-                }
-                (None, None) => formatter.write_str("Choose a valid date."),
-            },
-            Self::SingleDateOnly => formatter.write_str("Choose a single date, not a range."),
-            Self::InvalidBounds => {
-                formatter.write_str("The minimum date must be on or before the maximum date.")
-            }
-        }
+fn bounds_message(min: &Option<IsoDate>, max: &Option<IsoDate>) -> String {
+    match (min, max) {
+        (Some(min), Some(max)) => format!("Choose a date between {min} and {max}."),
+        (Some(min), None) => format!("Choose a date on or after {min}."),
+        (None, Some(max)) => format!("Choose a date on or before {max}."),
+        (None, None) => "Choose a valid date.".to_string(),
     }
 }
-impl std::error::Error for DateSelectionError {}
 /// Mutable selection state of an open picker.
 ///
 /// A first click starts a range; a second click completes it. Clicking before
@@ -495,6 +481,31 @@ mod tests {
         assert_eq!(
             DateSelection::parse_input("2026-01-01", DateSelectionMode::Single).unwrap(),
             DateSelection::single(date("2026-01-01")),
+        );
+    }
+    #[test]
+    fn out_of_bounds_messages_name_the_available_range() {
+        let min = Some(date("2026-01-10"));
+        let max = Some(date("2026-01-20"));
+        assert_eq!(
+            DateSelectionError::OutOfBounds { min, max }.to_string(),
+            "Choose a date between 2026-01-10 and 2026-01-20."
+        );
+        assert_eq!(
+            DateSelectionError::OutOfBounds { min, max: None }.to_string(),
+            "Choose a date on or after 2026-01-10."
+        );
+        assert_eq!(
+            DateSelectionError::OutOfBounds { min: None, max }.to_string(),
+            "Choose a date on or before 2026-01-20."
+        );
+        assert_eq!(
+            DateSelectionError::OutOfBounds {
+                min: None,
+                max: None
+            }
+            .to_string(),
+            "Choose a valid date."
         );
     }
     #[test]

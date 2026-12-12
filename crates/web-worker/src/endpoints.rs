@@ -56,7 +56,6 @@ pub(crate) const ENDPOINTS: &[(&str, bool)] = &[
     ("flow.links", false),
     ("flow.links_evidence", false),
     ("flow.overview", false),
-    ("health.get", false),
     ("prices.conversions", false),
     ("prices.currencies", false),
     ("prices.delete", true),
