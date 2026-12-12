@@ -378,7 +378,7 @@ async fn setup_encryption(state: &mut State, password: &str) -> Result<UnlockRes
     drop(plaintext);
 
     let salt = generate_salt()?;
-    let key = derive_key(password, &salt)?;
+    let key = derive_key_gated(password, &salt).await?;
     let encrypted = match encrypted_snapshot_from_plaintext(
         &util,
         address_explorer_core::WEB_DATABASE_FILE,
@@ -426,9 +426,38 @@ async fn setup_encryption(state: &mut State, password: &str) -> Result<UnlockRes
     Ok(UnlockResult::local(state.vault.status()))
 }
 
+async fn derive_key_gated(
+    password: &str,
+    salt: &[u8; crate::data::encryption::SALT_LEN],
+) -> Result<VaultKey, String> {
+    let gate = crate::security::policy::argon2_gate();
+    let permit = gate
+        .acquire_owned()
+        .await
+        .map_err(|_| "the encryption work queue is unavailable".to_string())?;
+    let result = derive_key(password, salt).map_err(|error| error.to_string());
+    drop(permit);
+    result
+}
+
 async fn unlock_encryption(state: &mut State, password: &str) -> Result<UnlockResult, String> {
     if !state.vault.locked() {
         if state.vault.unlocked() {
+            if password.is_empty() {
+                return Err("incorrect password".to_string());
+            }
+            let salt = state
+                .vault
+                .salt()
+                .ok_or_else(|| "the encrypted database header is invalid".to_string())?;
+            let candidate = derive_key_gated(password, &salt).await?;
+            let current = state
+                .vault
+                .key()
+                .ok_or_else(|| "no database password is set".to_string())?;
+            if !current.matches(&candidate) {
+                return Err("incorrect password".to_string());
+            }
             return Ok(UnlockResult::local(state.vault.status()));
         }
         return Err("no database password is set".to_string());
@@ -444,7 +473,7 @@ async fn unlock_encryption(state: &mut State, password: &str) -> Result<UnlockRe
         .vault
         .salt()
         .ok_or_else(|| "the encrypted database header is invalid".to_string())?;
-    let key = derive_key(password, &salt)?;
+    let key = derive_key_gated(password, &salt).await?;
     let db = BrowserDatabase::open_with_util(&state.seed_url, util, Some((&key, &salt)), false)
         .await
         .map_err(|_| "incorrect password or damaged database".to_string())?;
@@ -498,12 +527,12 @@ async fn change_password(
         .vault
         .key()
         .ok_or_else(|| "the database is locked".to_string())?;
-    let candidate = derive_key(current_password, &old_salt)?;
+    let candidate = derive_key_gated(current_password, &old_salt).await?;
     if !old_key.matches(&candidate) {
         return Err("incorrect password".to_string());
     }
     let new_salt = generate_salt()?;
-    let new_key = derive_key(new_password, &new_salt)?;
+    let new_key = derive_key_gated(new_password, &new_salt).await?;
     let util = state
         .util
         .clone()
@@ -604,23 +633,37 @@ async fn replace_local_database(
                 .ok_or_else(|| "missing `file` argument".to_string())?,
         )
         .map_err(|error| format!("invalid `file` argument: {error}"))?;
+        let max_backup = crate::security::policy::current().max_backup_bytes as usize;
+        let encoded_cap = max_backup
+            .saturating_add(2)
+            .saturating_div(3)
+            .saturating_mul(4)
+            .saturating_add(4);
+        if encoded.trim().len() > encoded_cap {
+            return Err("the backup exceeds the configured maximum size".to_string());
+        }
         let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
+            .decode(encoded.trim())
             .map_err(|error| format!("invalid base64 SQLite file: {error}"))?;
         if bytes.is_empty() {
             return Err("the selected SQLite file is empty".to_string());
         }
+        if bytes.len() > max_backup {
+            return Err("the backup exceeds the configured maximum size".to_string());
+        }
         if is_plaintext_sqlite(&bytes) {
             Some(bytes)
         } else {
-            let passphrase: String = serde_json::from_value(
-                payload
-                    .get("passphrase")
-                    .cloned()
-                    .ok_or_else(|| "missing `passphrase` argument".to_string())?,
-            )
-            .map_err(|error| format!("invalid `passphrase` argument: {error}"))?;
-            Some(decrypt_imported_backup(state, &bytes, &passphrase).await?)
+            let passphrase = Zeroizing::new(
+                serde_json::from_value::<String>(
+                    payload
+                        .get("passphrase")
+                        .cloned()
+                        .ok_or_else(|| "missing `passphrase` argument".to_string())?,
+                )
+                .map_err(|error| format!("invalid `passphrase` argument: {error}"))?,
+            );
+            Some(decrypt_imported_backup(state, &bytes, passphrase.as_str()).await?)
         }
     } else {
         None
@@ -803,15 +846,17 @@ async fn export_encrypted_backup(
     payload: &serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     use base64::Engine;
-    let passphrase: String = serde_json::from_value(
-        payload
-            .get("passphrase")
-            .cloned()
-            .ok_or_else(|| "missing `passphrase` argument".to_string())?,
-    )
-    .map_err(|error| format!("invalid `passphrase` argument: {error}"))?;
+    let passphrase = Zeroizing::new(
+        serde_json::from_value::<String>(
+            payload
+                .get("passphrase")
+                .cloned()
+                .ok_or_else(|| "missing `passphrase` argument".to_string())?,
+        )
+        .map_err(|error| format!("invalid `passphrase` argument: {error}"))?,
+    );
     crate::domain::security_settings::validate_password(
-        &passphrase,
+        passphrase.as_str(),
         crate::security::policy::current().password_min_length,
     )?;
     let util = state
@@ -832,7 +877,7 @@ async fn export_encrypted_backup(
         .await
         .map_err(|error| format!("could not persist the backup: {error}"))?;
     let salt = generate_salt()?;
-    let key = derive_key(&passphrase, &salt)?;
+    let key = derive_key_gated(passphrase.as_str(), &salt).await?;
     let encrypted = encrypted_snapshot_from_plaintext(&util, EXPORT_PLAIN_TEMP, &key, &salt).await;
     let _ = delete_named_file(&util, EXPORT_PLAIN_TEMP).await;
     let encrypted = encrypted?;
@@ -852,7 +897,7 @@ async fn decrypt_imported_backup(
         .ok_or_else(|| "the browser database is not ready".to_string())?;
     let salt = crate::data::encryption::salt_from_header(bytes)
         .map_err(|_| "the selected file is not an encrypted backup".to_string())?;
-    let key = derive_key(passphrase, &salt)?;
+    let key = derive_key_gated(passphrase, &salt).await?;
     delete_named_file(&util, IMPORT_ENC_TEMP).await?;
     let import = util
         .import_db_unchecked(IMPORT_ENC_TEMP, bytes, ENCRYPTED_PAGE_SIZE)

@@ -1,7 +1,17 @@
 use crate::clients::frankfurter::error::FrankfurterError;
 use crate::clients::frankfurter::http::HttpClient;
 use crate::clients::frankfurter::types::Coverage;
+use serde::Serialize;
 /// Endpoints for `/coverage`.
+fn slice_is_empty<T>(values: &[T]) -> bool {
+    values.is_empty()
+}
+fn join_comma_slice<S>(values: &[&str], serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    serializer.serialize_str(&values.join(","))
+}
 #[derive(Clone)]
 pub struct CoverageEndpoints {
     http: HttpClient,
@@ -22,16 +32,26 @@ impl CoverageEndpoints {
         quotes: &[&str],
         providers: &[&str],
     ) -> Result<Coverage, FrankfurterError> {
-        let mut params: Vec<(&'static str, String)> = Vec::new();
-        if let Some(base) = base {
-            params.push(("base", base.to_string()));
+        #[derive(Serialize)]
+        struct Query<'a> {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            base: Option<&'a str>,
+            #[serde(
+                skip_serializing_if = "slice_is_empty",
+                serialize_with = "join_comma_slice"
+            )]
+            quotes: &'a [&'a str],
+            #[serde(
+                skip_serializing_if = "slice_is_empty",
+                serialize_with = "join_comma_slice"
+            )]
+            providers: &'a [&'a str],
         }
-        if !quotes.is_empty() {
-            params.push(("quotes", quotes.join(",")));
-        }
-        if !providers.is_empty() {
-            params.push(("providers", providers.join(",")));
-        }
-        self.http.get_query("/coverage", &params).await
+        let query = Query {
+            base,
+            quotes,
+            providers,
+        };
+        self.http.get_query("/coverage", &query).await
     }
 }

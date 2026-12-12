@@ -17,6 +17,7 @@ use crate::data::repositories::{
 };
 use crate::data::{Database, DatabaseError};
 use crate::domain::transaction::{
+    TransactionInput, TransactionOutput, TransactionRecord, TransactionStatus,
     TransactionSyncBatchSummary, TransactionSyncFailure, TransactionSyncSummary,
 };
 use std::collections::HashSet;
@@ -93,10 +94,14 @@ impl TransactionService {
             None
         };
         let (transactions, stop) = self.fetch_address_transactions(address, after_txid).await?;
+        let records = transactions
+            .iter()
+            .map(transaction_record)
+            .collect::<Vec<_>>();
         let mut summary = transaction_repository::sync_transactions(
             &self.database,
             address,
-            &transactions,
+            &records,
             matches!(stop, FetchStop::PageLimit),
         )?;
         summary.rate_limited = matches!(stop, FetchStop::RateLimited);
@@ -121,7 +126,7 @@ impl TransactionService {
         transaction_repository::sync_transactions(
             &self.database,
             &anchor,
-            std::slice::from_ref(&transaction),
+            std::slice::from_ref(&transaction_record(&transaction)),
             false,
         )
         .map_err(Into::into)
@@ -179,10 +184,11 @@ impl TransactionService {
             .find_map(transaction_anchor)
             .ok_or(TransactionSyncError::NoAddress)?;
         address_repository::insert_address_if_missing(&self.database, &anchor)?;
+        let records = selected.iter().map(transaction_record).collect::<Vec<_>>();
         let mut summary = transaction_repository::sync_transactions(
             &self.database,
             &anchor,
-            &selected,
+            &records,
             truncated,
         )?;
         summary.address = address.to_string();
@@ -278,6 +284,46 @@ impl TransactionService {
             after_txid = next_after_txid;
         }
         Ok((transactions, FetchStop::PageLimit))
+    }
+}
+/// Map one mempool transaction into the persisted domain record.
+pub(crate) fn transaction_record(transaction: &Tx) -> TransactionRecord {
+    fn output(value: &crate::clients::mempool::bitcoin::types::Vout) -> TransactionOutput {
+        TransactionOutput {
+            scriptpubkey: value.scriptpubkey.clone(),
+            scriptpubkey_asm: value.scriptpubkey_asm.clone(),
+            scriptpubkey_type: value.scriptpubkey_type.clone(),
+            scriptpubkey_address: value.scriptpubkey_address.clone(),
+            value: value.value,
+        }
+    }
+    TransactionRecord {
+        txid: transaction.txid.clone(),
+        version: transaction.version,
+        locktime: transaction.locktime,
+        vin: transaction
+            .vin
+            .iter()
+            .map(|input| TransactionInput {
+                txid: input.txid.clone(),
+                vout: input.vout,
+                prevout: input.prevout.as_ref().map(output),
+                scriptsig: input.scriptsig.clone(),
+                scriptsig_asm: input.scriptsig_asm.clone(),
+                is_coinbase: input.is_coinbase,
+                sequence: input.sequence,
+            })
+            .collect(),
+        vout: transaction.vout.iter().map(output).collect(),
+        size: transaction.size,
+        weight: transaction.weight,
+        fee: transaction.fee,
+        status: TransactionStatus {
+            confirmed: transaction.status.confirmed,
+            block_height: transaction.status.block_height,
+            block_hash: transaction.status.block_hash.clone(),
+            block_time: transaction.status.block_time,
+        },
     }
 }
 /// First checksum-valid output address of a transaction, then its first valid

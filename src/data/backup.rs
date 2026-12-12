@@ -11,7 +11,7 @@ use super::DatabaseError;
 use rusqlite::Connection;
 #[cfg(not(target_arch = "wasm32"))]
 use rusqlite::MAIN_DB;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 /// Tables every Address Explorer database must contain.
 pub(crate) const APPLICATION_TABLES: [&str; 13] = [
@@ -122,8 +122,70 @@ pub fn integrity_check(connection: &Connection) -> Result<(), DatabaseError> {
     Ok(())
 }
 
-/// Verify that the database has every table this application expects and that
-/// its schema version is exactly the current one.
+/// Table names created by removed experiments and tolerated in both live and
+/// imported schemas.
+const LEGACY_TABLES: &[&str] = &["hello_world"];
+
+/// Compare the live object set with the canonical schema for `version`.
+///
+/// The same routine validates the live database and untrusted backups, so both
+/// reject missing or altered tables, indexes, triggers, and views. Only the
+/// named legacy tables may remain as extras.
+fn validate_schema_objects(
+    connection: &Connection,
+    version: i32,
+    allow_legacy: bool,
+) -> Result<(), DatabaseError> {
+    let expected = super::migrations::expected_schema(version)?;
+    let actual_objects = schema_objects(connection)?;
+    let expected_objects = schema_objects(&expected)?;
+    for expected_object in &expected_objects {
+        let actual = actual_objects
+            .iter()
+            .find(|actual| actual.0 == expected_object.0 && actual.1 == expected_object.1);
+        if let Some(actual) = actual {
+            if actual.3 != expected_object.3 {
+                return Err(DatabaseError::new(format!(
+                    "the schema object {} {} differs from the canonical schema",
+                    expected_object.0, expected_object.1
+                )));
+            }
+        }
+    }
+    if let Some(object) = actual_objects.difference(&expected_objects).next() {
+        let legacy = object.0 == "table" && LEGACY_TABLES.contains(&object.1.as_str());
+        if !legacy || !allow_legacy {
+            return Err(DatabaseError::new(format!(
+                "the database contains an unexpected schema object: {} {}",
+                object.0, object.1
+            )));
+        }
+    }
+    let extras = actual_objects
+        .difference(&expected_objects)
+        .filter(|object| !(object.0 == "table" && LEGACY_TABLES.contains(&object.1.as_str())))
+        .count();
+    if extras > 0 {
+        let object = actual_objects
+            .difference(&expected_objects)
+            .find(|object| !(object.0 == "table" && LEGACY_TABLES.contains(&object.1.as_str())))
+            .ok_or_else(|| DatabaseError::new("the database schema differs"))?;
+        return Err(DatabaseError::new(format!(
+            "the database contains an unexpected schema object: {} {}",
+            object.0, object.1
+        )));
+    }
+    if let Some(object) = expected_objects.difference(&actual_objects).next() {
+        return Err(DatabaseError::new(format!(
+            "the database is missing a required schema object: {} {}",
+            object.0, object.1
+        )));
+    }
+    Ok(())
+}
+
+/// Verify that the database has the exact current object set and schema
+/// version. Legacy experimental tables are tolerated.
 pub fn validate_current_schema(connection: &Connection) -> Result<(), DatabaseError> {
     let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != CURRENT_SCHEMA_VERSION {
@@ -131,70 +193,7 @@ pub fn validate_current_schema(connection: &Connection) -> Result<(), DatabaseEr
             "database schema version {version} does not match the supported version {CURRENT_SCHEMA_VERSION}"
         )));
     }
-
-    let mut statement =
-        connection.prepare("SELECT name FROM sqlite_master WHERE type = 'table'")?;
-    let names: HashSet<String> = statement
-        .query_map([], |row| row.get(0))?
-        .collect::<Result<_, _>>()?;
-    let missing = APPLICATION_TABLES
-        .iter()
-        .copied()
-        .filter(|table| !names.contains(*table))
-        .collect::<Vec<_>>();
-    if !missing.is_empty() {
-        return Err(DatabaseError::new(format!(
-            "the database is missing required tables: {}",
-            missing.join(", ")
-        )));
-    }
-    validate_views(connection)?;
-    Ok(())
-}
-
-/// Canonical `(name, sql)` pairs of every required view.
-fn view_objects(
-    connection: &Connection,
-) -> Result<HashSet<(String, Option<String>)>, DatabaseError> {
-    Ok(schema_objects(connection)?
-        .into_iter()
-        .filter(|object| object.0 == "view")
-        .map(|object| (object.1, object.3))
-        .collect())
-}
-
-/// Compare the live views with the canonical views of the current schema.
-/// Missing, altered, and extra views are rejected; extra non-view objects are
-/// still tolerated so the legacy `hello_world` table keeps working.
-fn validate_views(connection: &Connection) -> Result<(), DatabaseError> {
-    let expected = super::migrations::expected_schema(CURRENT_SCHEMA_VERSION)?;
-    let expected_views = view_objects(&expected)?;
-    let actual_views = view_objects(connection)?;
-    let actual_by_name = actual_views
-        .iter()
-        .map(|(name, sql)| (name.as_str(), sql.as_ref()))
-        .collect::<HashMap<_, _>>();
-    for (name, sql) in &expected_views {
-        let Some(actual_sql) = actual_by_name.get(name.as_str()) else {
-            return Err(DatabaseError::new(format!(
-                "the database is missing required view {name}"
-            )));
-        };
-        if *actual_sql != sql.as_ref() {
-            return Err(DatabaseError::new(format!(
-                "the view {name} differs from the canonical schema"
-            )));
-        }
-    }
-    if let Some((name, _)) = actual_views
-        .iter()
-        .find(|(name, _)| !expected_views.iter().any(|(expected, _)| expected == name))
-    {
-        return Err(DatabaseError::new(format!(
-            "the database contains an unexpected view {name}"
-        )));
-    }
-    Ok(())
+    validate_schema_objects(connection, CURRENT_SCHEMA_VERSION, true)
 }
 
 /// Compare an untrusted backup's schema with the canonical schema for its
@@ -202,22 +201,7 @@ fn validate_views(connection: &Connection) -> Result<(), DatabaseError> {
 /// views, virtual tables, and altered SQL.
 pub fn validate_source_schema(connection: &Connection) -> Result<(), DatabaseError> {
     let version: i32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let expected = super::migrations::expected_schema(version)?;
-    let actual_objects = schema_objects(connection)?;
-    let expected_objects = schema_objects(&expected)?;
-    if let Some(object) = actual_objects.difference(&expected_objects).next() {
-        return Err(DatabaseError::new(format!(
-            "the backup contains an unexpected schema object: {} {}",
-            object.0, object.1
-        )));
-    }
-    if let Some(object) = expected_objects.difference(&actual_objects).next() {
-        return Err(DatabaseError::new(format!(
-            "the backup is missing a required schema object: {} {}",
-            object.0, object.1
-        )));
-    }
-    Ok(())
+    validate_schema_objects(connection, version, true)
 }
 
 /// Rebuild the application data into a fresh, canonical database.
@@ -720,7 +704,9 @@ mod tests {
 
         let target = test_database(&directory.path().join("target.sqlite"));
         let error = import_from_bytes(&target, &bytes).unwrap_err();
-        assert!(error.to_string().contains("missing required tables"));
+        assert!(error
+            .to_string()
+            .contains("missing a required schema object"));
     }
 
     #[test]
@@ -784,7 +770,7 @@ mod tests {
         assert!(validate_current_schema(&connection)
             .unwrap_err() // allow-unwrap: test setup.
             .to_string()
-            .contains("unexpected view"));
+            .contains("unexpected schema object: view attacker_view"));
         connection.execute_batch("DROP VIEW attacker_view").unwrap(); // allow-unwrap: test setup.
 
         connection
@@ -793,7 +779,7 @@ mod tests {
         assert!(validate_current_schema(&connection)
             .unwrap_err() // allow-unwrap: test setup.
             .to_string()
-            .contains("missing required view"));
+            .contains("missing a required schema object: view"));
         connection
             .execute_batch(
                 "CREATE VIEW v_exchange_ledger_price AS

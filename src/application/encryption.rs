@@ -30,9 +30,10 @@ pub fn save_idle_timeout(timeout: IdleTimeout) -> EncryptionResult {
 }
 
 /// Derive on the blocking pool while the shared Argon2 gate bounds memory.
-async fn run_crypto<F>(operation: F) -> EncryptionResult
+pub(crate) async fn run_crypto<T, F>(operation: F) -> Result<T, EncryptionError>
 where
-    F: FnOnce() -> EncryptionResult + Send + 'static,
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, EncryptionError> + Send + 'static,
 {
     let gate = policy::argon2_gate();
     let permit = gate
@@ -114,11 +115,23 @@ pub async fn change_password(
     current_password: SecretString,
     new_password: SecretString,
 ) -> Result<UnlockResult, EncryptionError> {
-    let status = run_crypto(move || {
+    check_unlock_backoff()?;
+    match run_crypto(move || {
         vault::change_password(current_password.as_str(), new_password.as_str())
     })
-    .await?;
-    finish(status)
+    .await
+    {
+        Ok(status) => {
+            record_success();
+            finish(status)
+        }
+        Err(error) => {
+            if matches!(error, EncryptionError::WrongPassword) {
+                record_failure();
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Erase the active database after the caller typed the confirmation.

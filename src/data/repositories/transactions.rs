@@ -4,9 +4,8 @@
 //! The repository persists the mempool `Tx` wire model because that is the
 //! shape being indexed; the service layer fetches the transactions and this
 //! module stores them atomically.
-use crate::clients::mempool::bitcoin::types::Tx;
 use crate::data::{Database, DatabaseError};
-use crate::domain::transaction::TransactionSyncSummary;
+use crate::domain::transaction::{TransactionRecord, TransactionSyncSummary};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
 use std::collections::HashSet;
 /// Store a batch of transactions and their inputs/outputs atomically.
@@ -17,7 +16,7 @@ use std::collections::HashSet;
 pub fn sync_transactions(
     database: &Database,
     address: &str,
-    transactions: &[Tx],
+    transactions: &[TransactionRecord],
     truncated: bool,
 ) -> Result<TransactionSyncSummary, DatabaseError> {
     let mut connection = database.connection()?;
@@ -297,7 +296,7 @@ fn mirror_stored_transaction(
 fn upsert_transactions(
     db_transaction: &Transaction<'_>,
     address: &str,
-    transactions: &[Tx],
+    transactions: &[TransactionRecord],
 ) -> Result<usize, DatabaseError> {
     let mut inserted = 0;
     for transaction in transactions {
@@ -359,7 +358,7 @@ fn upsert_transactions(
 fn replace_inputs(
     db_transaction: &Transaction<'_>,
     transaction_id: i64,
-    transaction: &Tx,
+    transaction: &TransactionRecord,
 ) -> Result<(), DatabaseError> {
     db_transaction.execute(
         "DELETE FROM transaction_inputs WHERE transaction_id = ?1",
@@ -396,7 +395,7 @@ fn replace_inputs(
 fn replace_outputs(
     db_transaction: &Transaction<'_>,
     transaction_id: i64,
-    transaction: &Tx,
+    transaction: &TransactionRecord,
 ) -> Result<(), DatabaseError> {
     db_transaction.execute(
         "DELETE FROM transaction_outputs WHERE transaction_id = ?1",
@@ -424,7 +423,8 @@ fn replace_outputs(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::clients::mempool::bitcoin::types::{TxStatus, TxVin, Vout};
+    use crate::application::transactions::transaction_record;
+    use crate::clients::mempool::bitcoin::types::{Tx, TxStatus, TxVin, Vout};
     use crate::data::repositories::addresses as address_repository;
     use crate::domain::address::StoredAddress;
     const ADDRESS: &str = "bc1qtestaddress";
@@ -463,6 +463,17 @@ mod tests {
             },
         }
     }
+    fn records(transactions: &[Tx]) -> Vec<TransactionRecord> {
+        transactions.iter().map(transaction_record).collect()
+    }
+    fn sync(
+        database: &Database,
+        address: &str,
+        transactions: &[Tx],
+        truncated: bool,
+    ) -> Result<TransactionSyncSummary, DatabaseError> {
+        super::sync_transactions(database, address, &records(transactions), truncated)
+    }
     fn database_with_address(address: &str) -> Database {
         let database = Database::open_in_memory().unwrap();
         address_repository::insert_address(
@@ -488,14 +499,14 @@ mod tests {
     fn syncing_the_same_transactions_twice_is_idempotent() {
         let database = database_with_address(ADDRESS);
         let transactions = vec![sample_tx("tx-one"), sample_tx("tx-two")];
-        let first = sync_transactions(&database, ADDRESS, &transactions, false).unwrap();
+        let first = sync(&database, ADDRESS, &transactions, false).unwrap(); // allow-unwrap: test setup.
         assert_eq!(first.fetched, 2);
         assert_eq!(first.inserted, 2);
         assert_eq!(first.stored, 2);
         assert_eq!(count(&database, "transactions"), 2);
         assert_eq!(count(&database, "transaction_inputs"), 2);
         assert_eq!(count(&database, "transaction_outputs"), 4);
-        let second = sync_transactions(&database, ADDRESS, &transactions, false).unwrap();
+        let second = sync(&database, ADDRESS, &transactions, false).unwrap(); // allow-unwrap: test setup.
         assert_eq!(second.inserted, 0);
         assert_eq!(second.stored, 2);
         assert_eq!(count(&database, "transactions"), 2);
@@ -512,12 +523,12 @@ mod tests {
             block_hash: None,
             block_time: None,
         };
-        sync_transactions(&database, ADDRESS, &[unconfirmed], false).unwrap();
+        sync(&database, ADDRESS, &[unconfirmed], false).unwrap(); // allow-unwrap: test setup.
         let mut confirmed = sample_tx("tx-pending");
         confirmed.status.block_height = Some(810_000);
         confirmed.status.block_hash = Some("new-block".to_string());
         confirmed.status.block_time = Some(1_700_000_100);
-        let summary = sync_transactions(&database, ADDRESS, &[confirmed], false).unwrap();
+        let summary = sync(&database, ADDRESS, &[confirmed], false).unwrap(); // allow-unwrap: test setup.
         assert_eq!(summary.inserted, 0);
         let connection = database.connection().unwrap();
         let (confirmed, height, hash, time): (i64, i64, String, i64) = connection
@@ -536,7 +547,7 @@ mod tests {
     #[test]
     fn deleting_an_address_cascades_to_its_transactions() {
         let database = database_with_address(ADDRESS);
-        sync_transactions(&database, ADDRESS, &[sample_tx("tx-one")], false).unwrap();
+        sync(&database, ADDRESS, &[sample_tx("tx-one")], false).unwrap(); // allow-unwrap: test setup.
         address_repository::delete_addresses(&database, &[ADDRESS.to_string()]).unwrap();
         assert_eq!(count(&database, "transactions"), 0);
         assert_eq!(count(&database, "transaction_inputs"), 0);
@@ -557,7 +568,7 @@ mod tests {
             block_hash: None,
             block_time: None,
         };
-        sync_transactions(&database, ADDRESS, &[oldest, newest, pending], false).unwrap();
+        sync(&database, ADDRESS, &[oldest, newest, pending], false).unwrap(); // allow-unwrap: test setup.
         assert_eq!(
             oldest_confirmed_txid(&database, ADDRESS).unwrap(),
             Some("tx-old".to_string()),
@@ -604,8 +615,8 @@ mod tests {
         ];
         let mut unrelated = sample_tx("tx-unrelated");
         unrelated.vout = vec![sample_vout(Some(UNRELATED_ADDRESS), 700)];
-        sync_transactions(&database, ADDRESS, &[deposit, withdrawal, unrelated], false).unwrap();
-        sync_transactions(&database, UNRELATED_ADDRESS, &[sample_tx("tx-two")], false).unwrap();
+        sync(&database, ADDRESS, &[deposit, withdrawal, unrelated], false).unwrap(); // allow-unwrap: test setup.
+        sync(&database, UNRELATED_ADDRESS, &[sample_tx("tx-two")], false).unwrap(); // allow-unwrap: test setup.
         let summary = mirror_related_transactions_for_provider(&database, 1).unwrap();
         assert_eq!(summary.fetched, 2);
         assert_eq!(summary.inserted, 2);
@@ -623,7 +634,7 @@ mod tests {
         let database = database_with_exchange();
         let mut deposit = sample_tx("tx-deposit");
         deposit.vin[0].prevout = Some(sample_vout(Some(EXCHANGE_ADDRESS), 5_000));
-        sync_transactions(&database, ADDRESS, &[deposit], false).unwrap();
+        sync(&database, ADDRESS, &[deposit], false).unwrap(); // allow-unwrap: test setup.
         let first = mirror_related_transactions_for_provider(&database, 1).unwrap();
         assert_eq!(first.inserted, 1);
         let second = mirror_related_transactions_for_provider(&database, 1).unwrap();
@@ -637,7 +648,7 @@ mod tests {
     #[test]
     fn mirroring_an_exchange_address_without_relations_stores_nothing() {
         let database = database_with_exchange();
-        sync_transactions(&database, ADDRESS, &[sample_tx("tx-only-wallet")], false).unwrap();
+        sync(&database, ADDRESS, &[sample_tx("tx-only-wallet")], false).unwrap(); // allow-unwrap: test setup.
         let summary = mirror_related_transactions_for_provider(&database, 1).unwrap();
         assert_eq!(summary.fetched, 0);
         assert_eq!(summary.inserted, 0);
@@ -684,14 +695,14 @@ mod tests {
         other_provider.vout = vec![sample_vout(Some(OTHER_EXCHANGE), 700)];
         let mut unrelated = sample_tx("tx-unrelated");
         unrelated.vout = vec![sample_vout(Some(UNRELATED_ADDRESS), 700)];
-        sync_transactions(
+        sync(
             &database,
             ADDRESS,
             &[deposit, withdrawal, both, other_provider, unrelated],
             false,
         )
         .unwrap();
-        sync_transactions(&database, UNRELATED_ADDRESS, &[sample_tx("tx-two")], false).unwrap();
+        sync(&database, UNRELATED_ADDRESS, &[sample_tx("tx-two")], false).unwrap(); // allow-unwrap: test setup.
         let summary = mirror_related_transactions_for_provider(&database, 1).unwrap();
         assert_eq!(summary.address, "");
         assert_eq!(summary.fetched, 3);

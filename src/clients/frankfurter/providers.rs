@@ -1,56 +1,53 @@
 use crate::clients::frankfurter::error::FrankfurterError;
+use crate::clients::mempool::http::encode_path_segment;
+
 use crate::clients::frankfurter::http::HttpClient;
-use crate::clients::frankfurter::rates::{Expand, Group};
+use crate::clients::frankfurter::rates::{join_comma_strings, Expand, Group};
 use crate::clients::frankfurter::types::{Provider, Rate};
+use serde::Serialize;
 /// Optional filters for [`Providers::get_provider_rates`]. Fields left at
 /// their default are omitted from the request.
 ///
 /// Identical to the parameters of `/rates` except `providers`: the path
 /// already scopes rates to one provider. Without a date parameter the latest
 /// provider rates are returned.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct ProviderRatesQuery {
     /// Single date (YYYY-MM-DD) to query.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<String>,
     /// Start of a date range (YYYY-MM-DD).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
     /// End of a date range (YYYY-MM-DD); defaults to today.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub to: Option<String>,
     /// Base currency code.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
     /// Quote currency codes to include, e.g. `["USD", "GBP"]`.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "join_comma_strings"
+    )]
     pub quotes: Vec<String>,
     /// Downsample a date range by week or month.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub group: Option<Group>,
     /// Optional fields to expand per rate record.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub expand: Option<Expand>,
 }
 impl ProviderRatesQuery {
-    pub(crate) fn to_params(&self) -> Vec<(&'static str, String)> {
-        let mut params = Vec::new();
-        if let Some(date) = &self.date {
-            params.push(("date", date.clone()));
-        }
-        if let Some(from) = &self.from {
-            params.push(("from", from.clone()));
-        }
-        if let Some(to) = &self.to {
-            params.push(("to", to.clone()));
-        }
-        if let Some(base) = &self.base {
-            params.push(("base", base.clone()));
-        }
-        if !self.quotes.is_empty() {
-            params.push(("quotes", self.quotes.join(",")));
-        }
-        if let Some(group) = self.group {
-            params.push(("group", group.as_param().to_string()));
-        }
-        if let Some(expand) = self.expand {
-            params.push(("expand", expand.as_param().to_string()));
-        }
-        params
+    #[cfg(test)]
+    pub(crate) fn to_params(&self) -> Result<String, serde_urlencoded::ser::Error> {
+        serde_urlencoded::to_string(self)
     }
+}
+#[derive(Serialize)]
+struct ProviderRateQuery<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    date: Option<&'a str>,
 }
 #[derive(Clone)]
 pub struct Providers {
@@ -67,7 +64,8 @@ impl Providers {
     }
     /// Returns one entry from `/providers`, by key (case-insensitive).
     pub async fn get_provider(&self, provider: &str) -> Result<Provider, FrankfurterError> {
-        self.http.get(&format!("/providers/{}", provider)).await
+        let provider = encode_path_segment(provider);
+        self.http.get(&format!("/providers/{provider}")).await
     }
     /// Returns one provider's rates as published, unblended. Identical to
     /// `/rates?providers={provider}`: same parameters, same records, same
@@ -78,8 +76,9 @@ impl Providers {
         provider: &str,
         query: ProviderRatesQuery,
     ) -> Result<Vec<Rate>, FrankfurterError> {
-        let path = format!("/providers/{}/rates", provider);
-        self.http.get_query(&path, &query.to_params()).await
+        let provider = encode_path_segment(provider);
+        let path = format!("/providers/{provider}/rates");
+        self.http.get_query(&path, &query).await
     }
     /// Returns one provider's rate for a single currency pair. Identical to
     /// `/rate/{base}/{quote}?providers={provider}`. The pair may be published
@@ -91,12 +90,13 @@ impl Providers {
         quote: &str,
         date: Option<&str>,
     ) -> Result<Rate, FrankfurterError> {
-        let path = format!("/providers/{}/rate/{}/{}", provider, base, quote);
-        let mut params: Vec<(&'static str, String)> = Vec::new();
-        if let Some(date) = date {
-            params.push(("date", date.to_string()));
-        }
-        self.http.get_query(&path, &params).await
+        let provider = encode_path_segment(provider);
+        let base = encode_path_segment(base);
+        let quote = encode_path_segment(quote);
+        let path = format!("/providers/{provider}/rate/{base}/{quote}");
+        self.http
+            .get_query(&path, &ProviderRateQuery { date })
+            .await
     }
 }
 #[cfg(test)]
@@ -106,7 +106,7 @@ mod tests {
     #[test]
     fn default_query_sends_no_params() {
         let query = ProviderRatesQuery::default();
-        assert!(query.to_params().is_empty());
+        assert_eq!(query.to_params().unwrap(), ""); // allow-unwrap: test setup.
     }
     #[test]
     fn fields_map_to_their_query_names_in_order() {
@@ -120,16 +120,8 @@ mod tests {
             expand: Some(Expand::Providers),
         };
         assert_eq!(
-            query.to_params(),
-            vec![
-                ("date", "2024-05-15".to_string()),
-                ("from", "2024-01-01".to_string()),
-                ("to", "2024-01-31".to_string()),
-                ("base", "EUR".to_string()),
-                ("quotes", "USD".to_string()),
-                ("group", "week".to_string()),
-                ("expand", "providers".to_string()),
-            ],
+            query.to_params().unwrap(), // allow-unwrap: test setup.
+            "date=2024-05-15&from=2024-01-01&to=2024-01-31&base=EUR&quotes=USD&group=week&expand=providers"
         );
     }
 }

@@ -83,11 +83,16 @@ timeout is server-wide, and a server restart always locks the vault. While
 locked, data endpoints fail closed; locked reset is refused and must be done on
 the host.
 
+The native client holds the token in memory. The browser client keeps it in
+per-tab `sessionStorage`: it survives a reload, clears when the tab closes or
+the vault locks, and is readable by scripts, so an XSS bug can steal it.
+
 ## Limitations
 
 - A lost password is unrecoverable by design.
-- Core dumps are disabled on Unix builds, but swap, hibernation images, crash
-  reporters, and hypervisor memory snapshots can still capture live secrets.
+- Core dumps are disabled on the pure server, but the desktop and mobile
+  builds keep them. Swap, hibernation images, crash reporters, and hypervisor
+  memory snapshots can still capture live secrets.
   Use encrypted swap and restrict host access for production servers.
 - Removed plaintext database files are overwritten before unlinking and
   SQLite `secure_delete` is enabled, but SSDs, copy-on-write filesystems,
