@@ -143,19 +143,25 @@ state `→ Unmatched` when evidence disappears, `ManualMatch → Unmatched` on c
 ## 6.1 Indexing an on-chain gap
 
 When a deposit or withdrawal has no cached candidates, the link dialog offers
-**Index 1h on-chain window**. It never links or reconciles automatically and
+**Index surrounding blocks**. It never links or reconciles automatically and
 never changes ledger amounts, fees, dates, or the match state.
 
-- A valid uncached `tx_hash` is fetched exactly first.
-- Otherwise the validated counterparty is walked; without one, up to twenty
-  stored provider addresses are walked in order.
-- Only confirmed transactions with `block_time` in the inclusive
-  `[timestamp, timestamp + 1h]` window are persisted, at most 100 pages per
-  address.
+- A valid `tx_hash` is loaded from the cache, or fetched exactly when absent,
+  and its real `block_height` becomes the centre.
+- Otherwise the nearest best-chain block to the row timestamp becomes the
+  centre; a tie chooses the lower height.
+- The validated counterparty is walked; without one, up to twenty stored
+  provider addresses are walked in order.
+- Only confirmed transactions with `block_height` in the inclusive
+  `[centre - 1, centre + 1]` window are persisted, at most 100 pages per
+  address. The lower edge clamps at genesis; one past the tip matches nothing.
+- Pending transactions and rows without a block height are not persisted.
 - A missing transaction anchor is stored as an unclassified address; existing
   address statistics are untouched.
-- A rate limit or the page cap keeps the pages fetched so far and reports a
-  warning. One failing address does not stop the others.
+- A rate limit during the block lookup returns a retryable warning without
+  walking addresses. A rate limit or the page cap during a walk keeps the
+  pages fetched so far and reports a warning. One failing address does not
+  stop the others.
 - Empty windows insert no address. The dialog refreshes its candidates only
   when something was fetched.
 
@@ -179,6 +185,8 @@ never changes ledger amounts, fees, dates, or the match state.
 | --- | --- |
 | Minimum, weights, scoring, gates, selection | `src/domain/exchange/matching.rs` |
 | Orchestration, import validation, claims | `src/application/exchanges.rs` |
+| Gap block selection and height-filtered walk | `src/application/transactions.rs` |
+| Mempool block pages | `src/clients/mempool/bitcoin/blocks.rs` |
 | Candidate/context loaders | `src/data/repositories/exchanges.rs` |
 | Read-only views | `src/data/migrations/0023_reconciliation_views.sql` |
 | Persistence | `src/data/repositories/exchanges.rs` (`set_link`, `update_match_states`) |

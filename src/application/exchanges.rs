@@ -2,10 +2,12 @@
 //! reconciliation, and manual on-chain linking.
 use crate::application::exchange_fiat::{ExchangeFiatService, FiatValue};
 use crate::application::prices::PriceService;
-use crate::application::transactions::TransactionService;
+use crate::application::transactions::{block_window, TransactionService, TransactionSyncError};
+use crate::clients::mempool::error::MempoolError;
 use crate::data::repositories::{
     addresses as address_repository, catalogs as catalog_repository,
     exchanges as exchange_repository, settings as settings_repository,
+    transactions as transaction_repository,
 };
 use crate::data::{Database, DatabaseError};
 use crate::domain::address::validate_bitcoin_address;
@@ -33,8 +35,6 @@ const MAX_PAGE_SIZE: u32 = 100;
 const MAX_BULK_IDS: usize = 100;
 /// Provider addresses visited by one gap index run at most.
 const MAX_LINK_GAP_PROVIDER_ADDRESSES: usize = 20;
-/// Window after the ledger row that a gap index walk covers.
-const LINK_GAP_WINDOW_SECONDS: i64 = 3_600;
 #[derive(Debug, thiserror::Error)]
 pub enum ExchangeServiceError {
     #[error("{0}")]
@@ -47,6 +47,8 @@ pub enum ExchangeServiceError {
     TransactionNotFound,
     #[error("database access failed: {0}")]
     Database(#[from] DatabaseError),
+    #[error("transaction sync failed: {0}")]
+    TransactionSync(#[from] TransactionSyncError),
 }
 pub struct ExchangeService {
     database: Database,
@@ -726,12 +728,14 @@ impl ExchangeService {
         .map(|candidate| candidate_view(&self.database, candidate))
         .collect())
     }
-    /// Index the on-chain gap after one ledger row without linking it.
+    /// Index the blocks around one ledger row without linking it.
     ///
-    /// A valid uncached txid is fetched exactly first. Otherwise the row's
-    /// validated counterparty, or up to twenty stored provider addresses, are
-    /// walked over the one-hour window after the ledger timestamp. Only
-    /// confirmed rows inside that window are persisted.
+    /// A valid cached or uncached txid supplies its real block height first.
+    /// Otherwise the nearest best-chain block to the ledger timestamp is the
+    /// centre, with ties to the lower height. The row's validated counterparty,
+    /// or up to twenty stored provider addresses, are then walked over the
+    /// block before, the centre, and the block after. Only confirmed rows
+    /// inside that height window are persisted.
     pub async fn index_link_gap(
         &self,
         transaction_id: i64,
@@ -744,39 +748,8 @@ impl ExchangeService {
             ));
         }
         let transactions = TransactionService::connect(self.database.clone());
-        if let Some(txid) = matching::exact_txid(&transaction).or_else(|| {
-            transaction_link_txid(&transaction).and_then(|txid| matching::normalize_txid(&txid))
-        }) {
-            if exchange_repository::load_on_chain_transaction(&self.database, &txid)?.is_some() {
-                return Ok(ExchangeGapIndexSummary {
-                    source: ExchangeGapIndexSource::Exact,
-                    addresses: 1,
-                    fetched: 1,
-                    inserted: 0,
-                    rate_limited: false,
-                    truncated: false,
-                    failures: Vec::new(),
-                });
-            }
-            if let Ok(summary) = transactions.sync_exact_transaction(&txid).await {
-                return Ok(ExchangeGapIndexSummary {
-                    source: ExchangeGapIndexSource::Exact,
-                    addresses: 1,
-                    fetched: summary.fetched,
-                    inserted: summary.inserted,
-                    rate_limited: summary.rate_limited,
-                    truncated: summary.truncated,
-                    failures: Vec::new(),
-                });
-            }
-        }
-        let addresses = self.link_gap_addresses(&transaction)?;
-        let from_time = transaction.timestamp;
-        let to_time = transaction
-            .timestamp
-            .saturating_add(LINK_GAP_WINDOW_SECONDS);
         let mut summary = ExchangeGapIndexSummary {
-            source: ExchangeGapIndexSource::Window,
+            source: ExchangeGapIndexSource::Exact,
             addresses: 0,
             fetched: 0,
             inserted: 0,
@@ -784,10 +757,94 @@ impl ExchangeService {
             truncated: false,
             failures: Vec::new(),
         };
+        let mut exact_source = false;
+        if let Some(txid) = matching::exact_txid(&transaction).or_else(|| {
+            transaction_link_txid(&transaction).and_then(|txid| matching::normalize_txid(&txid))
+        }) {
+            let height = if exchange_repository::load_on_chain_transaction(&self.database, &txid)?
+                .is_some()
+            {
+                summary.fetched = 1;
+                exact_source = true;
+                transaction_repository::load_transaction_block_height(&self.database, &txid)?
+            } else {
+                match transactions.sync_exact_transaction(&txid).await {
+                    Ok(result) => {
+                        summary.fetched += result.fetched;
+                        summary.inserted += result.inserted;
+                        summary.rate_limited |= result.rate_limited;
+                        summary.truncated |= result.truncated;
+                        exact_source = true;
+                        transaction_repository::load_transaction_block_height(
+                            &self.database,
+                            &txid,
+                        )?
+                    }
+                    Err(TransactionSyncError::Mempool(MempoolError::RateLimited)) => {
+                        summary.rate_limited = true;
+                        None
+                    }
+                    Err(_) => None,
+                }
+            };
+            if exact_source {
+                if let Some(height) = height {
+                    let (from_height, to_height) = block_window(height);
+                    if let Ok(addresses) = self.link_gap_addresses(&transaction) {
+                        self.walk_gap_addresses(
+                            &transactions,
+                            addresses,
+                            from_height,
+                            to_height,
+                            &mut summary,
+                        )
+                        .await;
+                    }
+                }
+                if summary.addresses == 0 {
+                    summary.addresses = 1;
+                }
+                return Ok(summary);
+            }
+        }
+        summary.source = ExchangeGapIndexSource::Window;
+        let center = match transactions
+            .nearest_block_height(transaction.timestamp)
+            .await
+        {
+            Ok(center) => center,
+            Err(TransactionSyncError::Mempool(MempoolError::RateLimited)) => {
+                summary.rate_limited = true;
+                return Ok(summary);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let (from_height, to_height) = block_window(center);
+        let addresses = self.link_gap_addresses(&transaction)?;
+        self.walk_gap_addresses(
+            &transactions,
+            addresses,
+            from_height,
+            to_height,
+            &mut summary,
+        )
+        .await;
+        Ok(summary)
+    }
+    /// Walk the resolved addresses over one height window, recording each
+    /// address failure instead of stopping the remaining walks.
+    async fn walk_gap_addresses(
+        &self,
+        transactions: &TransactionService,
+        addresses: Vec<String>,
+        from_height: i64,
+        to_height: i64,
+        summary: &mut ExchangeGapIndexSummary,
+    ) {
         for address in addresses {
             summary.addresses += 1;
             match transactions
-                .sync_address_window(&address, from_time, to_time)
+                .sync_address_window(&address, from_height, to_height)
                 .await
             {
                 Ok(result) => {
@@ -802,7 +859,6 @@ impl ExchangeService {
                 }),
             }
         }
-        Ok(summary)
     }
     /// Addresses a gap walk may visit: the validated counterparty first,
     /// otherwise the provider's stored addresses capped at twenty.

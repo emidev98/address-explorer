@@ -400,9 +400,9 @@ pub struct OnChainLinkCandidateView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExchangeGapIndexSource {
-    /// The row named an uncached but valid txid that was fetched exactly.
+    /// The row named a valid txid that was either cached or fetched exactly.
     Exact,
-    /// The one-hour address windows after the row were walked.
+    /// The blocks around the nearest block to the row timestamp were walked.
     Window,
 }
 /// One address whose gap walk failed.
@@ -411,13 +411,15 @@ pub struct ExchangeGapIndexFailure {
     pub address: String,
     pub error: String,
 }
-/// Outcome of indexing the on-chain gap after one ledger row.
+/// Outcome of indexing the surrounding blocks of one ledger row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExchangeGapIndexSummary {
     pub source: ExchangeGapIndexSource,
-    /// Number of addresses visited by the window walk; one for the exact path.
+    /// Number of addresses visited by the window walk; an exact fetch that
+    /// found nothing to walk counts as one.
     pub addresses: usize,
-    /// Confirmed transactions fetched inside the window.
+    /// Confirmed transactions returned by the exact fetch or selected inside
+    /// the window.
     pub fetched: usize,
     /// Transactions that were not already cached.
     pub inserted: usize,
