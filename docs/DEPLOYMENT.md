@@ -242,12 +242,6 @@ database:
 - maximum imported backup size;
 - external request timeout and response cap.
 
-Normal JSON requests use the router's 720 MiB extractor ceiling; import bodies
-are capped from the maximum backup size. The remaining policy is compiled into
-the build: 32-byte session tokens, two concurrent Argon2 operations, a 30-second
-exponential unlock backoff after five failures (capped at 300 seconds), 60 API
-requests per minute with a 50-request burst, one-hour stale temporary-file
-cleanup, and owner-only 0600 native exports.
 
 The **Lock after inactivity** control lives in the same screen. It bounds the
 database key and the remote session; a network server applies at most one hour.
