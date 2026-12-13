@@ -89,10 +89,7 @@ pub fn init() -> Result<(), EncryptionError> {
 
     let path = Database::default_path().map_err(EncryptionError::from)?;
     if let Some(parent) = path.parent() {
-        crate::security::files::cleanup_stale_temp_files(
-            parent,
-            crate::domain::security_settings::SecuritySettings::default().stale_temp_cleanup_hours,
-        );
+        crate::security::files::cleanup_stale_temp_files(parent);
     }
     let mut vault = Vault {
         path,
@@ -1029,6 +1026,12 @@ mod tests {
         unlock("second password").unwrap(); // allow-unwrap: test setup.
         import_encrypted(&backup, "").unwrap(); // allow-unwrap: test setup.
         assert!(open_database().is_ok());
+        let stored = settings_repository::load_security_settings(&open_database().unwrap()) // allow-unwrap: test setup.
+            .unwrap() // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(stored, policy::current());
+        let value = serde_json::to_value(stored).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(value.as_object().map(serde_json::Map::len), Some(4));
         reset_to_defaults().unwrap(); // allow-unwrap: test setup.
         assert!(status().unwrap().configured); // allow-unwrap: test setup.
         reset().unwrap(); // allow-unwrap: test setup.
