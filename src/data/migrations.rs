@@ -139,6 +139,10 @@ pub(crate) const MIGRATIONS: &[(&str, Migration)] = &[
         "0023_reconciliation_views",
         Migration::Sql(include_str!("migrations/0023_reconciliation_views.sql")),
     ),
+    (
+        "0024_address_cost_basis",
+        Migration::Sql(include_str!("migrations/0024_address_cost_basis.sql")),
+    ),
 ];
 /// `user_version` of a database with every migration applied.
 pub(crate) const CURRENT_SCHEMA_VERSION: i32 = MIGRATIONS.len() as i32;
@@ -308,6 +312,7 @@ mod tests {
         let tables = table_names(&connection);
         for table in [
             "addresses",
+            "cost_basis_lot",
             "exchange_accounts",
             "exchange_categories",
             "exchange_transactions",
@@ -361,7 +366,7 @@ mod tests {
         assert_eq!(MIGRATIONS[0].0, "0001_setting");
         assert_eq!(
             MIGRATIONS[MIGRATIONS.len() - 1].0,
-            "0023_reconciliation_views",
+            "0024_address_cost_basis",
         );
         assert_eq!(CURRENT_SCHEMA_VERSION, MIGRATIONS.len() as i32);
     }
@@ -867,6 +872,59 @@ mod tests {
             )
             .unwrap(); // allow-unwrap: test setup.
         assert_eq!(description, "Before views");
+    }
+    #[test]
+    fn address_cost_basis_upgrade_from_schema_23_without_losing_data() {
+        let mut connection = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        apply_sql_through(&connection, 23);
+        stamp(&connection, 23);
+        connection
+            .execute(
+                "INSERT INTO addresses (
+                    address,
+                    chain_funded_txo_count, chain_funded_txo_sum, chain_spent_txo_count,
+                    chain_spent_txo_sum, chain_tx_count,
+                    mempool_funded_txo_count, mempool_funded_txo_sum, mempool_spent_txo_count,
+                    mempool_spent_txo_sum, mempool_tx_count, description
+                 ) VALUES ('bc1qcostupgrade', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'Keep me')",
+                [],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
+        let columns = column_names(&connection, "cost_basis_lot");
+        for column in [
+            "scope",
+            "owner_key",
+            "transaction_id",
+            "output_index",
+            "source_id",
+            "sats",
+            "basis_usd",
+            "source_kind",
+            "source_timestamp",
+            "seq",
+            "created_at",
+        ] {
+            assert!(columns.iter().any(|name| name == column));
+        }
+        let index_count: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'index' AND name = 'idx_transaction_inputs_prevout'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(index_count, 1);
+        let description: String = connection
+            .query_row(
+                "SELECT description FROM addresses WHERE address = 'bc1qcostupgrade'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(description, "Keep me");
     }
     #[test]
     fn partially_migrated_database_resumes_without_losing_data() {

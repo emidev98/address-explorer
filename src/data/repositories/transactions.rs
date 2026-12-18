@@ -4,10 +4,11 @@
 //! The repository persists the mempool `Tx` wire model because that is the
 //! shape being indexed; the service layer fetches the transactions and this
 //! module stores them atomically.
+use super::cost_basis as cost_basis_repository;
 use crate::data::{Database, DatabaseError};
 use crate::domain::transaction::{TransactionRecord, TransactionSyncSummary};
 use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 /// Store a batch of transactions and their inputs/outputs atomically.
 ///
 /// Existing transactions for the same address are updated instead of
@@ -22,6 +23,25 @@ pub fn sync_transactions(
     let mut connection = database.connection()?;
     let db_transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let inserted = upsert_transactions(&db_transaction, address, transactions)?;
+    let mut owners = BTreeSet::new();
+    owners.insert(address.to_string());
+    for transaction in transactions {
+        for input in &transaction.vin {
+            if let Some(prevout) = &input.prevout {
+                if let Some(prevout_address) = prevout.scriptpubkey_address.as_deref() {
+                    owners.insert(prevout_address.to_string());
+                }
+            }
+        }
+        for output in &transaction.vout {
+            if let Some(output_address) = output.scriptpubkey_address.as_deref() {
+                owners.insert(output_address.to_string());
+            }
+        }
+    }
+    for owner in owners {
+        cost_basis_repository::replace_wallet_lots_tx(&db_transaction, &owner)?;
+    }
     let stored: i64 = db_transaction.query_row(
         "SELECT COUNT(*) FROM transactions WHERE address = ?1",
         [address],

@@ -6,7 +6,7 @@ truth; this page is the derived entity-relationship view used for review. Every
 schema change **MUST** update this page in the same pull request as the
 migration.
 
-The current schema version is `23`, from `CURRENT_SCHEMA_VERSION` in
+The current schema version is `24`, from `CURRENT_SCHEMA_VERSION` in
 [`src/data/migrations.rs`](../src/data/migrations.rs). Native and browser
 databases run the same migration list. Foreign keys are declared in the schema
 but are enforced only when the connection enables `PRAGMA foreign_keys = ON`.
@@ -169,6 +169,21 @@ erDiagram
         INTEGER fetched_at
     }
 
+    cost_basis_lot {
+        INTEGER id PK
+        TEXT scope "wallet | exchange | withdrawal"
+        TEXT owner_key
+        INTEGER transaction_id FK "nullable; ON DELETE CASCADE"
+        INTEGER output_index "nullable"
+        INTEGER source_id FK "nullable; ON DELETE CASCADE"
+        INTEGER sats
+        REAL basis_usd "nullable; unit price per BTC"
+        TEXT source_kind "fiat | price | withdrawal | short"
+        INTEGER source_timestamp
+        INTEGER seq
+        INTEGER created_at
+    }
+
     exchange_categories |o--o{ exchanges_types : "categorizes"
     wallet_categories |o--o{ wallets_types : "categorizes"
     exchanges_types |o--o{ addresses : "optional exchange owner"
@@ -178,6 +193,8 @@ erDiagram
     addresses ||--o{ transactions : "caches transactions"
     transactions ||--o{ transaction_inputs : "has inputs"
     transactions ||--o{ transaction_outputs : "has outputs"
+    transactions |o--o{ cost_basis_lot : "wallet output lots"
+    exchange_transactions |o--o{ cost_basis_lot : "ledger-sourced lots"
     exchange_transactions }o..o{ transactions : "logical reconciliation by txid"
 ```
 
@@ -205,6 +222,11 @@ time, and `fiat_exchange_rates` is keyed by base, quote, and rate date.
 - `addresses.exchange_balance_sats` is derived state. Its aggregate is stored on
   the provider's alphabetically first address and is refreshed in the same
   transaction as every ledger or address change that can affect it.
+- `cost_basis_lot` rows cascade away when their wallet transaction
+  (`transaction_id`) or source ledger row (`source_id`) is deleted. Provider and
+  address mutations rebuild the affected rows in the same transaction;
+  `withdrawal` rows are a private allocation trail and never enter the KPI
+  totals directly.
 
 ## Indexes
 
@@ -227,6 +249,7 @@ checks.
 | `transactions` | `idx_transactions_block_time` | Flow date range |
 | `transaction_inputs` | `idx_transaction_inputs_transaction` | Inputs of one transaction |
 | `transaction_inputs` | `idx_transaction_inputs_prevout_scriptpubkey_address` | Reverse prevout lookup |
+| `transaction_inputs` | `idx_transaction_inputs_prevout` | Unspent-output outpoint check |
 | `transaction_outputs` | `idx_transaction_outputs_transaction` | Outputs of one transaction |
 | `transaction_outputs` | `idx_transaction_outputs_scriptpubkey_address` | Reverse output lookup |
 | `historical_prices` | `idx_historical_prices_close_time` | All symbols at one close time |
@@ -236,6 +259,9 @@ checks.
 | `exchange_transactions` | `idx_exchange_transactions_matched_txid` | Reconciliation lookup |
 | `exchange_transactions` | `idx_exchange_transactions_timestamp` | Flow date range |
 | `exchange_transactions` | `idx_exchange_transactions_on_chain_txid` | Reconciliation lookup |
+| `cost_basis_lot` | `idx_cost_basis_lot_owner` | Lots and slices of one owner |
+| `cost_basis_lot` | `idx_cost_basis_lot_source_time` | Price-range repricing |
+| `cost_basis_lot` | `idx_cost_basis_lot_source` | Ledger-sourced lot cleanup |
 
 ## Triggers, checks, and uniqueness
 
@@ -249,6 +275,10 @@ checks.
   `on_chain_source` to their documented vocabularies and both boolean columns to
   `0 | 1`.
 - `transactions.confirmed` and `transaction_inputs.is_coinbase` are booleans.
+- `cost_basis_lot.scope` is `wallet`, `exchange`, or `withdrawal`, and
+  `source_kind` is `fiat`, `price`, `withdrawal`, or `short`; the table-level
+  check pairs each scope with its allowed keys and requires positive sats on
+  wallet and withdrawal rows. `basis_usd` is nullable (unpriced).
 - `exchanges_types.custody_model`, `wallets_types.custody_model`, and
   `wallets_types.platform` are constrained to their enums.
 - `exchange_accounts.name` must contain a non-blank value; `fiat_exchange_rates.rate`

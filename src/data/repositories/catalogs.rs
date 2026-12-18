@@ -4,6 +4,7 @@
 //!
 //! Table and column names come from [`CatalogKind`] through a fixed match;
 //! client input never reaches an SQL identifier.
+use super::cost_basis as cost_basis_repository;
 use super::placeholders;
 use crate::data::{Database, DatabaseError};
 use crate::domain::catalog::{
@@ -610,6 +611,49 @@ fn delete_types_in_transaction(
     let tables = tables(kind);
     let placeholders = placeholders(ids.len());
     let preview = delete_preview_with_connection(transaction, kind, ids)?;
+    let deleted_addresses: Vec<String> = {
+        let mut statement = transaction.prepare(&format!(
+            "SELECT address FROM addresses WHERE {owner} IN ({placeholders})",
+            owner = tables.owner_column,
+        ))?;
+        let rows = statement.query_map(params_from_iter(ids.iter()), |row| row.get(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut related_owners: Vec<String> = if deleted_addresses.is_empty() {
+        Vec::new()
+    } else {
+        let address_placeholders = super::placeholders(deleted_addresses.len());
+        let mut statement = transaction.prepare(&format!(
+            "SELECT DISTINCT owner FROM (
+                 SELECT i.prevout_scriptpubkey_address AS owner
+                 FROM transaction_inputs i
+                 JOIN transactions t ON t.id = i.transaction_id
+                 WHERE t.address IN ({address_placeholders})
+                   AND i.prevout_scriptpubkey_address IS NOT NULL
+                 UNION
+                 SELECT o.scriptpubkey_address AS owner
+                 FROM transaction_outputs o
+                 JOIN transactions t ON t.id = o.transaction_id
+                 WHERE t.address IN ({address_placeholders})
+                   AND o.scriptpubkey_address IS NOT NULL
+             ) ORDER BY owner",
+        ))?;
+        let rows = statement.query_map(
+            params_from_iter(deleted_addresses.iter().chain(deleted_addresses.iter())),
+            |row| row.get(0),
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    if kind == CatalogKind::Exchange {
+        for id in ids {
+            related_owners.extend(
+                cost_basis_repository::provider_dependent_wallet_addresses_tx(transaction, *id)?,
+            );
+        }
+    }
+    related_owners.extend(deleted_addresses.iter().cloned());
+    related_owners.sort();
+    related_owners.dedup();
     transaction.execute(
         &format!(
             "DELETE FROM addresses WHERE {owner} IN ({placeholders})",
@@ -622,6 +666,14 @@ fn delete_types_in_transaction(
             &format!("DELETE FROM exchange_accounts WHERE provider_id IN ({placeholders})",),
             params_from_iter(ids.iter()),
         )?;
+        let id_strings = ids.iter().map(ToString::to_string).collect::<Vec<_>>();
+        transaction.execute(
+            &format!(
+                "DELETE FROM cost_basis_lot WHERE scope = 'exchange' AND owner_key IN ({})",
+                super::placeholders(id_strings.len())
+            ),
+            params_from_iter(id_strings.iter()),
+        )?;
     }
     let providers = transaction.execute(
         &format!(
@@ -630,6 +682,9 @@ fn delete_types_in_transaction(
         ),
         params_from_iter(ids.iter()),
     )?;
+    for owner in related_owners {
+        cost_basis_repository::replace_wallet_lots_tx(transaction, &owner)?;
+    }
     Ok(CatalogDeleteSummary {
         provider_count: providers as u64,
         category_count: 0,

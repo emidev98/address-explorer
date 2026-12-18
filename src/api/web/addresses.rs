@@ -3,7 +3,18 @@
 use crate::domain::address::{
     AddressOverview, AddressOverviewQuery, AddressSaveOutcome, StoredAddress,
 };
+use crate::domain::cost_basis::{AddressCostBasis, AddressCostBasisQuery};
 use dioxus_fullstack_core::ServerFnError;
+
+pub async fn address_cost_basis_api(
+    query: AddressCostBasisQuery,
+) -> Result<AddressCostBasis, ServerFnError> {
+    crate::web_post_body!(
+        "addresses.cost_basis",
+        "/api/addresses/cost-basis",
+        { "query": query }
+    )
+}
 
 pub async fn addresses_overview_api(
     query: AddressOverviewQuery,

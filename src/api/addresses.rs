@@ -3,10 +3,26 @@
 use super::open_database;
 #[cfg(feature = "server")]
 use crate::application::addresses::{self, AddressService, AddressServiceError};
+#[cfg(feature = "server")]
+use crate::application::cost_basis::AddressCostBasisService;
 use crate::domain::address::{
     AddressOverview, AddressOverviewQuery, AddressSaveOutcome, StoredAddress,
 };
+use crate::domain::cost_basis::{AddressCostBasis, AddressCostBasisQuery};
 use dioxus::prelude::*;
+/// Addresses cost basis: holdings, priced coverage, cost basis, and warnings
+/// of the requested scope in the requested display currency.
+#[server]
+#[post("/api/addresses/cost-basis")]
+pub async fn address_cost_basis_api(
+    query: AddressCostBasisQuery,
+) -> Result<AddressCostBasis, ServerFnError> {
+    remote_post!("/api/addresses/cost-basis", [], [], [query]);
+    AddressCostBasisService::connect(open_database()?)
+        .cost_basis(&query)
+        .await
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
 /// Addresses overview: every listed row sorted and scope-filtered in the
 /// backend for the KPI cards and the holdings chart, the requested table
 /// page, and the global KPI totals of the addresses page.
