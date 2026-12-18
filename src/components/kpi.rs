@@ -9,7 +9,7 @@
 //! reveals the overlay, so moving the pointer over the rest of the card does
 //! not change what is shown.
 use crate::components::format::{format_btc, format_fiat};
-use crate::domain::civil_time::format_short_datetime;
+use crate::domain::civil_time::format_day_month_datetime;
 use crate::domain::cost_basis::AddressCostBasis;
 use crate::domain::price::{sats_to_fiat, Price};
 use dioxus::prelude::*;
@@ -137,9 +137,9 @@ fn balance_values(
                 .zip(latest_price_time)
                 .map(|(price, close_time)| {
                     format!(
-                        "{}/BTC · as of {} UTC",
+                        "{}/BTC · as of {}",
                         format_fiat(price, currency),
-                        format_short_datetime(close_time),
+                        format_day_month_datetime(close_time),
                     )
                 }),
         ),
@@ -157,7 +157,7 @@ pub fn UnrealizedKpi(
     let cost_state = cost_basis();
     let latest_state = latest_price();
     let loading = cost_state.is_none() || (matches!(&cost_state, Some(Ok(_))) && !price_ready);
-    let (primary, secondary, supporting, tone) = gain_values(
+    let (primary, _secondary, supporting, tone) = gain_values(
         cost_state.clone(),
         latest_state.clone(),
         price_ready,
@@ -175,7 +175,7 @@ pub fn UnrealizedKpi(
         Kpi {
             title: format!("Unrealized gain/loss ({currency})"),
             value: primary,
-            secondary_value: secondary,
+            secondary_value: None,
             supporting_value: supporting,
             loading,
             value_class: tone.to_string(),
@@ -186,7 +186,7 @@ pub fn UnrealizedKpi(
 /// Primary, market-value, supporting text, and tone of the unrealized
 /// gain/loss card. A pending cost-basis resource or an unready latest price
 /// renders the loading placeholder; an endpoint failure shows its error and a
-/// missing latest price keeps the cost basis and coverage visible.
+/// missing latest price keeps the cost basis visible.
 pub(crate) fn gain_values(
     cost_basis: Option<Result<AddressCostBasis, String>>,
     latest_price: Option<Option<Price>>,
@@ -211,12 +211,7 @@ pub(crate) fn gain_values(
             "",
         ),
         Ok(cost) => {
-            let coverage = cost.coverage_percent.unwrap_or(100.0);
-            let supporting_base = format!(
-                "Cost basis {} · {coverage:.1}% priced ({} sats unpriced)",
-                format_fiat(cost.cost_basis, currency),
-                cost.unpriced_sats,
-            );
+            let supporting_base = format!("Cost basis {}", format_fiat(cost.cost_basis, currency));
             match latest_price.flatten() {
                 None => (
                     Some("-".to_string()),
@@ -253,7 +248,7 @@ pub(crate) fn gain_values(
                     let secondary = Some(format_fiat(market, currency));
                     let supporting = Some(format!(
                         "{supporting_base} · price as of {}",
-                        format_short_datetime(price.close_time)
+                        format_day_month_datetime(price.close_time)
                     ));
                     let _ = percent;
                     (Some(primary), secondary, supporting, tone)
@@ -299,7 +294,7 @@ mod tests {
             (
                 Some("1 ₿".to_string()),
                 Some("$60,000.00".to_string()),
-                Some("$60,000.00/BTC · as of 2026-06-15 23:29 UTC".to_string()),
+                Some("$60,000.00/BTC · as of 15 Jun. 2026 at 23:29".to_string()),
             ),
         );
         assert_eq!(
@@ -307,7 +302,7 @@ mod tests {
             (
                 Some("1 ₿".to_string()),
                 Some("60,000.00 EUR".to_string()),
-                Some("60,000.00 EUR/BTC · as of 2026-06-15 23:29 UTC".to_string()),
+                Some("60,000.00 EUR/BTC · as of 15 Jun. 2026 at 23:29".to_string()),
             ),
         );
     }
@@ -337,9 +332,7 @@ mod tests {
         assert_eq!(positive.1.as_deref(), Some("$20.00"));
         assert_eq!(
             positive.2.as_deref(),
-            Some(
-                "Cost basis $10.00 · 100.0% priced (0 sats unpriced) · price as of 2026-06-15 23:29"
-            )
+            Some("Cost basis $10.00 · price as of 15 Jun. 2026 at 23:29")
         );
         assert_eq!(positive.3, "text-tertiary");
         let zero = gain_values(
@@ -393,14 +386,11 @@ mod tests {
         );
         assert_eq!(missing_price.0.as_deref(), Some("-"));
         assert_eq!(missing_price.1.as_deref(), Some("-"));
-        assert_eq!(
-            missing_price.2.as_deref(),
-            Some("Cost basis $10.00 · 100.0% priced (0 sats unpriced)")
-        );
+        assert_eq!(missing_price.2.as_deref(), Some("Cost basis $10.00"));
         assert_eq!(missing_price.3, "");
     }
     #[test]
-    fn gain_values_report_unpriced_coverage_without_hiding_the_cost() {
+    fn gain_values_show_only_the_cost_basis_and_formatted_price_date() {
         let unpriced = gain_values(
             Some(Ok(cost_basis(100_000_000, 5.0, Some(50.0), 50_000_000))),
             Some(Some(price(20.0))),
@@ -411,9 +401,7 @@ mod tests {
         assert_eq!(unpriced.1.as_deref(), Some("20.00 EUR"));
         assert_eq!(
             unpriced.2.as_deref(),
-            Some(
-                "Cost basis 5.00 EUR · 50.0% priced (50000000 sats unpriced) · price as of 2026-06-15 23:29"
-            )
+            Some("Cost basis 5.00 EUR · price as of 15 Jun. 2026 at 23:29")
         );
     }
 }
