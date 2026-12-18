@@ -6,6 +6,7 @@
 //! away from the UI path.
 pub mod addresses;
 pub mod catalogs;
+pub mod cost_basis;
 pub mod exchanges;
 pub mod fiat_rates;
 pub mod flow;

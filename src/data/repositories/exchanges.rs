@@ -1,5 +1,6 @@
 //! SQL access to exchange accounts, their ledger transactions, and the
 //! aggregate provider balance stored on addresses.
+use super::cost_basis as cost_basis_repository;
 use super::placeholders;
 use crate::data::{Database, DatabaseError};
 use crate::domain::civil_time;
@@ -15,7 +16,7 @@ use rusqlite::{
     params, params_from_iter, Connection, OptionalExtension, ToSql, Transaction,
     TransactionBehavior,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 /// Sortable columns of the exchanges list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExchangeAccountSortColumn {
@@ -267,9 +268,13 @@ pub fn update_account(
     }
     if let Some(old) = old_provider {
         refresh_provider_balance_tx(&transaction, old)?;
+        cost_basis_repository::replace_provider_lots_tx(&transaction, old)?;
     }
     if let Some(new) = provider_id {
         refresh_provider_balance_tx(&transaction, new)?;
+        if Some(new) != old_provider {
+            cost_basis_repository::replace_provider_lots_tx(&transaction, new)?;
+        }
     }
     transaction.commit()?;
     drop(connection);
@@ -295,12 +300,25 @@ pub fn delete_accounts(database: &Database, ids: &[i64]) -> Result<usize, Databa
         let rows = statement.query_map(params_from_iter(ids.iter()), |row| row.get::<_, i64>(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    let mut dependent_addresses = BTreeSet::new();
+    for provider_id in &provider_ids {
+        dependent_addresses.extend(
+            cost_basis_repository::provider_dependent_wallet_addresses_tx(
+                &transaction,
+                *provider_id,
+            )?,
+        );
+    }
     let deleted = transaction.execute(
         &format!("DELETE FROM exchange_accounts WHERE id IN ({placeholders})"),
         params_from_iter(ids.iter()),
     )?;
     for provider_id in provider_ids {
         refresh_provider_balance_tx(&transaction, provider_id)?;
+        cost_basis_repository::replace_provider_lots_tx(&transaction, provider_id)?;
+    }
+    for address in dependent_addresses {
+        cost_basis_repository::replace_wallet_lots_tx(&transaction, &address)?;
     }
     transaction.commit()?;
     Ok(deleted)
@@ -578,7 +596,16 @@ pub fn save_transaction(
         )
         .optional()?
         .flatten();
+    let mut dependent_addresses = BTreeSet::new();
     if let Some(replace_id) = replace_id {
+        if let Some(provider_id) = provider_id {
+            dependent_addresses.extend(
+                cost_basis_repository::provider_dependent_wallet_addresses_tx(
+                    &transaction,
+                    provider_id,
+                )?,
+            );
+        }
         transaction.execute(
             "DELETE FROM exchange_transactions WHERE id = ?1 AND exchange_id = ?2",
             params![replace_id, exchange_id],
@@ -682,6 +709,10 @@ pub fn save_transaction(
     )?;
     if let Some(provider_id) = provider_id {
         refresh_provider_balance_tx(&transaction, provider_id)?;
+        cost_basis_repository::replace_provider_lots_tx(&transaction, provider_id)?;
+        for address in dependent_addresses {
+            cost_basis_repository::replace_wallet_lots_tx(&transaction, &address)?;
+        }
     }
     transaction.commit()?;
     drop(connection);
@@ -711,6 +742,13 @@ pub fn delete_transactions(
         )
         .optional()?
         .flatten();
+    let mut dependent_addresses = BTreeSet::new();
+    if let Some(provider_id) = provider_id {
+        dependent_addresses = cost_basis_repository::provider_dependent_wallet_addresses_tx(
+            &transaction,
+            provider_id,
+        )?;
+    }
     let id_placeholders = (0..ids.len())
         .map(|index| format!("?{}", index + 2))
         .collect::<Vec<_>>()
@@ -733,6 +771,12 @@ pub fn delete_transactions(
     }
     if let Some(provider_id) = provider_id {
         refresh_provider_balance_tx(&transaction, provider_id)?;
+        if deleted > 0 {
+            cost_basis_repository::replace_provider_lots_tx(&transaction, provider_id)?;
+            for address in dependent_addresses {
+                cost_basis_repository::replace_wallet_lots_tx(&transaction, &address)?;
+            }
+        }
     }
     transaction.commit()?;
     Ok(deleted)
@@ -803,6 +847,7 @@ pub fn insert_imported_transactions(
     )?;
     if let Some(provider_id) = provider_id {
         refresh_provider_balance_tx(&transaction, provider_id)?;
+        cost_basis_repository::replace_provider_lots_tx(&transaction, provider_id)?;
     }
     transaction.commit()?;
     Ok(())
@@ -1250,6 +1295,14 @@ pub fn set_link(
     let now = civil_time::now_epoch_seconds();
     let mut connection = database.connection()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let provider_id: Option<i64> = transaction
+        .query_row(
+            "SELECT provider_id FROM exchange_accounts WHERE id = ?1",
+            [exchange_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
     let updated = transaction.execute(
         "UPDATE exchange_transactions SET
             match_state = ?3, matched_tx_id = ?4, on_chain_txid = ?5,
@@ -1276,6 +1329,9 @@ pub fn set_link(
         "UPDATE exchange_accounts SET last_modified_at = ?2 WHERE id = ?1",
         params![exchange_id, now],
     )?;
+    if let Some(provider_id) = provider_id {
+        cost_basis_repository::replace_provider_lots_tx(&transaction, provider_id)?;
+    }
     transaction.commit()?;
     drop(connection);
     get_transaction(database, id)?
@@ -1329,6 +1385,7 @@ pub fn update_match_states(
     )?;
     if let Some(provider_id) = provider_id {
         refresh_provider_balance_tx(&transaction, provider_id)?;
+        cost_basis_repository::replace_provider_lots_tx(&transaction, provider_id)?;
     }
     transaction.commit()?;
     Ok(())

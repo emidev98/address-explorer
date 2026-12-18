@@ -1,4 +1,5 @@
 //! SQL access to the `addresses` table.
+use super::cost_basis as cost_basis_repository;
 use super::exchanges as exchange_repository;
 use super::placeholders;
 use crate::data::{Database, DatabaseError};
@@ -404,6 +405,28 @@ pub fn update_address_details(
         params![address, description, exchange_id, wallet_id],
     )?;
     if updated == 1 {
+        let mut related_owners = Vec::new();
+        if exchange_id.is_some() && exchange_id != previous_exchange {
+            let mut statement = transaction.prepare(
+                "SELECT DISTINCT owner FROM (
+                     SELECT i.prevout_scriptpubkey_address AS owner
+                     FROM transaction_inputs i
+                     JOIN transactions t ON t.id = i.transaction_id
+                     WHERE t.address = ?1
+                       AND i.prevout_scriptpubkey_address IS NOT NULL
+                     UNION
+                     SELECT o.scriptpubkey_address AS owner
+                     FROM transaction_outputs o
+                     JOIN transactions t ON t.id = o.transaction_id
+                     WHERE t.address = ?1
+                       AND o.scriptpubkey_address IS NOT NULL
+                 ) ORDER BY owner",
+            )?;
+            let rows = statement.query_map([address], |row| row.get::<_, String>(0))?;
+            for row in rows {
+                related_owners.push(row?);
+            }
+        }
         if exchange_id.is_some() {
             transaction.execute(
                 "UPDATE addresses SET tx_index_rate_limited = 0 WHERE address = ?1",
@@ -418,6 +441,12 @@ pub fn update_address_details(
         }
         if let Some(current) = exchange_id {
             exchange_repository::refresh_provider_balance_tx(&transaction, current)?;
+        }
+        related_owners.push(address.to_string());
+        related_owners.sort();
+        related_owners.dedup();
+        for owner in related_owners {
+            cost_basis_repository::replace_wallet_lots_tx(&transaction, &owner)?;
         }
     }
     transaction.commit()?;
@@ -445,12 +474,40 @@ pub fn delete_addresses(database: &Database, addresses: &[String]) -> Result<usi
         })?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
+    let mut related_owners: Vec<String> = {
+        let mut statement = transaction.prepare(&format!(
+            "SELECT DISTINCT owner FROM (
+                 SELECT i.prevout_scriptpubkey_address AS owner
+                 FROM transaction_inputs i
+                 JOIN transactions t ON t.id = i.transaction_id
+                 WHERE t.address IN ({placeholders})
+                   AND i.prevout_scriptpubkey_address IS NOT NULL
+                 UNION
+                 SELECT o.scriptpubkey_address AS owner
+                 FROM transaction_outputs o
+                 JOIN transactions t ON t.id = o.transaction_id
+                 WHERE t.address IN ({placeholders})
+                   AND o.scriptpubkey_address IS NOT NULL
+             ) ORDER BY owner",
+        ))?;
+        let rows = statement.query_map(
+            params_from_iter(addresses.iter().chain(addresses.iter())),
+            |row| row.get::<_, String>(0),
+        )?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
     let deleted = transaction.execute(
         &format!("DELETE FROM addresses WHERE address IN ({placeholders})"),
         params_from_iter(addresses.iter()),
     )?;
+    related_owners.extend(addresses.iter().cloned());
+    related_owners.sort();
+    related_owners.dedup();
     for exchange_id in exchange_ids {
         exchange_repository::refresh_provider_balance_tx(&transaction, exchange_id)?;
+    }
+    for owner in related_owners {
+        cost_basis_repository::replace_wallet_lots_tx(&transaction, &owner)?;
     }
     transaction.commit()?;
     Ok(deleted)

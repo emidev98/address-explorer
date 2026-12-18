@@ -342,9 +342,9 @@ protocol version.
 
 | Contract | Current value | Source of truth | Bump when |
 | --- | --- | --- | --- |
-| Database schema | `23` | `src/data/migrations.rs` | A new migration is appended |
-| API contract | `12` | `src/domain/health.rs` | An endpoint path or request/response shape changes incompatibly |
-| Worker protocol | `11` | `crates/core/src/lib.rs` | An RPC request/response variant or payload shape changes |
+| Database schema | `24` | `src/data/migrations.rs` | A new migration is appended |
+| API contract | `13` | `src/domain/health.rs` | An endpoint path or request/response shape changes incompatibly |
+| Worker protocol | `12` | `crates/core/src/lib.rs` | An RPC request/response variant or payload shape changes |
 | Application version | Package version | `Cargo.toml` | A release is published |
 | Service-worker cache | `address-explorer-v1` | `public/sw.js` | The stable precache list or caching semantics change |
 
