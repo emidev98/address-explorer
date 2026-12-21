@@ -1687,6 +1687,11 @@ select.md3-input option {
     flex: 0 1 20rem;
 }
 
+/* Three scoring columns need more room than the default dialog width. */
+.md3-dialog.md3-on-chain-linking-dialog {
+    width: min(100%, 52rem);
+}
+
 .md3-scoring-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

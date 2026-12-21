@@ -14,8 +14,7 @@ use crate::domain::price::USD_SYMBOL;
 use crate::domain::theme::ThemePreference;
 use crate::screens::{
     Addresses, ExchangeAccountDetail, Exchanges, FundsFlow, HistoricalPrices,
-    SettingsExchangeTypes, SettingsGeneral, SettingsLayout, SettingsOnChainLinking,
-    SettingsSecurity, SettingsWalletTypes,
+    SettingsExchangeTypes, SettingsGeneral, SettingsLayout, SettingsSecurity, SettingsWalletTypes,
 };
 use dioxus::prelude::*;
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -37,8 +36,6 @@ pub enum Route {
     SettingsGeneral {},
     #[route("/settings/security")]
     SettingsSecurity {},
-    #[route("/settings/on-chain-linking")]
-    SettingsOnChainLinking {},
     #[route("/settings/wallet-types")]
     SettingsWalletTypes {},
     #[route("/settings/exchange-types")]
@@ -420,10 +417,6 @@ mod tests {
         assert_eq!(Route::SettingsGeneral {}.to_string(), "/settings");
         assert_eq!(Route::SettingsSecurity {}.to_string(), "/settings/security");
         assert_eq!(
-            Route::SettingsOnChainLinking {}.to_string(),
-            "/settings/on-chain-linking",
-        );
-        assert_eq!(
             Route::SettingsWalletTypes {}.to_string(),
             "/settings/wallet-types"
         );
@@ -434,10 +427,6 @@ mod tests {
         assert_eq!(
             "/settings/security".parse::<Route>().unwrap(), // allow-unwrap: test setup.
             Route::SettingsSecurity {},
-        );
-        assert_eq!(
-            "/settings/on-chain-linking".parse::<Route>().unwrap(),
-            Route::SettingsOnChainLinking {},
         );
         assert_eq!(
             "/settings/wallet-types".parse::<Route>().unwrap(),

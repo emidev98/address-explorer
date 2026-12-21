@@ -13,10 +13,10 @@ The engine has three parts:
 | Orchestration | `src/application/exchanges.rs` | Loads context, validates addresses, seeds claims, persists |
 | Subsets | `v_*` views (`0023_reconciliation_views.sql`) | Read-only role, flow, counterparty, reuse, and price projections |
 
-Weights, tolerances, and the minimum match score are settings
-(`Settings → On-chain Linking`). Exact hashes bypass all gates. The score
-measures four evidence families only; price, fee, pending, and CoinJoin are
-policy gates.
+Weights, tolerances, and the minimum match score are settings in the
+**On-chain Linking** dialog on the Exchanges screen. Exact hashes bypass all
+gates. The score measures four evidence families only; price, fee, pending, and
+CoinJoin are policy gates.
 
 ## 1. Data flow
 
@@ -190,5 +190,5 @@ never changes ledger amounts, fees, dates, or the match state.
 | Candidate/context loaders | `src/data/repositories/exchanges.rs` |
 | Read-only views | `src/data/migrations/0023_reconciliation_views.sql` |
 | Persistence | `src/data/repositories/exchanges.rs` (`set_link`, `update_match_states`) |
-| Settings | `src/data/repositories/settings.rs`, `src/screens/settings/on_chain_linking.rs` |
+| Settings | `src/data/repositories/settings.rs`, `src/screens/on_chain_linking.rs` (opened from `src/screens/exchanges.rs`) |
 | Picker UI and evidence chips | `src/components/exchanges/link_dialog.rs` |
