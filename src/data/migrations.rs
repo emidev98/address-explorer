@@ -139,10 +139,6 @@ pub(crate) const MIGRATIONS: &[(&str, Migration)] = &[
         "0023_reconciliation_views",
         Migration::Sql(include_str!("migrations/0023_reconciliation_views.sql")),
     ),
-    (
-        "0024_address_cost_basis",
-        Migration::Sql(include_str!("migrations/0024_address_cost_basis.sql")),
-    ),
 ];
 /// `user_version` of a database with every migration applied.
 pub(crate) const CURRENT_SCHEMA_VERSION: i32 = MIGRATIONS.len() as i32;
@@ -312,7 +308,6 @@ mod tests {
         let tables = table_names(&connection);
         for table in [
             "addresses",
-            "cost_basis_lot",
             "exchange_accounts",
             "exchange_categories",
             "exchange_transactions",
@@ -332,6 +327,7 @@ mod tests {
             );
         }
         assert!(!tables.iter().any(|name| name == "hello_world"));
+        assert!(!tables.iter().any(|name| name == "cost_basis_lot"));
         assert_eq!(view_names(&connection), RECONCILIATION_VIEWS);
         for view in RECONCILIATION_VIEWS {
             let sql = format!("SELECT COUNT(*) FROM {view}"); // allow-sql-format: fixed allowlist.
@@ -366,7 +362,7 @@ mod tests {
         assert_eq!(MIGRATIONS[0].0, "0001_setting");
         assert_eq!(
             MIGRATIONS[MIGRATIONS.len() - 1].0,
-            "0024_address_cost_basis",
+            "0025_drop_cost_basis_lot",
         );
         assert_eq!(CURRENT_SCHEMA_VERSION, MIGRATIONS.len() as i32);
     }
@@ -892,22 +888,15 @@ mod tests {
             .unwrap(); // allow-unwrap: test setup.
         run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
         assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
-        let columns = column_names(&connection, "cost_basis_lot");
-        for column in [
-            "scope",
-            "owner_key",
-            "transaction_id",
-            "output_index",
-            "source_id",
-            "sats",
-            "basis_usd",
-            "source_kind",
-            "source_timestamp",
-            "seq",
-            "created_at",
-        ] {
-            assert!(columns.iter().any(|name| name == column));
-        }
+        let cost_basis_table: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'cost_basis_lot'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(cost_basis_table, 0);
         let index_count: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master
@@ -920,6 +909,51 @@ mod tests {
         let description: String = connection
             .query_row(
                 "SELECT description FROM addresses WHERE address = 'bc1qcostupgrade'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(description, "Keep me");
+    }
+    #[test]
+    fn dropping_cost_basis_lot_from_schema_24_keeps_user_data() {
+        let mut connection = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        apply_sql_through(&connection, 24);
+        stamp(&connection, 24);
+        connection
+            .execute_batch(
+                "INSERT INTO addresses (
+                    address,
+                    chain_funded_txo_count, chain_funded_txo_sum, chain_spent_txo_count,
+                    chain_spent_txo_sum, chain_tx_count,
+                    mempool_funded_txo_count, mempool_funded_txo_sum, mempool_spent_txo_count,
+                    mempool_spent_txo_sum, mempool_tx_count, description
+                 ) VALUES ('bc1qdropupgrade', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 'Keep me');
+                 INSERT INTO transactions (
+                    id, address, txid, version, locktime, size, weight, fee,
+                    confirmed, block_time
+                 ) VALUES (1, 'bc1qdropupgrade', 'tx-keep', 2, 0, 100, 400, 1000, 1, 100);
+                 INSERT INTO cost_basis_lot (
+                    scope, owner_key, transaction_id, output_index, source_id, sats,
+                    basis_usd, source_kind, source_timestamp, seq, created_at
+                 ) VALUES ('wallet', 'bc1qdropupgrade', 1, 0, NULL, 100, 10.0, 'price', 100, 0, 1);",
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
+        let remaining: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE name IN ('cost_basis_lot', 'idx_cost_basis_lot_owner',
+                                'idx_cost_basis_lot_source_time', 'idx_cost_basis_lot_source')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(remaining, 0);
+        let description: String = connection
+            .query_row(
+                "SELECT description FROM addresses WHERE address = 'bc1qdropupgrade'",
                 [],
                 |row| row.get(0),
             )

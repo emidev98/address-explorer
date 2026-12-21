@@ -14,9 +14,8 @@ use rusqlite::MAIN_DB;
 use std::collections::HashSet;
 
 /// Tables every Address Explorer database must contain.
-pub(crate) const APPLICATION_TABLES: [&str; 14] = [
+pub(crate) const APPLICATION_TABLES: [&str; 13] = [
     "addresses",
-    "cost_basis_lot",
     "exchange_accounts",
     "exchange_categories",
     "exchange_transactions",

@@ -153,7 +153,7 @@ mod tests {
     use crate::domain::address::{AddressScopeFilter, StoredAddress};
     use crate::domain::exchange::{ExchangeTxType, MatchState, OnChainLink, OnChainLinkSource};
     use crate::domain::price::Price;
-    use rusqlite::params;
+    use rusqlite::{params, OptionalExtension};
     use std::collections::BTreeMap;
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
         use std::task::{Context, RawWaker, RawWakerVTable, Waker};
@@ -183,39 +183,79 @@ mod tests {
         source_kind: &str,
         source_timestamp: i64,
     ) {
+        assert_eq!(source_kind, "price");
         let connection = database.connection().unwrap(); // allow-unwrap: test setup.
-        let (transaction_id, output_index) = if scope == "wallet" {
+        if let Some(basis) = basis_usd {
             connection
                 .execute(
-                    "INSERT INTO transactions (
-                        address, txid, version, locktime, size, weight, fee,
-                        confirmed, block_time
-                     ) VALUES (?1, lower(hex(randomblob(16))), 2, 0, 100, 400, 1000, 1, ?2)",
-                    params![owner_key, source_timestamp],
+                    "INSERT INTO historical_prices (close_time, close, symbol)
+                     VALUES (?1, ?2, 'USD')
+                     ON CONFLICT(symbol, close_time) DO UPDATE SET close = excluded.close",
+                    params![source_timestamp, basis],
                 )
                 .unwrap(); // allow-unwrap: test setup.
-            (Some(connection.last_insert_rowid()), Some(0_i64))
-        } else {
-            (None, None)
-        };
-        connection
-            .execute(
-                "INSERT INTO cost_basis_lot (
-                    scope, owner_key, transaction_id, output_index, source_id, sats,
-                    basis_usd, source_kind, source_timestamp, seq, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8, 0, 1)",
-                params![
-                    scope,
-                    owner_key,
-                    transaction_id,
-                    output_index,
-                    sats,
-                    basis_usd,
-                    source_kind,
-                    source_timestamp
-                ],
-            )
-            .unwrap(); // allow-unwrap: test setup.
+        }
+        match scope {
+            "wallet" => {
+                connection
+                    .execute(
+                        "INSERT INTO transactions (
+                            address, txid, version, locktime, size, weight, fee,
+                            confirmed, block_time
+                         ) VALUES (?1, lower(hex(randomblob(16))), 2, 0, 100, 400, 1000, 1, ?2)",
+                        params![owner_key, source_timestamp],
+                    )
+                    .unwrap(); // allow-unwrap: test setup.
+                let transaction_id = connection.last_insert_rowid();
+                connection
+                    .execute(
+                        "INSERT INTO transaction_outputs (
+                            transaction_id, output_index, scriptpubkey, scriptpubkey_asm,
+                            scriptpubkey_type, scriptpubkey_address, value
+                         ) VALUES (?1, 0, '0014abcd', 'asm', 'v0_p2wpkh', ?2, ?3)",
+                        params![transaction_id, owner_key, sats],
+                    )
+                    .unwrap(); // allow-unwrap: test setup.
+            }
+            "exchange" => {
+                let provider_id: i64 = owner_key.parse().unwrap(); // allow-unwrap: test setup.
+                let exchange_id: i64 = connection
+                    .query_row(
+                        "SELECT id FROM exchange_accounts
+                         WHERE provider_id = ?1 ORDER BY id LIMIT 1",
+                        [provider_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .unwrap() // allow-unwrap: test setup.
+                    .unwrap_or_else(|| {
+                        connection
+                            .execute(
+                                "INSERT INTO exchange_accounts (
+                                    name, provider_id, created_at, last_modified_at
+                                 ) VALUES ('Test', ?1, 1, 1)",
+                                [provider_id],
+                            )
+                            .unwrap(); // allow-unwrap: test setup.
+                        connection.last_insert_rowid()
+                    });
+                connection
+                    .execute(
+                        "INSERT INTO exchange_transactions (
+                            exchange_id, fingerprint, timestamp, tx_type, amount_sats,
+                            currency, raw_data, match_state, created_at, updated_at
+                         ) VALUES (?1, ?2, ?3, 'buy', ?4, 'BTC', '{}', 'unmatched', 1, 1)",
+                        params![
+                            exchange_id,
+                            format!("lot-{source_timestamp}-{sats}"),
+                            source_timestamp,
+                            sats
+                        ],
+                    )
+                    .unwrap(); // allow-unwrap: test setup.
+            }
+            other => panic!("unsupported test lot scope {other}"),
+        }
     }
     #[test]
     fn mixed_wallet_and_provider_holdings_sum_exactly() {
@@ -523,7 +563,7 @@ mod tests {
             50_000_000,
             Some(20.0),
             "price",
-            1_000,
+            1_100,
         );
         insert_lot(
             &database,
@@ -532,7 +572,7 @@ mod tests {
             25_000_000,
             Some(30.0),
             "price",
-            1_000,
+            1_200,
         );
         let service = AddressCostBasisService::connect(database);
         let run = |scope| {

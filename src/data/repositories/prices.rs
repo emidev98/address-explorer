@@ -1,11 +1,10 @@
 //! SQL access to `historical_prices`. Callers run these synchronous
 //! functions away from the UI path; the guard inside `Database` keeps
 //! them serialized.
-use super::cost_basis as cost_basis_repository;
 use crate::data::{Database, DatabaseError};
 use crate::domain::price::{Price, PriceRow};
 use crate::domain::table::SortDirection;
-use rusqlite::{params, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{params, OptionalExtension, TransactionBehavior};
 /// Sortable columns of the historical prices table: the fixed allowlist the
 /// dynamic `ORDER BY` identifier is selected from. Client sort keys never reach SQL directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,67 +137,14 @@ pub fn find_latest_price(
 /// Persist a price. The primary key keeps the first value for a
 /// `(symbol, close_time)` pair; `Ok(true)` reports an actual insert.
 pub fn store_price(database: &Database, price: &Price) -> Result<bool, DatabaseError> {
-    let mut connection = database.connection()?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let inserted = transaction.execute(
+    let connection = database.connection()?;
+    let inserted = connection.execute(
         "INSERT INTO historical_prices (close_time, close, symbol)
          VALUES (?1, ?2, ?3)
          ON CONFLICT(symbol, close_time) DO NOTHING",
         params![price.close_time, price.close, price.symbol],
     )?;
-    if inserted == 1 {
-        refresh_for_price_change_tx(&transaction, price.close_time, &price.symbol)?;
-    }
-    transaction.commit()?;
     Ok(inserted == 1)
-}
-/// Refresh cost-basis lots affected by a single inserted or updated USD
-/// price close. The changed close applies to timestamps from `close_time`
-/// until the next stored close of the same symbol.
-fn refresh_for_price_change_tx(
-    transaction: &Transaction<'_>,
-    close_time: i64,
-    symbol: &str,
-) -> Result<(), DatabaseError> {
-    if symbol != crate::domain::price::USD_SYMBOL {
-        return Ok(());
-    }
-    let next_close: Option<i64> = transaction.query_row(
-        "SELECT MIN(close_time) FROM historical_prices
-         WHERE symbol = ?1 AND close_time > ?2",
-        params![symbol, close_time],
-        |row| row.get(0),
-    )?;
-    let to_time = next_close
-        .map(|next| next.saturating_sub(1))
-        .unwrap_or(i64::MAX);
-    cost_basis_repository::refresh_lots_for_timestamps_tx(transaction, close_time, to_time)?;
-    Ok(())
-}
-/// Refresh cost-basis lots affected by deleting every snapshot at
-/// `close_times`. Deleting the earliest close changes timestamps until the
-/// next surviving close after the latest deleted snapshot.
-fn refresh_for_deleted_price_times_tx(
-    transaction: &Transaction<'_>,
-    close_times: &[i64],
-) -> Result<(), DatabaseError> {
-    let Some(&first) = close_times.iter().min() else {
-        return Ok(());
-    };
-    let Some(&last) = close_times.iter().max() else {
-        return Ok(());
-    };
-    let next_close: Option<i64> = transaction.query_row(
-        "SELECT MIN(close_time) FROM historical_prices
-         WHERE symbol = ?1 AND close_time > ?2",
-        params![crate::domain::price::USD_SYMBOL, last],
-        |row| row.get(0),
-    )?;
-    let to_time = next_close
-        .map(|next| next.saturating_sub(1))
-        .unwrap_or(i64::MAX);
-    cost_basis_repository::refresh_lots_for_timestamps_tx(transaction, first, to_time)?;
-    Ok(())
 }
 /// Filters, paging, and sorting of a [`list_prices`] call.
 #[derive(Debug, Clone, Default)]
@@ -317,7 +263,6 @@ pub fn store_prices_bulk(database: &Database, prices: &[Price]) -> Result<u64, D
     let mut connection = database.connection()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut inserted = 0_u64;
-    let mut inserted_usd_close_times = Vec::new();
     {
         let mut statement = transaction.prepare(
             "INSERT INTO historical_prices (close_time, close, symbol)
@@ -325,45 +270,21 @@ pub fn store_prices_bulk(database: &Database, prices: &[Price]) -> Result<u64, D
              ON CONFLICT(symbol, close_time) DO NOTHING",
         )?;
         for price in prices {
-            let changed =
+            inserted +=
                 statement.execute(params![price.close_time, price.close, price.symbol])? as u64;
-            inserted += changed;
-            if changed == 1 && price.symbol == crate::domain::price::USD_SYMBOL {
-                inserted_usd_close_times.push(price.close_time);
-            }
         }
-    }
-    if let (Some(&first), Some(&last)) = (
-        inserted_usd_close_times.iter().min(),
-        inserted_usd_close_times.iter().max(),
-    ) {
-        let next_close: Option<i64> = transaction.query_row(
-            "SELECT MIN(close_time) FROM historical_prices
-             WHERE symbol = ?1 AND close_time > ?2",
-            params![crate::domain::price::USD_SYMBOL, last],
-            |row| row.get(0),
-        )?;
-        let to_time = next_close
-            .map(|next| next.saturating_sub(1))
-            .unwrap_or(i64::MAX);
-        cost_basis_repository::refresh_lots_for_timestamps_tx(&transaction, first, to_time)?;
     }
     transaction.commit()?;
     Ok(inserted)
 }
 /// Update the close of a stored price; `Ok(true)` reports the row existed.
 pub fn update_price(database: &Database, price: &Price) -> Result<bool, DatabaseError> {
-    let mut connection = database.connection()?;
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let updated = transaction.execute(
+    let connection = database.connection()?;
+    let updated = connection.execute(
         "UPDATE historical_prices SET close = ?1
          WHERE symbol = ?2 AND close_time = ?3",
         params![price.close, price.symbol, price.close_time],
     )?;
-    if updated == 1 {
-        refresh_for_price_change_tx(&transaction, price.close_time, &price.symbol)?;
-    }
-    transaction.commit()?;
     Ok(updated == 1)
 }
 /// Delete every stored price at the given close times in one transaction.
@@ -386,7 +307,6 @@ pub fn delete_prices(database: &Database, close_times: &[i64]) -> Result<usize, 
             deleted += statement.execute([close_time])?;
         }
     }
-    refresh_for_deleted_price_times_tx(&transaction, close_times)?;
     transaction.commit()?;
     Ok(deleted)
 }

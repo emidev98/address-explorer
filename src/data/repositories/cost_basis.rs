@@ -1,5 +1,5 @@
-//! SQL access to `cost_basis_lot` and the FIFO rebuilds behind the addresses
-//! unrealized gain/loss KPI.
+//! SQL access to the source rows behind the cost-basis FIFO calculation and
+//! the read-time lot computation of the addresses unrealized gain/loss KPI.
 #![allow(clippy::should_implement_trait)]
 use crate::data::{Database, DatabaseError};
 use crate::domain::address::AddressScopeFilter;
@@ -7,7 +7,7 @@ use crate::domain::civil_time;
 use crate::domain::cost_basis::{fifo_acquire, fifo_dispose, AddressCostBasisQuery, CostBasisLot};
 use crate::domain::exchange::{ExchangeTxType, MatchState};
 use crate::domain::price::USD_SYMBOL;
-use rusqlite::{params, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 /// Persistence scope of one cost-basis lot row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +16,7 @@ pub enum CostBasisScope {
     Exchange,
     Withdrawal,
 }
+#[allow(dead_code)]
 impl CostBasisScope {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -41,6 +42,7 @@ pub enum CostBasisSource {
     Withdrawal,
     Short,
 }
+#[allow(dead_code)]
 impl CostBasisSource {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -60,7 +62,7 @@ impl CostBasisSource {
         }
     }
 }
-/// One stored cost-basis lot row selected by [`load_lots`].
+/// One computed cost-basis lot row selected by [`load_lots`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CostBasisLotRow {
     pub scope: CostBasisScope,
@@ -112,60 +114,138 @@ fn wallet_address_scope_fragment(scope: AddressScopeFilter) -> &'static str {
         AddressScopeFilter::Exchanges => "a.exchange_id IS NOT NULL",
     }
 }
+#[derive(Debug, Clone)]
+struct ComputedLotRow {
+    row: CostBasisLotRow,
+    seq: i64,
+    order: u64,
+}
+#[derive(Debug, Clone)]
+struct WithdrawalLot {
+    owner_key: String,
+    source_id: i64,
+    sats: i64,
+    basis_usd: Option<f64>,
+    seq: i64,
+    order: u64,
+}
 /// Open lots of the address and provider scopes selected by `query`.
 ///
 /// Withdrawal allocation rows are a private trail and are never returned to
 /// the KPI totals. Exchange rows are only loaded for a provider that still
-/// has a listed (non-zero) balance anchor.
+/// has a listed (non-zero) balance anchor. Everything is derived from the
+/// ledger and on-chain tables on read; no lot rows are persisted separately.
 pub fn load_lots(
     database: &Database,
     query: &AddressCostBasisQuery,
 ) -> Result<Vec<CostBasisLotRow>, DatabaseError> {
-    let wallet_scope = match query.scope {
+    let connection = database.connection()?;
+    let mut computed = compute_lots(&connection, query.scope)?;
+    computed.sort_by_key(|item| (item.row.source_timestamp, item.seq, item.order));
+    Ok(computed.into_iter().map(|item| item.row).collect())
+}
+fn compute_lots(
+    connection: &Connection,
+    scope: AddressScopeFilter,
+) -> Result<Vec<ComputedLotRow>, DatabaseError> {
+    let mut computed = Vec::new();
+    let mut order = 0_u64;
+    let listed_providers = if scope == AddressScopeFilter::Wallets {
+        BTreeSet::new()
+    } else {
+        listed_exchange_providers(connection)?
+    };
+    let mut withdrawals: BTreeMap<String, Vec<WithdrawalLot>> = BTreeMap::new();
+    for provider_id in provider_ids(connection)? {
+        let ledger_rows = load_provider_ledger_rows(connection, provider_id)?;
+        let (exchange_lots, provider_withdrawals) =
+            compute_provider_lots(connection, &ledger_rows)?;
+        for mut withdrawal in provider_withdrawals {
+            withdrawal.order = order;
+            order = order.saturating_add(1);
+            withdrawals
+                .entry(withdrawal.owner_key.clone())
+                .or_default()
+                .push(withdrawal);
+        }
+        if scope != AddressScopeFilter::Wallets && listed_providers.contains(&provider_id) {
+            for lot in exchange_lots {
+                computed.push(ComputedLotRow {
+                    row: CostBasisLotRow {
+                        scope: CostBasisScope::Exchange,
+                        owner_key: provider_id.to_string(),
+                        transaction_id: None,
+                        output_index: None,
+                        source_id: lot.source_id,
+                        sats: lot.sats,
+                        basis_usd: lot.basis_usd,
+                        source_kind: lot.source_kind,
+                        source_timestamp: lot.source_timestamp,
+                    },
+                    seq: 0,
+                    order,
+                });
+                order = order.saturating_add(1);
+            }
+        }
+    }
+    for lots in withdrawals.values_mut() {
+        lots.sort_by_key(|lot| (lot.seq, lot.order));
+    }
+    if scope != AddressScopeFilter::Exchanges {
+        for address in wallet_owner_addresses(connection, scope)? {
+            let rows = compute_wallet_lots(connection, &address, &withdrawals)?;
+            for row in rows {
+                computed.push(ComputedLotRow { row, seq: 0, order });
+                order = order.saturating_add(1);
+            }
+        }
+    }
+    Ok(computed)
+}
+fn listed_exchange_providers(connection: &Connection) -> Result<BTreeSet<i64>, DatabaseError> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT exchange_id FROM addresses
+         WHERE exchange_id IS NOT NULL AND exchange_balance_sats <> 0",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+    let mut providers = BTreeSet::new();
+    for row in rows {
+        providers.insert(row?);
+    }
+    Ok(providers)
+}
+fn provider_ids(connection: &Connection) -> Result<Vec<i64>, DatabaseError> {
+    let mut statement = connection.prepare(
+        "SELECT DISTINCT provider_id FROM exchange_accounts
+         WHERE provider_id IS NOT NULL
+         ORDER BY provider_id",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+    let mut values = Vec::new();
+    for row in rows {
+        values.push(row?);
+    }
+    Ok(values)
+}
+fn wallet_owner_addresses(
+    connection: &Connection,
+    scope: AddressScopeFilter,
+) -> Result<Vec<String>, DatabaseError> {
+    let sql = match scope {
         AddressScopeFilter::All => {
-            "EXISTS (SELECT 1 FROM addresses a WHERE a.address = l.owner_key AND a.exchange_id IS NULL)"
+            "SELECT address FROM addresses WHERE exchange_id IS NULL ORDER BY address"
         }
         AddressScopeFilter::Wallets => {
-            "EXISTS (SELECT 1 FROM addresses a WHERE a.address = l.owner_key AND a.wallet_id IS NOT NULL)"
+            "SELECT address FROM addresses WHERE wallet_id IS NOT NULL ORDER BY address"
         }
-        AddressScopeFilter::Exchanges => {
-            "EXISTS (SELECT 1 FROM addresses a WHERE a.address = l.owner_key AND a.exchange_id IS NOT NULL)"
-        }
+        AddressScopeFilter::Exchanges => return Ok(Vec::new()),
     };
-    let exchange_scope = match query.scope {
-        AddressScopeFilter::Wallets => "0",
-        AddressScopeFilter::All | AddressScopeFilter::Exchanges => {
-            "EXISTS (SELECT 1 FROM addresses a\n                 WHERE CAST(a.exchange_id AS TEXT) = l.owner_key\n                   AND a.exchange_balance_sats <> 0)"
-        }
-    };
-    let sql = format!(
-        "SELECT l.scope, l.owner_key, l.transaction_id, l.output_index, l.source_id,
-                l.sats, l.basis_usd, l.source_kind, l.source_timestamp
-         FROM cost_basis_lot l
-         WHERE ((l.scope = 'wallet' AND {wallet_scope})
-             OR (l.scope = 'exchange' AND {exchange_scope}))
-         ORDER BY l.source_timestamp, l.seq, l.id"
-    );
-    let connection = database.connection()?;
-    let mut statement = connection.prepare(&sql)?;
-    let rows = statement.query_map([], |row| {
-        Ok(CostBasisLotRow {
-            scope: CostBasisScope::from_str(&row.get::<_, String>(0)?)
-                .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
-            owner_key: row.get(1)?,
-            transaction_id: row.get(2)?,
-            output_index: row.get(3)?,
-            source_id: row.get(4)?,
-            sats: row.get(5)?,
-            basis_usd: row.get(6)?,
-            source_kind: CostBasisSource::from_str(&row.get::<_, String>(7)?)
-                .ok_or_else(|| rusqlite::Error::InvalidQuery)?,
-            source_timestamp: row.get(8)?,
-        })
-    })?;
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
     let mut values = Vec::new();
-    for value in rows {
-        values.push(value.map_err(|error| DatabaseError::new(error.to_string()))?);
+    for row in rows {
+        values.push(row?);
     }
     Ok(values)
 }
@@ -228,8 +308,8 @@ pub fn count_approximate_links(
         )
         .map_err(Into::into)
 }
-fn latest_usd_price_tx(tx: &Transaction<'_>, timestamp: i64) -> Result<Option<f64>, DatabaseError> {
-    let close: Option<f64> = tx
+fn latest_usd_price(connection: &Connection, timestamp: i64) -> Result<Option<f64>, DatabaseError> {
+    let close: Option<f64> = connection
         .query_row(
             "SELECT close FROM historical_prices
              WHERE symbol = ?1 AND close_time <= ?2
@@ -240,8 +320,8 @@ fn latest_usd_price_tx(tx: &Transaction<'_>, timestamp: i64) -> Result<Option<f6
         .optional()?;
     Ok(valid_price(close))
 }
-fn latest_fiat_rate_tx(
-    tx: &Transaction<'_>,
+fn latest_fiat_rate(
+    connection: &Connection,
     base: &str,
     quote: &str,
     date: &str,
@@ -253,7 +333,7 @@ fn latest_fiat_rate_tx(
     if base == quote {
         return Ok(Some(1.0));
     }
-    let rate: Option<f64> = tx
+    let rate: Option<f64> = connection
         .query_row(
             "SELECT rate FROM fiat_exchange_rates
              WHERE base = ?1 AND quote = ?2 AND rate_date <= ?3
@@ -267,7 +347,7 @@ fn latest_fiat_rate_tx(
 /// Query confirmed unspent outputs in the selected address scope, optionally
 /// narrowed to one address.
 fn query_unspent_outputs(
-    tx: &Transaction<'_>,
+    connection: &Connection,
     scope: AddressScopeFilter,
     address: Option<&str>,
 ) -> Result<Vec<UnspentOutput>, DatabaseError> {
@@ -303,7 +383,7 @@ fn query_unspent_outputs(
          )
          ORDER BY block_time, txid, output_index"
     );
-    let mut statement = tx.prepare(&sql)?;
+    let mut statement = connection.prepare(&sql)?;
     let mut values = Vec::new();
     if let Some(address) = address {
         let rows = statement.query_map([address], unspent_from_row)?;
@@ -337,176 +417,6 @@ pub fn unspent_outputs_tx(
 ) -> Result<Vec<UnspentOutput>, DatabaseError> {
     query_unspent_outputs(tx, scope, None)
 }
-#[allow(clippy::too_many_arguments)]
-fn insert_lot_tx(
-    tx: &Transaction<'_>,
-    scope: CostBasisScope,
-    owner_key: &str,
-    transaction_id: Option<i64>,
-    output_index: Option<i64>,
-    source_id: Option<i64>,
-    sats: i64,
-    basis_usd: Option<f64>,
-    source_kind: CostBasisSource,
-    source_timestamp: i64,
-    seq: i64,
-    created_at: i64,
-) -> Result<(), DatabaseError> {
-    tx.execute(
-        "INSERT INTO cost_basis_lot (
-            scope, owner_key, transaction_id, output_index, source_id, sats,
-            basis_usd, source_kind, source_timestamp, seq, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            scope.as_str(),
-            owner_key,
-            transaction_id,
-            output_index,
-            source_id,
-            sats,
-            basis_usd,
-            source_kind.as_str(),
-            source_timestamp,
-            seq,
-            created_at,
-        ],
-    )?;
-    Ok(())
-}
-/// Delete and recompute the wallet lots of one address from its unspent
-/// outputs. Existing withdrawal slices for those txids are preserved; this
-/// function only creates the wallet copies.
-pub fn replace_wallet_lots_tx(tx: &Transaction<'_>, address: &str) -> Result<(), DatabaseError> {
-    tx.execute(
-        "DELETE FROM cost_basis_lot WHERE scope = 'wallet' AND owner_key = ?1",
-        [address],
-    )?;
-    let unspent = query_unspent_outputs(tx, AddressScopeFilter::All, Some(address))?;
-    if unspent.is_empty() {
-        return Ok(());
-    }
-    let mut targets: BTreeMap<String, BTreeMap<i64, &UnspentOutput>> = BTreeMap::new();
-    for output in &unspent {
-        targets
-            .entry(output.txid.clone())
-            .or_default()
-            .insert(output.output_index, output);
-    }
-    let created_at = civil_time::now_epoch_seconds();
-    for (txid, target_outputs) in targets {
-        let mut slices = {
-            let mut statement = tx.prepare(
-                "SELECT sats, basis_usd, source_id, source_timestamp
-                 FROM cost_basis_lot
-                 WHERE scope = 'withdrawal' AND owner_key = ?1
-                 ORDER BY seq, id",
-            )?;
-            let rows = statement.query_map([&txid], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Option<f64>>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                    row.get::<_, i64>(3)?,
-                ))
-            })?;
-            let mut values = Vec::new();
-            for row in rows {
-                let (sats, basis_usd, source_id, source_timestamp) = row?;
-                if sats > 0 {
-                    if let Some(source_id) = source_id {
-                        values.push((sats, basis_usd, source_id, source_timestamp));
-                    }
-                }
-            }
-            values
-        };
-        let outputs = {
-            let mut statement = tx.prepare(
-                "SELECT o.output_index, o.scriptpubkey_address, o.value,
-                        o.scriptpubkey_type, t.block_time
-                 FROM transaction_outputs o
-                 JOIN transactions t ON t.id = o.transaction_id
-                 WHERE t.txid = ?1
-                   AND t.id = (SELECT MIN(id) FROM transactions WHERE txid = ?1)
-                 ORDER BY o.output_index",
-            )?;
-            let rows = statement.query_map([&txid], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Option<i64>>(4)?,
-                ))
-            })?;
-            let mut values = Vec::new();
-            for row in rows {
-                let (index, output_address, value, output_type, block_time) = row?;
-                values.push((index, output_address, value, output_type, block_time));
-            }
-            values
-        };
-        for (output_index, _output_address, value, output_type, block_time) in outputs {
-            if output_type == "op_return" || value <= 0 {
-                continue;
-            }
-            let Some(block_time) = block_time else {
-                continue;
-            };
-            let mut output_remaining = value;
-            let mut assigned: Vec<(i64, Option<f64>, i64, i64)> = Vec::new();
-            for slice in slices.iter_mut() {
-                if output_remaining <= 0 {
-                    break;
-                }
-                if slice.0 <= 0 {
-                    continue;
-                }
-                let take = output_remaining.min(slice.0);
-                assigned.push((take, slice.1, slice.2, slice.3));
-                slice.0 -= take;
-                output_remaining -= take;
-            }
-            let Some(target) = target_outputs.get(&output_index) else {
-                continue;
-            };
-            for (take, basis_usd, source_id, _source_timestamp) in assigned {
-                insert_lot_tx(
-                    tx,
-                    CostBasisScope::Wallet,
-                    address,
-                    Some(target.transaction_id),
-                    Some(output_index),
-                    Some(source_id),
-                    take,
-                    basis_usd,
-                    CostBasisSource::Withdrawal,
-                    block_time,
-                    0,
-                    created_at,
-                )?;
-            }
-            if output_remaining > 0 {
-                let basis_usd = latest_usd_price_tx(tx, block_time)?;
-                insert_lot_tx(
-                    tx,
-                    CostBasisScope::Wallet,
-                    address,
-                    Some(target.transaction_id),
-                    Some(output_index),
-                    None,
-                    output_remaining,
-                    basis_usd,
-                    CostBasisSource::Price,
-                    block_time,
-                    0,
-                    created_at,
-                )?;
-            }
-        }
-    }
-    Ok(())
-}
 #[derive(Debug, Clone)]
 struct OpenLot {
     sats: i64,
@@ -527,6 +437,40 @@ struct ProviderLedgerRow {
     fee_currency: Option<String>,
     match_state: MatchState,
     on_chain_txid: Option<String>,
+}
+fn load_provider_ledger_rows(
+    connection: &Connection,
+    provider_id: i64,
+) -> Result<Vec<ProviderLedgerRow>, DatabaseError> {
+    let mut statement = connection.prepare(
+        "SELECT t.id, t.timestamp, t.tx_type, t.amount_sats, t.fiat_amount,
+                t.fiat_currency, t.fee, t.fee_currency, t.match_state, t.on_chain_txid
+         FROM exchange_transactions t
+         JOIN exchange_accounts a ON a.id = t.exchange_id
+         WHERE a.provider_id = ?1
+         ORDER BY t.timestamp, t.id",
+    )?;
+    let rows = statement.query_map([provider_id], |row| {
+        Ok(ProviderLedgerRow {
+            id: row.get(0)?,
+            timestamp: row.get(1)?,
+            tx_type: ExchangeTxType::from_str(&row.get::<_, String>(2)?)
+                .unwrap_or(ExchangeTxType::Unknown),
+            amount_sats: row.get(3)?,
+            fiat_amount: row.get(4)?,
+            fiat_currency: row.get(5)?,
+            fee: row.get(6)?,
+            fee_currency: row.get(7)?,
+            match_state: MatchState::from_str(&row.get::<_, String>(8)?)
+                .unwrap_or(MatchState::Unmatched),
+            on_chain_txid: row.get(9)?,
+        })
+    })?;
+    let mut values = Vec::new();
+    for row in rows {
+        values.push(row?);
+    }
+    Ok(values)
 }
 fn apply_acquisition(
     queue: &mut VecDeque<CostBasisLot>,
@@ -618,8 +562,8 @@ fn apply_disposal(
     }
     consumed
 }
-fn provider_acquisition_basis_tx(
-    tx: &Transaction<'_>,
+fn provider_acquisition_basis(
+    connection: &Connection,
     row: &ProviderLedgerRow,
     sats: i64,
 ) -> Result<(Option<f64>, CostBasisSource), DatabaseError> {
@@ -634,7 +578,9 @@ fn provider_acquisition_basis_tx(
         .filter(|currency| !currency.is_empty());
     if let (Some(fiat_amount), Some(fiat_currency)) = (row.fiat_amount, fiat_currency) {
         if fiat_amount.is_finite() {
-            if let Some(amount_rate) = latest_fiat_rate_tx(tx, &fiat_currency, USD_SYMBOL, &date)? {
+            if let Some(amount_rate) =
+                latest_fiat_rate(connection, &fiat_currency, USD_SYMBOL, &date)?
+            {
                 let mut consideration = fiat_amount.abs() * amount_rate;
                 let mut fee_usable = true;
                 if let (Some(fee), Some(fee_currency)) = (
@@ -649,7 +595,7 @@ fn provider_acquisition_basis_tx(
                         && !matches!(fee_currency.as_str(), "BTC" | "XBT")
                     {
                         if let Some(fee_rate) =
-                            latest_fiat_rate_tx(tx, &fee_currency, USD_SYMBOL, &date)?
+                            latest_fiat_rate(connection, &fee_currency, USD_SYMBOL, &date)?
                         {
                             consideration += fee.abs() * fee_rate;
                         } else {
@@ -667,173 +613,28 @@ fn provider_acquisition_basis_tx(
         }
     }
     Ok((
-        latest_usd_price_tx(tx, row.timestamp)?,
+        latest_usd_price(connection, row.timestamp)?,
         CostBasisSource::Price,
     ))
 }
 fn is_bitcoin_fee_currency(value: &str) -> bool {
     matches!(value.trim().to_ascii_uppercase().as_str(), "BTC" | "XBT")
 }
-fn output_addresses_for_txids_tx(
-    tx: &Transaction<'_>,
-    txids: &BTreeSet<String>,
-) -> Result<BTreeSet<String>, DatabaseError> {
-    let mut addresses = BTreeSet::new();
-    let mut statement = tx.prepare(
-        "SELECT DISTINCT o.scriptpubkey_address
-         FROM transaction_outputs o
-         JOIN transactions t ON t.id = o.transaction_id
-         JOIN addresses a ON a.address = o.scriptpubkey_address
-         WHERE t.txid = ?1
-           AND o.scriptpubkey_address IS NOT NULL
-           AND o.scriptpubkey_type <> 'op_return'
-           AND o.value > 0
-           AND a.exchange_id IS NULL",
-    )?;
-    for txid in txids {
-        let rows = statement.query_map([txid], |row| row.get::<_, String>(0))?;
-        for row in rows {
-            addresses.insert(row?);
-        }
-    }
-    Ok(addresses)
-}
-/// Wallet addresses whose lots depend on a provider's ledger rows before those
-/// rows are deleted: direct withdrawal destinations and the owners of wallet
-/// rows copied from withdrawal slices. Cascading source rows would otherwise
-/// hide them from a rebuild that runs after the delete.
-pub(super) fn provider_dependent_wallet_addresses_tx(
-    tx: &Transaction<'_>,
-    provider_id: i64,
-) -> Result<BTreeSet<String>, DatabaseError> {
-    let mut addresses = BTreeSet::new();
-    {
-        let mut statement = tx.prepare(
-            "SELECT DISTINCT l.owner_key
-             FROM cost_basis_lot l
-             JOIN exchange_transactions t ON t.id = l.source_id
-             JOIN exchange_accounts a ON a.id = t.exchange_id
-             WHERE l.scope = 'wallet' AND a.provider_id = ?1",
-        )?;
-        let rows = statement.query_map([provider_id], |row| row.get::<_, String>(0))?;
-        for row in rows {
-            addresses.insert(row?);
-        }
-    }
-    let withdrawal_txids: BTreeSet<String> = {
-        let mut statement = tx.prepare(
-            "SELECT DISTINCT l.owner_key
-             FROM cost_basis_lot l
-             JOIN exchange_transactions t ON t.id = l.source_id
-             JOIN exchange_accounts a ON a.id = t.exchange_id
-             WHERE l.scope = 'withdrawal' AND a.provider_id = ?1",
-        )?;
-        let rows = statement.query_map([provider_id], |row| row.get::<_, String>(0))?;
-        let mut values = BTreeSet::new();
-        for row in rows {
-            values.insert(row?);
-        }
-        values
-    };
-    addresses.extend(output_addresses_for_txids_tx(tx, &withdrawal_txids)?);
-    Ok(addresses)
-}
-/// Delete and recompute one exchange provider's FIFO lots, its linked
-/// withdrawal slices, and the destination wallet rows sourced by them.
-pub fn replace_provider_lots_tx(
-    tx: &Transaction<'_>,
-    provider_id: i64,
-) -> Result<(), DatabaseError> {
-    let created_at = civil_time::now_epoch_seconds();
-    let owner_key = provider_id.to_string();
-    let mut old_withdrawal_txids: BTreeSet<String> = BTreeSet::new();
-    {
-        let mut statement = tx.prepare(
-            "SELECT DISTINCT l.owner_key FROM cost_basis_lot l
-             WHERE l.scope = 'withdrawal'
-               AND l.source_id IN (
-                   SELECT t.id FROM exchange_transactions t
-                   JOIN exchange_accounts a ON a.id = t.exchange_id
-                   WHERE a.provider_id = ?1
-               )",
-        )?;
-        let rows = statement.query_map([provider_id], |row| row.get::<_, String>(0))?;
-        for row in rows {
-            old_withdrawal_txids.insert(row?);
-        }
-    }
-    let mut affected_addresses: BTreeSet<String> = BTreeSet::new();
-    {
-        let mut statement = tx.prepare(
-            "SELECT DISTINCT l.owner_key FROM cost_basis_lot l
-             WHERE l.scope = 'wallet'
-               AND l.source_id IN (
-                   SELECT t.id FROM exchange_transactions t
-                   JOIN exchange_accounts a ON a.id = t.exchange_id
-                   WHERE a.provider_id = ?1
-               )",
-        )?;
-        let rows = statement.query_map([provider_id], |row| row.get::<_, String>(0))?;
-        for row in rows {
-            affected_addresses.insert(row?);
-        }
-    }
-    tx.execute(
-        "DELETE FROM cost_basis_lot WHERE scope = 'exchange' AND owner_key = ?1",
-        [&owner_key],
-    )?;
-    tx.execute(
-        "DELETE FROM cost_basis_lot
-         WHERE scope = 'withdrawal'
-           AND source_id IN (
-               SELECT t.id FROM exchange_transactions t
-               JOIN exchange_accounts a ON a.id = t.exchange_id
-               WHERE a.provider_id = ?1
-           )",
-        [provider_id],
-    )?;
-    let ledger_rows: Vec<ProviderLedgerRow> = {
-        let mut statement = tx.prepare(
-            "SELECT t.id, t.timestamp, t.tx_type, t.amount_sats, t.fiat_amount,
-                    t.fiat_currency, t.fee, t.fee_currency, t.match_state, t.on_chain_txid
-             FROM exchange_transactions t
-             JOIN exchange_accounts a ON a.id = t.exchange_id
-             WHERE a.provider_id = ?1
-             ORDER BY t.timestamp, t.id",
-        )?;
-        let rows = statement.query_map([provider_id], |row| {
-            Ok(ProviderLedgerRow {
-                id: row.get(0)?,
-                timestamp: row.get(1)?,
-                tx_type: ExchangeTxType::from_str(&row.get::<_, String>(2)?)
-                    .unwrap_or(ExchangeTxType::Unknown),
-                amount_sats: row.get(3)?,
-                fiat_amount: row.get(4)?,
-                fiat_currency: row.get(5)?,
-                fee: row.get(6)?,
-                fee_currency: row.get(7)?,
-                match_state: MatchState::from_str(&row.get::<_, String>(8)?)
-                    .unwrap_or(MatchState::Unmatched),
-                on_chain_txid: row.get(9)?,
-            })
-        })?;
-        let mut values = Vec::new();
-        for row in rows {
-            values.push(row?);
-        }
-        values
-    };
+fn compute_provider_lots(
+    connection: &Connection,
+    ledger_rows: &[ProviderLedgerRow],
+) -> Result<(Vec<OpenLot>, Vec<WithdrawalLot>), DatabaseError> {
     let mut queue: VecDeque<CostBasisLot> = VecDeque::new();
     let mut meta: VecDeque<OpenLot> = VecDeque::new();
     let mut withdrawal_seq: BTreeMap<String, i64> = BTreeMap::new();
-    let mut new_withdrawal_txids: BTreeSet<String> = BTreeSet::new();
-    for row in &ledger_rows {
+    let mut withdrawals = Vec::new();
+    for row in ledger_rows {
         let abs_amount = row.amount_sats.saturating_abs();
         match row.tx_type {
             ExchangeTxType::Buy | ExchangeTxType::Reward | ExchangeTxType::Deposit => {
                 if abs_amount > 0 {
                     let (basis_usd, source_kind) =
-                        provider_acquisition_basis_tx(tx, row, abs_amount)?;
+                        provider_acquisition_basis(connection, row, abs_amount)?;
                     let source_id = match source_kind {
                         CostBasisSource::Fiat => Some(row.id),
                         _ => None,
@@ -851,7 +652,7 @@ pub fn replace_provider_lots_tx(
             }
             ExchangeTxType::Sell | ExchangeTxType::Withdrawal => {
                 if abs_amount > 0 {
-                    let disposal_basis = latest_usd_price_tx(tx, row.timestamp)?;
+                    let disposal_basis = latest_usd_price(connection, row.timestamp)?;
                     let consumed = apply_disposal(
                         &mut queue,
                         &mut meta,
@@ -871,24 +672,17 @@ pub fn replace_provider_lots_tx(
                         {
                             let mut seq = *withdrawal_seq.get(destination).unwrap_or(&0);
                             for slice in consumed.iter().filter(|slice| slice.sats > 0) {
-                                insert_lot_tx(
-                                    tx,
-                                    CostBasisScope::Withdrawal,
-                                    destination,
-                                    None,
-                                    None,
-                                    Some(row.id),
-                                    slice.sats,
-                                    slice.basis,
-                                    CostBasisSource::Withdrawal,
-                                    row.timestamp,
+                                withdrawals.push(WithdrawalLot {
+                                    owner_key: destination.to_string(),
+                                    source_id: row.id,
+                                    sats: slice.sats,
+                                    basis_usd: slice.basis,
                                     seq,
-                                    created_at,
-                                )?;
+                                    order: 0,
+                                });
                                 seq += 1;
                             }
                             withdrawal_seq.insert(destination.to_string(), seq);
-                            new_withdrawal_txids.insert(destination.to_string());
                         }
                     }
                 }
@@ -896,7 +690,8 @@ pub fn replace_provider_lots_tx(
             ExchangeTxType::Unknown => {
                 if row.amount_sats > 0 {
                     let sats = row.amount_sats;
-                    let (basis_usd, source_kind) = provider_acquisition_basis_tx(tx, row, sats)?;
+                    let (basis_usd, source_kind) =
+                        provider_acquisition_basis(connection, row, sats)?;
                     let source_id = match source_kind {
                         CostBasisSource::Fiat => Some(row.id),
                         _ => None,
@@ -911,7 +706,7 @@ pub fn replace_provider_lots_tx(
                         row.timestamp,
                     );
                 } else if row.amount_sats < 0 {
-                    let disposal_basis = latest_usd_price_tx(tx, row.timestamp)?;
+                    let disposal_basis = latest_usd_price(connection, row.timestamp)?;
                     apply_disposal(
                         &mut queue,
                         &mut meta,
@@ -927,7 +722,7 @@ pub fn replace_provider_lots_tx(
             if fee.is_finite() && fee > 0.0 && is_bitcoin_fee_currency(fee_currency) {
                 let fee_sats = fee.round() as i64;
                 if fee_sats > 0 {
-                    let disposal_basis = latest_usd_price_tx(tx, row.timestamp)?;
+                    let disposal_basis = latest_usd_price(connection, row.timestamp)?;
                     apply_disposal(
                         &mut queue,
                         &mut meta,
@@ -940,89 +735,115 @@ pub fn replace_provider_lots_tx(
             }
         }
     }
-    for lot in &meta {
-        if lot.sats == 0 {
-            continue;
-        }
-        insert_lot_tx(
-            tx,
-            CostBasisScope::Exchange,
-            &owner_key,
-            None,
-            None,
-            lot.source_id,
-            lot.sats,
-            lot.basis_usd,
-            lot.source_kind,
-            lot.source_timestamp,
-            0,
-            created_at,
-        )?;
-    }
-    let mut all_destination_txids = old_withdrawal_txids;
-    all_destination_txids.extend(new_withdrawal_txids);
-    let destination_addresses = output_addresses_for_txids_tx(tx, &all_destination_txids)?;
-    affected_addresses.extend(destination_addresses);
-    for address in affected_addresses {
-        replace_wallet_lots_tx(tx, &address)?;
-    }
-    Ok(())
+    let exchange_lots = meta.into_iter().filter(|lot| lot.sats != 0).collect();
+    Ok((exchange_lots, withdrawals))
 }
-/// Reprice wallet `price` lots in `[from_time, to_time]` from stored USD
-/// closes, then rebuild every provider with a ledger row at or before
-/// `to_time` so linked withdrawal allocations follow changed acquisition
-/// prices.
-pub fn refresh_lots_for_timestamps_tx(
-    tx: &Transaction<'_>,
-    from_time: i64,
-    to_time: i64,
-) -> Result<u64, DatabaseError> {
-    if from_time > to_time {
-        return Ok(0);
+fn compute_wallet_lots(
+    connection: &Connection,
+    address: &str,
+    withdrawals: &BTreeMap<String, Vec<WithdrawalLot>>,
+) -> Result<Vec<CostBasisLotRow>, DatabaseError> {
+    let unspent = query_unspent_outputs(connection, AddressScopeFilter::All, Some(address))?;
+    if unspent.is_empty() {
+        return Ok(Vec::new());
     }
-    let stale_rows: Vec<(i64, i64)> = {
-        let mut statement = tx.prepare(
-            "SELECT id, source_timestamp FROM cost_basis_lot
-             WHERE scope = 'wallet' AND source_kind = 'price'
-               AND source_timestamp >= ?1 AND source_timestamp <= ?2",
-        )?;
-        let rows = statement.query_map(params![from_time, to_time], |row| {
-            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
-        })?;
-        let mut values = Vec::new();
-        for row in rows {
-            values.push(row?);
+    let mut targets: BTreeMap<String, BTreeMap<i64, &UnspentOutput>> = BTreeMap::new();
+    for output in &unspent {
+        targets
+            .entry(output.txid.clone())
+            .or_default()
+            .insert(output.output_index, output);
+    }
+    let mut rows = Vec::new();
+    for (txid, target_outputs) in targets {
+        let mut slices: Vec<(i64, Option<f64>, i64)> = withdrawals
+            .get(&txid)
+            .map(|lots| {
+                lots.iter()
+                    .filter(|lot| lot.sats > 0)
+                    .map(|lot| (lot.sats, lot.basis_usd, lot.source_id))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let outputs = {
+            let mut statement = connection.prepare(
+                "SELECT o.output_index, o.scriptpubkey_address, o.value,
+                        o.scriptpubkey_type, t.block_time
+                 FROM transaction_outputs o
+                 JOIN transactions t ON t.id = o.transaction_id
+                 WHERE t.txid = ?1
+                   AND t.id = (SELECT MIN(id) FROM transactions WHERE txid = ?1)
+                 ORDER BY o.output_index",
+            )?;
+            let rows = statement.query_map([&txid], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Option<i64>>(4)?,
+                ))
+            })?;
+            let mut values = Vec::new();
+            for row in rows {
+                values.push(row?);
+            }
+            values
+        };
+        for (output_index, _output_address, value, output_type, block_time) in outputs {
+            if output_type == "op_return" || value <= 0 {
+                continue;
+            }
+            let Some(block_time) = block_time else {
+                continue;
+            };
+            let mut output_remaining = value;
+            let mut assigned: Vec<(i64, Option<f64>, i64)> = Vec::new();
+            for slice in slices.iter_mut() {
+                if output_remaining <= 0 {
+                    break;
+                }
+                if slice.0 <= 0 {
+                    continue;
+                }
+                let take = output_remaining.min(slice.0);
+                assigned.push((take, slice.1, slice.2));
+                slice.0 -= take;
+                output_remaining -= take;
+            }
+            let Some(target) = target_outputs.get(&output_index) else {
+                continue;
+            };
+            for (take, basis_usd, source_id) in assigned {
+                rows.push(CostBasisLotRow {
+                    scope: CostBasisScope::Wallet,
+                    owner_key: address.to_string(),
+                    transaction_id: Some(target.transaction_id),
+                    output_index: Some(output_index),
+                    source_id: Some(source_id),
+                    sats: take,
+                    basis_usd,
+                    source_kind: CostBasisSource::Withdrawal,
+                    source_timestamp: block_time,
+                });
+            }
+            if output_remaining > 0 {
+                let basis_usd = latest_usd_price(connection, block_time)?;
+                rows.push(CostBasisLotRow {
+                    scope: CostBasisScope::Wallet,
+                    owner_key: address.to_string(),
+                    transaction_id: Some(target.transaction_id),
+                    output_index: Some(output_index),
+                    source_id: None,
+                    sats: output_remaining,
+                    basis_usd,
+                    source_kind: CostBasisSource::Price,
+                    source_timestamp: block_time,
+                });
+            }
         }
-        values
-    };
-    let mut updated = 0_u64;
-    for (id, source_timestamp) in stale_rows {
-        let basis_usd = latest_usd_price_tx(tx, source_timestamp)?;
-        tx.execute(
-            "UPDATE cost_basis_lot SET basis_usd = ?2 WHERE id = ?1",
-            params![id, basis_usd],
-        )?;
-        updated += 1;
     }
-    let provider_ids: Vec<i64> = {
-        let mut statement = tx.prepare(
-            "SELECT DISTINCT a.provider_id
-             FROM exchange_transactions t
-             JOIN exchange_accounts a ON a.id = t.exchange_id
-             WHERE a.provider_id IS NOT NULL AND t.timestamp <= ?1
-             ORDER BY a.provider_id",
-        )?;
-        let rows = statement.query_map([to_time], |row| row.get::<_, i64>(0))?;
-        let mut values = Vec::new();
-        for row in rows {
-            values.push(row?);
-        }
-        values
-    };
-    for provider_id in provider_ids {
-        replace_provider_lots_tx(tx, provider_id)?;
-    }
-    Ok(updated)
+    Ok(rows)
 }
 #[cfg(test)]
 mod tests {
@@ -1036,7 +857,6 @@ mod tests {
     use crate::domain::exchange::{OnChainLink, OnChainLinkSource};
     use crate::domain::price::Price;
     use crate::domain::transaction::{TransactionOutput, TransactionRecord, TransactionStatus};
-    use rusqlite::TransactionBehavior;
     use std::collections::BTreeMap;
     const ADDRESS: &str = "bc1qcostbasis";
     fn database_with_address(address: &str) -> Database {
@@ -1120,25 +940,26 @@ mod tests {
             .execute(
                 "INSERT INTO exchange_transactions (
                     id, exchange_id, fingerprint, timestamp, tx_type, amount_sats,
-                    currency, raw_data, match_state, created_at, updated_at
+                    currency, raw_data, match_state, on_chain_txid, created_at, updated_at
                  ) VALUES
-                    (1, ?1, 'f', 100, 'withdrawal', -100, 'BTC', '{}', 'unmatched', 1, 1)",
+                    (1, ?1, 'buy', 100, 'buy', 200, 'BTC', '{}', 'unmatched', NULL, 1, 1),
+                    (2, ?1, 'withdrawal', 100, 'withdrawal', -50, 'BTC', '{}',
+                     'hash_match', 'tx-dest', 1, 1)",
                 [account.id],
             )
             .unwrap(); // allow-unwrap: test setup.
         connection
             .execute_batch(
-                "INSERT INTO transactions (
+                "INSERT INTO historical_prices (close_time, close, symbol)
+                 VALUES (100, 10.0, 'USD');
+                 INSERT INTO transactions (
                     id, address, txid, version, locktime, size, weight, fee,
                     confirmed, block_time
                  ) VALUES (1, 'bc1qcostbasis', 'tx-wallet', 2, 0, 100, 400, 1000, 1, 100);
-                 INSERT INTO cost_basis_lot (
-                    scope, owner_key, transaction_id, output_index, source_id, sats,
-                    basis_usd, source_kind, source_timestamp, seq, created_at
-                 ) VALUES
-                    ('wallet', 'bc1qcostbasis', 1, 0, NULL, 100, 10.0, 'price', 100, 0, 1),
-                    ('exchange', '1', NULL, NULL, NULL, 200, 20.0, 'price', 100, 0, 1),
-                    ('withdrawal', 'tx-dest', NULL, NULL, 1, 50, 10.0, 'withdrawal', 100, 0, 1);",
+                 INSERT INTO transaction_outputs (
+                    transaction_id, output_index, scriptpubkey, scriptpubkey_asm,
+                    scriptpubkey_type, scriptpubkey_address, value
+                 ) VALUES (1, 0, '0014abcd', 'asm', 'v0_p2wpkh', 'bc1qcostbasis', 100);",
             )
             .unwrap(); // allow-unwrap: test setup.
         connection
@@ -1182,7 +1003,7 @@ mod tests {
         assert_eq!(exchanges[0].owner_key, "1");
     }
     #[test]
-    fn replace_provider_lots_processes_fifo_and_short_lots() {
+    fn provider_lots_compute_fifo_and_short_lots() {
         let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
         address_repository::insert_address(
             &database,
@@ -1235,15 +1056,14 @@ mod tests {
         assert_eq!(lots.len(), 1);
         assert_eq!(lots[0].sats, 100_000_000);
         assert!((lots[0].basis_usd.unwrap() - 30_000.0).abs() < 1e-9); // allow-unwrap: test setup.
-        let mut connection = database.connection().unwrap(); // allow-unwrap: test setup.
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .unwrap(); // allow-unwrap: test setup.
-        let stale = refresh_lots_for_timestamps_tx(&transaction, 0, i64::MAX).unwrap(); // allow-unwrap: test setup.
-        assert_eq!(stale, 0);
-        transaction.commit().unwrap(); // allow-unwrap: test setup.
-        drop(connection);
-        assert_eq!(count(&database, "SELECT COUNT(*) FROM cost_basis_lot"), 1);
+        assert_eq!(
+            count(
+                &database,
+                "SELECT COUNT(*) FROM sqlite_master
+                 WHERE type = 'table' AND name = 'cost_basis_lot'"
+            ),
+            0
+        );
     }
     #[test]
     fn latest_price_at_or_before_reads_the_newest_close() {
@@ -1363,7 +1183,7 @@ mod tests {
         assert_eq!(price_close(&database, "bc1qprice"), None);
     }
     #[test]
-    fn fiat_rate_edits_reprice_provider_lots_in_the_same_write() {
+    fn fiat_rate_edits_reprice_provider_lots_on_read() {
         let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
         address_repository::insert_address(
             &database,
@@ -1538,11 +1358,6 @@ mod tests {
             .unwrap(); // allow-unwrap: test setup.
         assert_eq!(exchange.sats, 75_000_000);
         assert!((exchange.basis_usd.unwrap() - 20_000.0).abs() < 1e-9); // allow-unwrap: test setup.
-        let withdrawals = count(
-            &database,
-            "SELECT COUNT(*) FROM cost_basis_lot WHERE scope = 'withdrawal'",
-        );
-        assert_eq!(withdrawals, 1);
         exchange_repository::delete_accounts(&database, &[account.id]).unwrap(); // allow-unwrap: test setup.
         let after_delete = load_lots(
             &database,
@@ -1563,13 +1378,6 @@ mod tests {
         assert_eq!(wallet.source_kind, CostBasisSource::Price);
         assert_eq!(wallet.source_id, None);
         assert!((wallet.basis_usd.unwrap() - 25_000.0).abs() < 1e-9); // allow-unwrap: test setup.
-        assert_eq!(
-            count(
-                &database,
-                "SELECT COUNT(*) FROM cost_basis_lot WHERE scope = 'withdrawal'"
-            ),
-            0
-        );
     }
     fn withdrawal_id(database: &Database) -> i64 {
         database
