@@ -835,7 +835,7 @@ mod tests {
         stamp(&connection, 22);
         connection
             .execute(
-                "INSERT INTO setting (key, value) VALUES ('theme', 'forest')",
+                "INSERT INTO setting (key, value) VALUES ('theme', 'sumi')",
                 [],
             )
             .unwrap(); // allow-unwrap: test setup.
@@ -859,7 +859,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap(); // allow-unwrap: test setup.
-        assert_eq!(theme, "forest");
+        assert_eq!(theme, "sumi");
         let description: String = connection
             .query_row(
                 "SELECT description FROM addresses WHERE address = 'bc1qupgrade'",

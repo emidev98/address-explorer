@@ -31,9 +31,9 @@ pub const INVERSE_ON_SURFACE: &str = "var(--md-sys-color-inverse-on-surface)";
 /// these tokens through the computed document style because canvas text does
 /// not inherit the document font.
 pub const FONT_FAMILY: &str = "var(--font-sans)";
-/// Heading face for chart titles (serif in Aurum and Sumi).
+/// Heading face for chart titles (serif in Sumi only).
 pub const FONT_HEADING: &str = "var(--font-heading)";
-/// Numeric face for axis labels (monospace in Sumi).
+/// Numeric face for axis labels (monospace in Sumi and Orange).
 pub const FONT_NUMERIC: &str = "var(--font-numeric)";
 /// Token for one `--md-sys-color-*` role at a fixed opacity, for area fills
 /// and soft backgrounds the canvas cannot express through CSS. `role` is the

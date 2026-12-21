@@ -308,7 +308,7 @@ mod tests {
     fn theme_preference_round_trips() {
         let database = Database::open_in_memory().unwrap();
         let saved = ThemePreference {
-            palette: ThemePalette::Forest,
+            palette: ThemePalette::Sumi,
             mode: ThemeMode::Dark,
         };
         save(&database, &saved).unwrap();
@@ -571,7 +571,14 @@ mod tests {
     }
     #[test]
     fn removed_stored_values_fall_back_to_defaults() {
-        for palette in ["orchid", "graphite-lime", "sunset", "ledger"] {
+        for palette in [
+            "orchid",
+            "graphite-lime",
+            "sunset",
+            "ledger",
+            "aurum",
+            "forest",
+        ] {
             let database = Database::open_in_memory().unwrap();
             database
                 .connection()
@@ -582,6 +589,35 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(load(&database).unwrap(), ThemePreference::default());
+        }
+    }
+    #[test]
+    fn retired_theme_values_load_as_ocean_without_rewriting_storage() {
+        for palette in ["aurum", "forest"] {
+            let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+            database
+                .connection()
+                .unwrap() // allow-unwrap: test setup.
+                .execute(
+                    "INSERT INTO setting (key, value) VALUES ('theme', ?1), ('mode', 'light')",
+                    [palette],
+                )
+                .unwrap(); // allow-unwrap: test setup.
+            assert_eq!(
+                load(&database).unwrap(), // allow-unwrap: test setup.
+                ThemePreference {
+                    palette: ThemePalette::Ocean,
+                    mode: ThemeMode::Light,
+                },
+            );
+            let stored: String = database
+                .connection()
+                .unwrap() // allow-unwrap: test setup.
+                .query_row("SELECT value FROM setting WHERE key = 'theme'", [], |row| {
+                    row.get(0)
+                })
+                .unwrap(); // allow-unwrap: test setup.
+            assert_eq!(stored, palette);
         }
     }
     #[test]

@@ -100,10 +100,10 @@ mod tests {
     #[test]
     fn attribute_script_sets_palette_and_mode() {
         let script = attribute_script(ThemePreference {
-            palette: ThemePalette::Forest,
+            palette: ThemePalette::Sumi,
             mode: ThemeMode::Dark,
         });
-        assert!(script.contains("dataset.theme = 'forest'"));
+        assert!(script.contains("dataset.theme = 'sumi'"));
         assert!(script.contains("dataset.mode = 'dark'"));
     }
     #[test]

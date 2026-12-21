@@ -11,25 +11,15 @@ use serde::{Deserialize, Serialize};
 pub enum ThemePalette {
     #[default]
     Ocean,
-    Forest,
-    Aurum,
     Sumi,
     Orange,
 }
 impl ThemePalette {
-    pub const ALL: [Self; 5] = [
-        Self::Ocean,
-        Self::Forest,
-        Self::Aurum,
-        Self::Sumi,
-        Self::Orange,
-    ];
+    pub const ALL: [Self; 3] = [Self::Ocean, Self::Sumi, Self::Orange];
     /// Stable value used in SQLite and in `data-theme`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Ocean => "ocean",
-            Self::Forest => "forest",
-            Self::Aurum => "aurum",
             Self::Sumi => "sumi",
             Self::Orange => "orange",
         }
@@ -38,8 +28,6 @@ impl ThemePalette {
     pub const fn label(self) -> &'static str {
         match self {
             Self::Ocean => "Ocean",
-            Self::Forest => "Forest",
-            Self::Aurum => "Aurum",
             Self::Sumi => "Sumi",
             Self::Orange => "Orange",
         }
@@ -112,11 +100,13 @@ mod tests {
         assert_eq!(ThemePalette::from_value("graphite-lime"), None);
         assert_eq!(ThemePalette::from_value("sunset"), None);
         assert_eq!(ThemePalette::from_value("ledger"), None);
+        assert_eq!(ThemePalette::from_value("forest"), None);
+        assert_eq!(ThemePalette::from_value("aurum"), None);
     }
     #[test]
-    fn five_palettes_are_available() {
-        assert_eq!(ThemePalette::ALL.len(), 5);
-        assert_eq!(ThemePalette::Aurum.as_str(), "aurum");
+    fn three_palettes_are_available() {
+        assert_eq!(ThemePalette::ALL.len(), 3);
+        assert_eq!(ThemePalette::Ocean.as_str(), "ocean");
         assert_eq!(ThemePalette::Sumi.as_str(), "sumi");
         assert_eq!(ThemePalette::Orange.as_str(), "orange");
     }

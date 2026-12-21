@@ -106,7 +106,7 @@ mod remote_forward_tests {
                 "/api/settings/theme",
                 get(|| async {
                     Json(ThemePreference {
-                        palette: ThemePalette::Forest,
+                        palette: ThemePalette::Sumi,
                         mode: ThemeMode::Light,
                     })
                 }),
@@ -142,7 +142,7 @@ mod remote_forward_tests {
         let theme = crate::api::settings::get_theme_api()
             .await
             .expect("remote theme");
-        assert_eq!(theme.palette, ThemePalette::Forest);
+        assert_eq!(theme.palette, ThemePalette::Sumi);
         assert_eq!(theme.mode, ThemeMode::Light);
 
         let validated = crate::api::addresses::validate_address_api("abc".to_string())

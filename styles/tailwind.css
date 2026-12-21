@@ -47,8 +47,8 @@
   --font-sans:
     "Roboto", "Roboto Flex", "Segoe UI", system-ui, -apple-system,
     BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-  /* Themes may override the heading and numeric faces; the defaults keep the
-     existing palettes on the Roboto stack. */
+  /* The default Ocean palette uses the Roboto stack; Sumi and Orange override
+     the heading and numeric faces in the per-theme rules below. */
   --font-heading: var(--font-sans);
   --font-numeric: var(--font-sans);
   --font-mono:
@@ -251,20 +251,10 @@
    Per-theme type and shape identity
 
    These rules are deliberately unlayered: they override the variables emitted
-   by `@theme static` above. Existing palettes keep the default Roboto stack;
-   the themed palettes use the bundled Inter/Fraunces/IBM Plex Mono faces.
+   by `@theme static` above. Ocean keeps the default Roboto stack; Sumi and
+   Orange use the bundled Inter and IBM Plex Mono faces, and Sumi uses Fraunces
+   for headings.
    ========================================================================== */
-
-:root[data-theme="aurum"] {
-  --font-sans:
-    "Inter", "Roboto", "Segoe UI", system-ui, -apple-system,
-    BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif;
-  --font-heading: "Fraunces", Georgia, "Times New Roman", serif;
-  --font-numeric:
-    "Inter", "Roboto", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --radius-md3-md: 0.875rem;
-  --radius-md3-lg: 1.125rem;
-}
 
 :root[data-theme="sumi"] {
   --font-sans:
@@ -1859,14 +1849,6 @@
 
   .md3-theme-swatch-ocean {
     background-image: linear-gradient(135deg, #2457a7 0 50%, #a8c7ff 50% 100%);
-  }
-
-  .md3-theme-swatch-forest {
-    background-image: linear-gradient(135deg, #2f6654 0 50%, #9fd5bf 50% 100%);
-  }
-
-  .md3-theme-swatch-aurum {
-    background-image: linear-gradient(135deg, #815512 0 50%, #f7bc70 50% 100%);
   }
 
   .md3-theme-swatch-sumi {
