@@ -11,6 +11,7 @@ mod components;
 mod data;
 mod domain;
 mod navigation;
+mod request_activity;
 mod screens;
 #[cfg(feature = "server")]
 mod security;

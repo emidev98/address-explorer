@@ -55,11 +55,13 @@ where
     }
     let base_url = crate::backend::remote_base_url()
         .ok_or_else(|| ServerFnError::new("No remote backend URL is configured."))?;
+    let _activity = crate::request_activity::begin_remote(method.as_str(), path);
     call_at(&base_url, method, path, query, body, timeout).await
 }
 
 /// Health check against an explicit base URL. Used by Settings and startup.
 pub async fn health_at(base_url: &str) -> Result<Health, ServerFnError> {
+    let _activity = crate::request_activity::begin_remote("GET", "/api/health");
     call_at(
         base_url,
         Method::GET,

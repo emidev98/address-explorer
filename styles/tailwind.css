@@ -500,6 +500,72 @@
     margin-inline: auto;
   }
 
+  /* Fixed top request-progress overlay: out of layout flow so it never shifts
+     the shell in any navigation presentation. */
+  .md3-request-loader {
+    position: fixed;
+    top: 0;
+    right: 0;
+    left: 0;
+    z-index: 80;
+    height: 0.25rem;
+    overflow: hidden;
+    pointer-events: none;
+    background-color: color-mix(
+      in srgb,
+      var(--md-sys-color-primary) 18%,
+      transparent
+    );
+  }
+
+  .md3-request-loader-fill {
+    height: 100%;
+    background-color: var(--md-sys-color-primary);
+    transition: width 120ms linear;
+  }
+
+  .md3-request-loader-indeterminate {
+    width: 35%;
+    height: 100%;
+    background-color: var(--md-sys-color-primary);
+    animation: md3-request-loader-sweep 1.1s
+      var(--md-sys-motion-easing-standard) infinite;
+  }
+
+  .md3-request-loader-completing {
+    animation: md3-request-loader-fade 120ms linear forwards;
+  }
+
+  @keyframes md3-request-loader-sweep {
+    from {
+      transform: translateX(-100%);
+    }
+    to {
+      transform: translateX(286%);
+    }
+  }
+
+  @keyframes md3-request-loader-fade {
+    from {
+      opacity: 1;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .md3-request-loader-indeterminate {
+      width: 40%;
+      animation: none;
+      transform: translateX(75%);
+    }
+
+    .md3-request-loader-completing {
+      animation: none;
+    }
+  }
+
   /* ------------------------------------------------------------------
      Navigation shell
      The top app bar and side panel are both rendered so only CSS decides
