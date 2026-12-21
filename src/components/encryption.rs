@@ -289,6 +289,7 @@ fn UnlockScreen(on_refresh: EventHandler<()>) -> Element {
                     }
                 }
                 div { class: "md3-chip-group",
+                    style: "justify-content: space-between;",
                     button {
                         r#type: "button",
                         class: "md3-button-filled",
