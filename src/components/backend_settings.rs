@@ -80,7 +80,7 @@ pub fn BackendSettingsSection(#[props(default)] in_dialog: bool) -> Element {
     let insecure_http = remote_selected && backend::uses_insecure_remote_http(url().trim());
 
     rsx! {
-        section { class: if in_dialog { "md3-settings-section md3-settings-section-dialog" } else { "md3-settings-section md3-settings-span" },
+        section { class: if in_dialog { "md3-settings-section md3-settings-section-dialog" } else { "md3-settings-section" },
             div {
                 if !in_dialog {
                     h3 { class: "text-title-medium leading-title-medium text-on-surface",

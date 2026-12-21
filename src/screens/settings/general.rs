@@ -94,9 +94,11 @@ pub fn SettingsGeneral() -> Element {
                     }
                 }
             }
-            BackendSettingsSection {}
+            div { class: "md3-settings-pair",
+                BackendSettingsSection {}
+                section { class: "md3-settings-section", EncryptionSettings {} }
+            }
             DataSettingsSection {}
-            section { class: "md3-settings-section md3-settings-span", EncryptionSettings {} }
             SecuritySettingsSection {}
         }
     }

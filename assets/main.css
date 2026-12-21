@@ -1659,7 +1659,7 @@ select.md3-input option {
 /* The settings cards share one two-column grid that collapses to a single
    column when two readable columns no longer fit. A card marked
    .md3-settings-span spans every column; paired content inside one card uses
-   a nested .md3-settings-grid. */
+   a nested .md3-settings-grid, while paired cards use .md3-settings-pair. */
 .md3-settings-grid {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1675,6 +1675,26 @@ select.md3-input option {
 /* A card that stands on its own spans every column so the paired cards keep
    their row. */
 .md3-settings-span {
+    grid-column: 1 / -1;
+}
+
+/* Backend and Database encryption share one row from the tablet breakpoint;
+   below it they stack full width. If the Backend section is unavailable, the
+   remaining encryption card fills the row. */
+.md3-settings-pair {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+}
+
+@media (min-width: 48rem) {
+    .md3-settings-pair {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.md3-settings-pair > :only-child {
     grid-column: 1 / -1;
 }
 
