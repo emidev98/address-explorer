@@ -32,6 +32,7 @@ pub async fn dispatch(
     db: &mut BrowserDatabase,
     endpoint: &str,
     payload: Value,
+    _progress: application::ProgressReporter,
 ) -> Result<Value, String> {
     let database = &db.database;
     match endpoint {
