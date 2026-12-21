@@ -254,6 +254,18 @@ where
     pub fn clear(&mut self) {
         self.selected.write().clear();
     }
+    /// Update selection after a delete: failures keep it, bulk successes
+    /// clear it, and row deletes drop only their targets.
+    pub fn finish_delete(&mut self, succeeded: bool, bulk: bool, targets: &[T]) {
+        if !succeeded {
+            return;
+        }
+        if bulk {
+            self.clear();
+        } else {
+            self.set_many(targets, false);
+        }
+    }
 }
 /// Select-all checkbox plus the bulk-action header cell of a table.
 ///

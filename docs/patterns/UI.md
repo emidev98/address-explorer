@@ -87,8 +87,10 @@ and propagation stop.
 **Applies to:** `src/screens/**`
 **Rule:** A table **MUST** use `use_table_state`, `DEFAULT_PAGE_SIZE`,
 `SortableHeader`, optional `use_table_selection` with `TableSelectionHeader` and
-`TableSelectionCell`, and `TablePagination`. Sort or filter changes **MUST** reset
-the page and clear selection.
+`TableSelectionCell`, and `TablePagination`. Selection **MUST** persist across
+table page changes and be included in bulk actions even when selected on another
+page. Sort or filter changes **MUST** reset the page and clear selection;
+successful bulk actions clear it.
 **Why:** The shared state keeps pagination, sorting, and bulk actions consistent.
 **Canonical:** `src/screens/historical_prices.rs:88-98,328-488`.
 **Reject when:** a local pagination bar, sort header, select-all checkbox, or

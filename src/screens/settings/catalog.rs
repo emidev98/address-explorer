@@ -37,6 +37,7 @@ struct DeleteRequest {
     title: String,
     ids: Vec<i64>,
     preview: CatalogDeletePreview,
+    bulk: bool,
 }
 #[component]
 fn CatalogSettingsPage(kind: CatalogKind) -> Element {
@@ -116,6 +117,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
             perform_delete(
                 kind,
                 request.ids,
+                request.bulk,
                 toast,
                 list,
                 categories,
@@ -162,6 +164,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                     start_delete(
                                         kind,
                                         ids,
+                                        true,
                                         title,
                                         confirm_destructive,
                                         toast,
@@ -314,6 +317,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                                             start_delete(
                                                                 kind,
                                                                 ids,
+                                                                false,
                                                                 title.clone(),
                                                                 confirm_destructive,
                                                                 toast,
@@ -369,7 +373,6 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                 total,
                 on_page: move |next| {
                     table.page.set(next);
-                    selection.clear();
                 },
             }
         }
@@ -507,6 +510,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
 fn start_delete(
     kind: CatalogKind,
     ids: Vec<i64>,
+    bulk: bool,
     title: String,
     confirm_destructive: bool,
     mut toast: Toast,
@@ -524,11 +528,13 @@ fn start_delete(
                         title,
                         ids,
                         preview,
+                        bulk,
                     }));
                 } else {
                     perform_delete(
                         kind,
                         ids,
+                        bulk,
                         toast,
                         list,
                         categories,
@@ -546,6 +552,7 @@ fn start_delete(
 fn perform_delete(
     kind: CatalogKind,
     ids: Vec<i64>,
+    bulk: bool,
     mut toast: Toast,
     mut list: Resource<Result<CatalogTypePage, String>>,
     mut categories: Resource<Result<Vec<CatalogCategory>, String>>,
@@ -559,7 +566,7 @@ fn perform_delete(
             Ok(CatalogDeleteOutcome::Deleted(summary)) => {
                 toast.success(catalog_delete_summary_message(kind, &summary));
                 delete_request.set(None);
-                selection.clear();
+                selection.finish_delete(true, bulk, &ids);
                 list.restart();
                 categories.restart();
             }
@@ -568,6 +575,7 @@ fn perform_delete(
                     title: "Confirm deletion".to_string(),
                     ids,
                     preview: *preview,
+                    bulk,
                 }));
             }
             Err(error) => toast.error(format!("Could not delete: {error}")),
