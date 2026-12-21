@@ -10,12 +10,13 @@ use super::*;
 /// business day's rate); days before the first available rate are skipped.
 /// Existing `(symbol, close_time)` rows are left untouched, so re-running a
 /// sync only fills gaps.
-pub async fn sync_prices_bulk(
+pub(crate) async fn sync_prices_bulk(
     database: &Database,
     symbol: &str,
     from_time: i64,
     to_time: i64,
     fetch_fx_series: &FetchSeriesFn<'_>,
+    progress: ProgressReporter,
 ) -> Result<BulkSyncSummary, PriceServiceError> {
     let symbol = normalize_symbol(symbol)?;
     if symbol == USD_SYMBOL {
@@ -50,9 +51,12 @@ pub async fn sync_prices_bulk(
         stored: 0,
         skipped: 0,
     };
+    let mut stage = StageProgress::new(&progress, Some(source_rows));
     if source.is_empty() {
+        stage.complete();
         return Ok(summary);
     }
+    stage.waiting();
     let mut rates = fetch_fx_series(
         civil_time::format_date(from_time),
         civil_time::format_date(to_time),
@@ -65,16 +69,25 @@ pub async fn sync_prices_bulk(
         let index = rates.partition_point(|(date, _)| date.as_str() <= day.as_str());
         let Some(rate) = index.checked_sub(1).map(|last| rates[last].1) else {
             summary.skipped += 1;
+            stage.processed_one();
             continue;
         };
-        let close = validate_price_value(row.close * rate, &symbol, "Frankfurter USD rate")?;
+        let close = match validate_price_value(row.close * rate, &symbol, "Frankfurter USD rate") {
+            Ok(close) => close,
+            Err(error) => {
+                stage.processed_one();
+                return Err(error.into());
+            }
+        };
         prices.push(Price {
             symbol: symbol.clone(),
             close_time: row.close_time,
             close,
         });
+        stage.processed_one();
     }
     summary.stored = price_repository::store_prices_bulk(database, &prices)?;
+    stage.complete();
     Ok(summary)
 }
 /// Ensure the stored USD price history also exists in `symbol`.
@@ -87,10 +100,11 @@ pub async fn sync_prices_bulk(
 /// Network and rate-source failures are reported through the summary warning
 /// instead of failing the caller: the preference is already saved and the
 /// operation can be retried later.
-pub async fn ensure_currency_history(
+pub(crate) async fn ensure_currency_history(
     database: &Database,
     symbol: &str,
     fetch_fx_series: &FetchSeriesFn<'_>,
+    progress: ProgressReporter,
 ) -> Result<CurrencyHistorySummary, PriceServiceError> {
     let symbol = normalize_symbol(symbol)?;
     let mut summary = CurrencyHistorySummary {
@@ -101,12 +115,14 @@ pub async fn ensure_currency_history(
         warning: None,
     };
     if symbol == USD_SYMBOL {
+        progress.determinate(1, 1);
         return Ok(summary);
     }
     let Some((source_first, source_last)) =
         price_repository::price_series_range(database, USD_SYMBOL)?
     else {
         summary.warning = Some("There is no stored USD price history to convert.".to_string());
+        progress.determinate(1, 1);
         return Ok(summary);
     };
     let Some((missing_first, missing_last)) = price_repository::missing_price_range(
@@ -117,6 +133,7 @@ pub async fn ensure_currency_history(
         source_last,
     )?
     else {
+        progress.determinate(1, 1);
         return Ok(summary);
     };
     match sync_prices_bulk(
@@ -125,6 +142,7 @@ pub async fn ensure_currency_history(
         missing_first,
         missing_last,
         fetch_fx_series,
+        progress,
     )
     .await
     {

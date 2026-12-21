@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::price::PriceBulkTarget;
+use crate::domain::ProgressUpdate;
 use std::sync::atomic::{AtomicU32, Ordering};
 /// Drive a future to completion without an async runtime; test futures
 /// complete immediately and must never yield pending.
@@ -75,6 +76,7 @@ fn stored_price_is_returned_without_network() {
         INSIDE_COVERAGE,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(price.close, 12345.0);
@@ -94,6 +96,7 @@ fn usd_miss_fetches_once_and_stores_day_and_bucket_rows() {
         INSIDE_COVERAGE,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(price.close, 66_000.0);
@@ -117,6 +120,7 @@ fn usd_miss_fetches_once_and_stores_day_and_bucket_rows() {
         INSIDE_COVERAGE,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(stubs.usd_calls.load(Ordering::SeqCst), 1);
@@ -133,6 +137,7 @@ fn eur_miss_resolves_usd_first_then_converts_and_stores() {
         INSIDE_COVERAGE,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(price.close, 66_000.0 * 0.9);
@@ -157,6 +162,7 @@ fn eur_miss_resolves_usd_first_then_converts_and_stores() {
         INSIDE_COVERAGE + 900,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(
@@ -177,6 +183,7 @@ fn beyond_coverage_resolves_at_daily_granularity() {
         BEYOND_COVERAGE,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(price.close_time, day);
@@ -187,17 +194,23 @@ fn beyond_coverage_resolves_at_daily_granularity() {
 fn latest_price_uses_the_requested_day_without_fallback() {
     let database = Database::open_in_memory().unwrap();
     let stubs = stub_fetchers(66_000.0, 0.9);
+    let (progress, seen) = collect_progress();
     let price = block_on(latest_price_at(
         &database,
         "USD",
         BEYOND_COVERAGE,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        progress,
     ))
     .unwrap();
     assert_eq!(price.close_time, daily_close_time(BEYOND_COVERAGE));
     assert_eq!(price.close, 66_000.0);
     assert_eq!(stubs.usd_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        updates(&seen).last().copied(),
+        Some(ProgressUpdate::determinate(1, 1))
+    );
 }
 #[test]
 fn latest_price_falls_back_one_day_when_today_is_not_published() {
@@ -230,6 +243,7 @@ fn latest_price_falls_back_one_day_when_today_is_not_published() {
         BEYOND_COVERAGE,
         &usd,
         &fx,
+        none(),
     ))
     .unwrap();
     assert_eq!(
@@ -250,6 +264,7 @@ fn latest_price_propagates_non_not_found_errors() {
             BEYOND_COVERAGE,
             stubs.usd.as_ref(),
             stubs.fx.as_ref(),
+            none(),
         ),),
         Err(PriceServiceError::Price(PriceError::InvalidSymbol(_)))
     ),);
@@ -283,6 +298,7 @@ fn latest_price_falls_back_to_the_newest_stored_close_when_the_source_fails() {
         BEYOND_COVERAGE,
         &usd,
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(price, stored);
@@ -306,6 +322,7 @@ fn latest_price_keeps_the_source_failure_without_a_stored_close() {
             BEYOND_COVERAGE,
             &usd,
             stubs.fx.as_ref(),
+            none(),
         )),
         Err(PriceServiceError::CoinMetrics(_))
     ));
@@ -321,6 +338,7 @@ fn invalid_input_is_rejected_before_storage() {
             INSIDE_COVERAGE,
             stubs.usd.as_ref(),
             stubs.fx.as_ref(),
+            none(),
         ),),
         Err(PriceServiceError::Price(PriceError::InvalidSymbol(_)))
     ),);
@@ -330,7 +348,8 @@ fn invalid_input_is_rejected_before_storage() {
             "USD",
             0,
             stubs.usd.as_ref(),
-            stubs.fx.as_ref()
+            stubs.fx.as_ref(),
+            none(),
         ),),
         Err(PriceServiceError::Price(PriceError::InvalidTimestamp(0)))
     ),);
@@ -461,7 +480,12 @@ fn sync_prices_bulk_converts_only_existing_usd_close_times() {
         ("2020-01-03".to_string(), 0.8),
     ]);
     let summary = block_on(sync_prices_bulk(
-        &database, "eur", wednesday, saturday, &fetch,
+        &database,
+        "eur",
+        wednesday,
+        saturday,
+        &fetch,
+        none(),
     ))
     .unwrap();
     assert_eq!(summary.symbol, "EUR");
@@ -482,7 +506,12 @@ fn sync_prices_bulk_converts_only_existing_usd_close_times() {
         Some(80.0),
     );
     let second = block_on(sync_prices_bulk(
-        &database, "EUR", wednesday, saturday, &fetch,
+        &database,
+        "EUR",
+        wednesday,
+        saturday,
+        &fetch,
+        none(),
     ))
     .unwrap();
     assert_eq!(second.stored, 0);
@@ -511,6 +540,7 @@ fn sync_prices_bulk_skips_days_before_the_first_available_rate() {
         before_coverage,
         covered,
         &fetch,
+        none(),
     ))
     .unwrap();
     assert_eq!(summary.stored, 1);
@@ -545,13 +575,20 @@ fn ensure_currency_history_converts_the_full_stored_history_once() {
         ("2020-01-01".to_string(), 0.5),
         ("2020-01-02".to_string(), 0.4),
     ]);
-    let summary = block_on(ensure_currency_history(&database, "eur", &fetch)).unwrap();
+    let (progress, seen) = collect_progress();
+    let summary = block_on(ensure_currency_history(&database, "eur", &fetch, progress)).unwrap();
     assert_eq!(summary.symbol, "EUR");
     assert_eq!(summary.source_rows, 2);
     assert_eq!(summary.stored, 2);
     assert_eq!(summary.skipped, 0);
     assert_eq!(summary.warning, None);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let recorded = updates(&seen);
+    assert_eq!(
+        recorded.last().copied(),
+        Some(ProgressUpdate::determinate(3, 3))
+    );
+    assert_no_premature_completion(&recorded);
     assert_eq!(
         price_repository::find_price(&database, "EUR", first)
             .unwrap()
@@ -564,7 +601,7 @@ fn ensure_currency_history_converts_the_full_stored_history_once() {
             .map(|price| price.close),
         Some(80.0),
     );
-    let second_run = block_on(ensure_currency_history(&database, "EUR", &fetch)).unwrap();
+    let second_run = block_on(ensure_currency_history(&database, "EUR", &fetch, none())).unwrap();
     assert_eq!(second_run.source_rows, 0);
     assert_eq!(second_run.stored, 0);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -595,7 +632,7 @@ fn ensure_currency_history_fills_gaps_without_overwriting_existing_rows() {
     )
     .unwrap();
     let (calls, fetch) = stub_fx_series(vec![("2020-01-02".to_string(), 0.4)]);
-    let summary = block_on(ensure_currency_history(&database, "EUR", &fetch)).unwrap();
+    let summary = block_on(ensure_currency_history(&database, "EUR", &fetch, none())).unwrap();
     assert_eq!(summary.source_rows, 1);
     assert_eq!(summary.stored, 1);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -616,10 +653,10 @@ fn ensure_currency_history_fills_gaps_without_overwriting_existing_rows() {
 fn ensure_currency_history_noops_for_usd_and_without_source_rows() {
     let database = Database::open_in_memory().unwrap();
     let (calls, fetch) = stub_fx_series(vec![("2020-01-01".to_string(), 0.5)]);
-    let usd = block_on(ensure_currency_history(&database, "usd", &fetch)).unwrap();
+    let usd = block_on(ensure_currency_history(&database, "usd", &fetch, none())).unwrap();
     assert_eq!(usd.stored, 0);
     assert_eq!(usd.warning, None);
-    let empty = block_on(ensure_currency_history(&database, "EUR", &fetch)).unwrap();
+    let empty = block_on(ensure_currency_history(&database, "EUR", &fetch, none())).unwrap();
     assert_eq!(empty.stored, 0);
     assert!(empty.warning.is_some());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -644,7 +681,7 @@ fn ensure_currency_history_reports_network_failures_as_warnings() {
             )))
         })
     };
-    let summary = block_on(ensure_currency_history(&database, "EUR", &fetch)).unwrap();
+    let summary = block_on(ensure_currency_history(&database, "EUR", &fetch, none())).unwrap();
     assert_eq!(summary.stored, 0);
     assert!(summary
         .warning
@@ -656,19 +693,19 @@ fn sync_prices_bulk_validates_input_before_touching_the_network() {
     let database = Database::open_in_memory().unwrap();
     let (calls, fetch) = stub_fx_series(vec![]);
     assert!(matches!(
-        block_on(sync_prices_bulk(&database, "USD", 100, 200, &fetch)),
+        block_on(sync_prices_bulk(&database, "USD", 100, 200, &fetch, none())),
         Err(PriceServiceError::Price(PriceError::InvalidData(_)))
     ),);
     assert!(matches!(
-        block_on(sync_prices_bulk(&database, "EUR", 0, 200, &fetch)),
+        block_on(sync_prices_bulk(&database, "EUR", 0, 200, &fetch, none())),
         Err(PriceServiceError::Price(PriceError::InvalidTimestamp(0)))
     ),);
     assert!(matches!(
-        block_on(sync_prices_bulk(&database, "EUR", 300, 200, &fetch)),
+        block_on(sync_prices_bulk(&database, "EUR", 300, 200, &fetch, none())),
         Err(PriceServiceError::Price(PriceError::InvalidData(_)))
     ),);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-    let summary = block_on(sync_prices_bulk(&database, "EUR", 100, 200, &fetch)).unwrap();
+    let summary = block_on(sync_prices_bulk(&database, "EUR", 100, 200, &fetch, none())).unwrap();
     assert_eq!(summary.source_rows, 0);
     assert_eq!(summary.stored, 0);
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -829,6 +866,7 @@ fn run_sync(
     daily: &(dyn Fn(i64, i64) -> FetchDailyFuture + Send + Sync),
     reference: &(dyn Fn(&str, i64, i64) -> FetchReferenceFuture + Send + Sync),
     fx_series: &(dyn Fn(String, String) -> FetchSeriesFuture + Send + Sync),
+    progress: ProgressReporter,
 ) -> Result<PriceSyncSummary, PriceServiceError> {
     let sources = PriceSyncSources {
         daily,
@@ -836,7 +874,7 @@ fn run_sync(
         fx_series,
     };
     block_on(sync_prices_range(
-        database, symbol, from_time, to_time, now, plan, &sources,
+        database, symbol, from_time, to_time, now, plan, &sources, progress,
     ))
 }
 /// Noon of a November 2026 day, the month the sync tests use.
@@ -979,7 +1017,16 @@ fn sync_prices_range_fills_daily_and_granular_rows() {
         granular_to: Some(now),
     };
     let summary = run_sync(
-        &database, USD_SYMBOL, from, now, now, plan, &daily, &reference, &fx,
+        &database,
+        USD_SYMBOL,
+        from,
+        now,
+        now,
+        plan,
+        &daily,
+        &reference,
+        &fx,
+        none(),
     )
     .unwrap();
     assert_eq!(summary.from_time, from);
@@ -1011,7 +1058,16 @@ fn sync_prices_range_fills_daily_and_granular_rows() {
         Some(3.0),
     );
     let second = run_sync(
-        &database, USD_SYMBOL, from, now, now, plan, &daily, &reference, &fx,
+        &database,
+        USD_SYMBOL,
+        from,
+        now,
+        now,
+        plan,
+        &daily,
+        &reference,
+        &fx,
+        none(),
     )
     .unwrap();
     assert_eq!(second.daily_stored, 0);
@@ -1036,6 +1092,7 @@ fn sync_prices_range_preserves_existing_rows_and_counts_unavailable_days() {
         &daily,
         &reference,
         &fx,
+        none(),
     )
     .unwrap();
     assert_eq!(summary.daily_fetched, 2);
@@ -1071,7 +1128,16 @@ fn sync_prices_range_keeps_daily_rows_when_the_intraday_stage_fails() {
         granular_to: Some(now),
     };
     let summary = run_sync(
-        &database, USD_SYMBOL, from, now, now, plan, &daily, &reference, &fx,
+        &database,
+        USD_SYMBOL,
+        from,
+        now,
+        now,
+        plan,
+        &daily,
+        &reference,
+        &fx,
+        none(),
     )
     .unwrap();
     assert_eq!(summary.daily_stored, 1);
@@ -1104,6 +1170,7 @@ fn sync_prices_range_fails_when_the_daily_source_fails() {
             &daily,
             &reference,
             &fx,
+            none(),
         ),
         Err(PriceServiceError::CoinMetrics(_))
     ),);
@@ -1131,6 +1198,7 @@ fn sync_prices_range_rejects_invalid_source_values_and_bad_ranges() {
             &daily,
             &reference,
             &fx,
+            none(),
         ),
         Err(PriceServiceError::Price(PriceError::InvalidData(_)))
     ),);
@@ -1145,6 +1213,7 @@ fn sync_prices_range_rejects_invalid_source_values_and_bad_ranges() {
             &daily,
             &reference,
             &fx,
+            none(),
         ),
         Err(PriceServiceError::Price(PriceError::InvalidData(_)))
     ),);
@@ -1159,6 +1228,7 @@ fn sync_prices_range_rejects_invalid_source_values_and_bad_ranges() {
             &daily,
             &reference,
             &fx,
+            none(),
         ),
         Err(PriceServiceError::Price(PriceError::InvalidTimestamp(0)))
     ),);
@@ -1194,6 +1264,7 @@ fn sync_prices_range_converts_every_stored_usd_close_time() {
         &daily,
         &reference,
         &fx,
+        none(),
     )
     .unwrap();
     let conversion = summary.conversion.expect("EUR run converts");
@@ -1220,6 +1291,7 @@ fn sync_prices_range_converts_every_stored_usd_close_time() {
         &daily,
         &reference,
         &fx,
+        none(),
     )
     .unwrap();
     let second = second.conversion.expect("EUR run converts");
@@ -1250,6 +1322,7 @@ fn sync_prices_range_reports_a_failed_conversion_as_a_warning() {
         &daily,
         &reference,
         &fx,
+        none(),
     )
     .unwrap();
     assert_eq!(summary.daily_stored, 1);
@@ -1292,6 +1365,7 @@ fn resolution_prefers_a_recent_intraday_row() {
         BEYOND_COVERAGE,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(price.close, 123.0);
@@ -1318,6 +1392,7 @@ fn resolution_falls_back_to_the_daily_row_without_intraday_data() {
         BEYOND_COVERAGE,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(price.close, 456.0);
@@ -1354,6 +1429,7 @@ fn a_daily_close_just_before_midnight_does_not_outrank_the_daily_bucket() {
         just_after_midnight,
         stubs.usd.as_ref(),
         stubs.fx.as_ref(),
+        none(),
     ))
     .unwrap();
     assert_eq!(price.close, 789.0);
@@ -1469,4 +1545,203 @@ fn delete_stored_prices_validates_and_deduplicates_the_snapshot_batch() {
             close: 2.0,
         }),
     );
+}
+
+type CollectedProgress = std::sync::Arc<std::sync::Mutex<Vec<ProgressUpdate>>>;
+fn none() -> ProgressReporter {
+    ProgressReporter::none()
+}
+fn collect_progress() -> (ProgressReporter, CollectedProgress) {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    let reporter = ProgressReporter::new(move |update| {
+        sink.lock()
+            .expect("progress lock") // allow-unwrap: test setup.
+            .push(update);
+    });
+    (reporter, seen)
+}
+fn updates(seen: &CollectedProgress) -> Vec<ProgressUpdate> {
+    seen.lock().expect("progress lock").clone() // allow-unwrap: test setup.
+}
+fn assert_no_premature_completion(recorded: &[ProgressUpdate]) {
+    assert!(
+        recorded[..recorded.len().saturating_sub(1)]
+            .iter()
+            .all(|update| update.total != Some(update.completed)),
+        "progress reached completion before the workflow finished: {recorded:?}",
+    );
+}
+#[test]
+fn resolve_price_reports_indeterminate_then_completion() {
+    let database = Database::open_in_memory().unwrap();
+    let stubs = stub_fetchers(66_000.0, 0.9);
+    let (progress, seen) = collect_progress();
+    let price = block_on(resolve_price(
+        &database,
+        "EUR",
+        INSIDE_COVERAGE,
+        stubs.usd.as_ref(),
+        stubs.fx.as_ref(),
+        progress,
+    ))
+    .unwrap();
+    assert_eq!(price.close, 66_000.0 * 0.9);
+    let recorded = updates(&seen);
+    assert_eq!(
+        recorded.first().copied(),
+        Some(ProgressUpdate::indeterminate())
+    );
+    assert!(recorded.contains(&ProgressUpdate::determinate(1, 2)));
+    assert_eq!(
+        recorded.last().copied(),
+        Some(ProgressUpdate::determinate(2, 2))
+    );
+    assert_no_premature_completion(&recorded);
+}
+#[test]
+fn sync_prices_bulk_reports_skips_and_reserves_the_store_step() {
+    let database = Database::open_in_memory().unwrap();
+    let before_coverage = civil_time::epoch_seconds(1998, 12, 31, 12, 0, 0);
+    let covered = civil_time::epoch_seconds(1999, 1, 4, 12, 0, 0);
+    for close_time in [before_coverage, covered] {
+        price_repository::store_price(
+            &database,
+            &Price {
+                symbol: USD_SYMBOL.to_string(),
+                close_time,
+                close: 100.0,
+            },
+        )
+        .unwrap();
+    }
+    let (_, fetch) = stub_fx_series(vec![("1999-01-04".to_string(), 0.9)]);
+    let (progress, seen) = collect_progress();
+    let summary = block_on(sync_prices_bulk(
+        &database,
+        "EUR",
+        before_coverage,
+        covered,
+        &fetch,
+        progress,
+    ))
+    .unwrap();
+    assert_eq!(summary.stored, 1);
+    assert_eq!(summary.skipped, 1);
+    let recorded = updates(&seen);
+    assert_eq!(
+        recorded.first().copied(),
+        Some(ProgressUpdate::determinate(0, 3))
+    );
+    assert!(recorded.contains(&ProgressUpdate::indeterminate()));
+    assert!(recorded.contains(&ProgressUpdate::determinate(1, 3)));
+    assert!(recorded.contains(&ProgressUpdate::determinate(2, 3)));
+    assert_eq!(
+        recorded.last().copied(),
+        Some(ProgressUpdate::determinate(3, 3))
+    );
+    assert_no_premature_completion(&recorded);
+}
+#[test]
+fn sync_prices_reports_expected_daily_total_and_rescales_to_actual_rows() {
+    let database = Database::open_in_memory().unwrap();
+    let now = civil_time::epoch_seconds(2026, 11, 6, 19, 0, 0);
+    let from = civil_time::epoch_seconds(2026, 11, 1, 0, 0, 0);
+    assert_eq!(super::sync::count_daily_closes(from, now), 5);
+    let (_, daily) = stub_daily((1..=3).map(|day| daily_row(day, 100.0)).collect());
+    let reference = empty_reference();
+    let fx = empty_fx_series();
+    let (progress, seen) = collect_progress();
+    let summary = run_sync(
+        &database,
+        USD_SYMBOL,
+        from,
+        now,
+        now,
+        PriceSyncPlan::daily(PRICE_HISTORY_START),
+        &daily,
+        &reference,
+        &fx,
+        progress,
+    )
+    .unwrap();
+    assert_eq!(summary.daily_fetched, 3);
+    let recorded = updates(&seen);
+    assert_eq!(
+        recorded.first().copied(),
+        Some(ProgressUpdate::determinate(0, 6))
+    );
+    assert!(recorded.contains(&ProgressUpdate::determinate(0, 4)));
+    assert!(recorded.contains(&ProgressUpdate::determinate(3, 4)));
+    assert_eq!(
+        recorded.last().copied(),
+        Some(ProgressUpdate::determinate(4, 4))
+    );
+    assert_no_premature_completion(&recorded);
+}
+#[test]
+fn sync_prices_counts_invalid_daily_rows_as_processed_before_failing() {
+    let database = Database::open_in_memory().unwrap();
+    let now = civil_time::epoch_seconds(2026, 11, 6, 19, 0, 0);
+    let from = civil_time::epoch_seconds(2026, 11, 1, 0, 0, 0);
+    let (_, daily) = stub_daily(vec![daily_row(1, 101.0), daily_row(2, -1.0)]);
+    let reference = empty_reference();
+    let fx = empty_fx_series();
+    let (progress, seen) = collect_progress();
+    assert!(matches!(
+        run_sync(
+            &database,
+            USD_SYMBOL,
+            from,
+            now,
+            now,
+            PriceSyncPlan::daily(PRICE_HISTORY_START),
+            &daily,
+            &reference,
+            &fx,
+            progress,
+        ),
+        Err(PriceServiceError::Price(PriceError::InvalidData(_)))
+    ),);
+    let recorded = updates(&seen);
+    assert!(recorded.contains(&ProgressUpdate::determinate(1, 3)));
+    assert!(recorded.contains(&ProgressUpdate::determinate(2, 3)));
+    assert_no_premature_completion(&recorded);
+}
+#[test]
+fn sync_prices_reports_granular_and_conversion_progress_to_completion() {
+    let database = Database::open_in_memory().unwrap();
+    let now = civil_time::epoch_seconds(2026, 11, 6, 19, 0, 0);
+    let from = civil_time::epoch_seconds(2026, 11, 1, 0, 0, 0);
+    let granular_start = civil_time::epoch_seconds(2026, 11, 6, 18, 0, 0);
+    let (_, daily) = stub_daily((1..=2).map(|day| daily_row(day, 100.0)).collect());
+    let (_, reference) = stub_reference(vec![
+        (granular_start, 1.0),
+        (granular_start + 15 * 60, 2.0),
+        (granular_start + 30 * 60, 3.0),
+    ]);
+    let (_, fx) = stub_fx_series(vec![("2010-01-01".to_string(), 0.5)]);
+    let plan = PriceSyncPlan {
+        granularity: SyncGranularity::FifteenMinutes,
+        first_day: PRICE_HISTORY_START,
+        granular_from: Some(granular_start),
+        granular_to: Some(granular_start + 30 * 60),
+    };
+    let (progress, seen) = collect_progress();
+    let summary = run_sync(
+        &database, "eur", from, now, now, plan, &daily, &reference, &fx, progress,
+    )
+    .unwrap();
+    let conversion = summary.conversion.expect("EUR run converts");
+    assert_eq!(conversion.source_rows, 5);
+    assert_eq!(conversion.stored, 5);
+    let recorded = updates(&seen);
+    assert!(recorded.contains(&ProgressUpdate::determinate(0, 4)));
+    assert!(recorded.contains(&ProgressUpdate::determinate(3, 4)));
+    assert!(recorded.contains(&ProgressUpdate::determinate(5, 6)));
+    assert_eq!(
+        recorded.last().copied(),
+        Some(ProgressUpdate::determinate(6, 6))
+    );
+    assert_no_premature_completion(&recorded);
 }
