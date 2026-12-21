@@ -32,6 +32,11 @@ use std::collections::BTreeMap;
 struct SyncState {
     loading: bool,
 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingAddressDelete {
+    addresses: Vec<String>,
+    bulk: bool,
+}
 /// Addresses screen: KPIs, the holdings distribution treemap, and the
 /// addresses table, replicating the UTXO Utils Addresses page on this
 /// application's data.
@@ -41,7 +46,7 @@ pub fn Addresses() -> Element {
     let mut show_import_dialog = use_signal(|| false);
     let mut edit_target = use_signal(|| Option::<AddressOverviewItem>::None);
     let mut clipboard_text = use_signal(|| Option::<String>::None);
-    let mut addresses_to_remove = use_signal(|| Option::<Vec<String>>::None);
+    let mut addresses_to_remove = use_signal(|| Option::<PendingAddressDelete>::None);
     let sync_states = use_signal(BTreeMap::<String, SyncState>::new);
     let bulk_sync_loading = use_signal(|| false);
     let mut selection = use_table_selection::<String>();
@@ -91,7 +96,6 @@ pub fn Addresses() -> Element {
         if let Some(Ok(data)) = overview() {
             if data.page.items.is_empty() && table.page() > 0 {
                 table.page.set(table.page() - 1);
-                selection.clear();
             }
         }
     });
@@ -287,6 +291,7 @@ pub fn Addresses() -> Element {
                                                     selection,
                                                     confirm_destructive,
                                                     addresses,
+                                                    true,
                                                 );
                                             },
                                             Icon {
@@ -488,6 +493,7 @@ pub fn Addresses() -> Element {
                                                                     selection,
                                                                     confirm_destructive,
                                                                     vec![delete_address.clone()],
+                                                                    false,
                                                                 );
                                                             },
                                                             Icon { name: IconName::Delete, size: 20 }
@@ -538,7 +544,6 @@ pub fn Addresses() -> Element {
                     total: table_total,
                     on_page: move |next| {
                         table.page.set(next);
-                        selection.clear();
                     },
                 }
             }
@@ -821,19 +826,22 @@ pub fn Addresses() -> Element {
                     },
                 }
             }
-            if let Some(addresses) = addresses_to_remove() {
+            if let Some(pending) = addresses_to_remove() {
                 {
-                    let title = if addresses.len() == 1 {
+                    let title = if pending.addresses.len() == 1 {
                         "Remove address".to_string()
                     } else {
                         "Remove addresses".to_string()
                     };
-                    let message = if addresses.len() == 1 {
-                        format!("Are you sure you want to remove {}?", format_address(&addresses[0]))
+                    let message = if pending.addresses.len() == 1 {
+                        format!(
+                            "Are you sure you want to remove {}?",
+                            format_address(&pending.addresses[0]),
+                        )
                     } else {
                         format!(
                             "Remove {} selected addresses? Their stored transactions will also be removed. This cannot be undone.",
-                            addresses.len(),
+                            pending.addresses.len(),
                         )
                     };
                     rsx! {
@@ -845,14 +853,15 @@ pub fn Addresses() -> Element {
                             on_cancel: move |
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             _ | addresses_to_remove.set(None),
                             on_confirm: move |_| {
-                                if let Some(addresses) = addresses_to_remove() {
+                                if let Some(pending) = addresses_to_remove() {
                                     remove_addresses(
                                         toast,
                                         selection,
                                         addresses_to_remove,
                                         overview,
                                         cost_basis,
-                                        addresses,
+                                        pending.addresses,
+                                        pending.bulk,
                                     );
                                 }
                             },
@@ -906,20 +915,22 @@ fn scope_cell(scope: &AddressScope) -> Element {
 }
 /// Open the removal confirmation for the given addresses, or delete them
 /// immediately when the "Confirm destructive actions" setting is off.
+#[allow(clippy::too_many_arguments)]
 fn start_address_delete(
     toast: Toast,
-    mut addresses_to_remove: Signal<Option<Vec<String>>>,
+    mut addresses_to_remove: Signal<Option<PendingAddressDelete>>,
     overview: Resource<Result<AddressOverview, String>>,
     cost_basis: Resource<Result<AddressCostBasis, String>>,
     selection: TableSelection<String>,
     confirm_destructive: bool,
     addresses: Vec<String>,
+    bulk: bool,
 ) {
     if addresses.is_empty() {
         return;
     }
     if confirm_destructive {
-        addresses_to_remove.set(Some(addresses));
+        addresses_to_remove.set(Some(PendingAddressDelete { addresses, bulk }));
     } else {
         remove_addresses(
             toast,
@@ -928,6 +939,7 @@ fn start_address_delete(
             overview,
             cost_basis,
             addresses,
+            bulk,
         );
     }
 }
@@ -938,14 +950,17 @@ fn start_address_delete(
 fn remove_addresses(
     mut toast: Toast,
     mut selection: TableSelection<String>,
-    mut addresses_to_remove: Signal<Option<Vec<String>>>,
+    mut addresses_to_remove: Signal<Option<PendingAddressDelete>>,
     mut overview: Resource<Result<AddressOverview, String>>,
     mut cost_basis: Resource<Result<AddressCostBasis, String>>,
     addresses: Vec<String>,
+    bulk: bool,
 ) {
     let count = addresses.len();
     spawn(async move {
-        match delete_addresses_api(addresses.clone()).await {
+        let result = delete_addresses_api(addresses.clone()).await;
+        let succeeded = result.is_ok();
+        match result {
             Ok(0) => toast.error("No addresses were found to remove."),
             Ok(_) if addresses.len() == 1 => {
                 toast.success(format!(
@@ -971,7 +986,7 @@ fn remove_addresses(
                 }
             }
         }
-        selection.clear();
+        selection.finish_delete(succeeded, bulk, &addresses);
         addresses_to_remove.set(None);
         overview.restart();
         cost_basis.restart();

@@ -20,6 +20,7 @@ use crate::domain::exchange::{
 };
 use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
 use dioxus::prelude::*;
+use std::collections::BTreeMap;
 #[component]
 pub fn ExchangeAccountDetail(
     account_id: i64,
@@ -35,8 +36,9 @@ pub fn ExchangeAccountDetail(
     let mut loaded_query = use_signal(|| Option::<String>::None);
     let mut show_import_data = use_signal(|| false);
     let mut link_target = use_signal(|| Option::<ExchangeTransaction>::None);
-    let mut delete_target = use_signal(|| Option::<Vec<ExchangeTransaction>>::None);
-    let mut selection = use_table_selection::<i64>();
+    let mut delete_target = use_signal(|| Option::<(Vec<ExchangeTransaction>, bool)>::None);
+    let selection = use_table_selection::<i64>();
+    let selected_transactions = use_signal(BTreeMap::<i64, ExchangeTransaction>::new);
     let mut reconciling = use_signal(|| false);
     let confirm_destructive = use_interface_settings().get().confirm_destructive_actions;
     let mut detail = use_resource(move || {
@@ -62,7 +64,6 @@ pub fn ExchangeAccountDetail(
         if let Some(Ok(data)) = transactions() {
             if data.items.is_empty() && table.page() > 0 {
                 table.page.set(table.page() - 1);
-                selection.clear();
             }
         }
     });
@@ -126,14 +127,15 @@ pub fn ExchangeAccountDetail(
         navigate_to_detail(navigator, exchange_id, None);
     });
     let transaction_state = transactions();
-    let page_ids = match &transaction_state {
-        Some(Ok(page_data)) => page_data.items.iter().map(|row| row.id).collect::<Vec<_>>(),
+    let page_rows = match &transaction_state {
+        Some(Ok(page_data)) => page_data.items.clone(),
         _ => Vec::new(),
     };
+    let page_ids = page_rows.iter().map(|row| row.id).collect::<Vec<_>>();
     let selected_snapshot = selection.snapshot();
     let selected_count = selection.len();
     let all_selected = selection.all_selected(&page_ids);
-    let selectable_ids = page_ids.clone();
+    let toggle_rows = page_rows.clone();
     let total = match &transaction_state {
         Some(Ok(page_data)) => Some(page_data.total),
         _ => None,
@@ -150,7 +152,6 @@ pub fn ExchangeAccountDetail(
             },
         )
     };
-    let table_state_for_delete = transaction_state.clone();
     let table_content = rsx! {
         div { class: "md3-table-container",
             table { class: "md3-table md3-exchange-transactions-table",
@@ -162,7 +163,12 @@ pub fn ExchangeAccountDetail(
                             select_all_label: "Select all transactions on this page".to_string(),
                             disabled: page_ids.is_empty(),
                             on_toggle_all: move |checked| {
-                                selection.set_many(&selectable_ids, checked);
+                                set_transactions_selected(
+                                    selection,
+                                    selected_transactions,
+                                    &toggle_rows,
+                                    checked,
+                                );
                             },
                             button {
                                 r#type: "button",
@@ -171,24 +177,19 @@ pub fn ExchangeAccountDetail(
                                 title: "{delete_action_label}",
                                 aria_label: "{delete_action_label}",
                                 onclick: move |_| {
-                                    let snapshot = selection.snapshot();
-                                    let rows = match &table_state_for_delete {
-                                        Some(Ok(page_data)) => page_data
-                                            .items
-                                            .iter()
-                                            .filter(|row| snapshot.contains(&row.id))
-                                            .cloned()
-                                            .collect::<Vec<_>>(),
-                                        _ => Vec::new(),
-                                    };
+                                    let selected_ids = selection.selected_ids();
+                                    let rows = selected_rows(
+                                        &selected_transactions.read(),
+                                        &selected_ids,
+                                    );
                                     if rows.is_empty() {
                                         return;
                                     }
-                                    if editor_transaction().as_ref().is_some_and(|row| snapshot.contains(&row.id)) {
+                                    if editor_transaction().as_ref().is_some_and(|row| selected_ids.contains(&row.id)) {
                                         close_editor.call(());
                                     }
                                     if confirm_destructive {
-                                        delete_target.set(Some(rows));
+                                        delete_target.set(Some((rows, true)));
                                     } else {
                                         remove_transactions(
                                             toast,
@@ -196,7 +197,9 @@ pub fn ExchangeAccountDetail(
                                             transactions,
                                             exchange_id,
                                             selection,
+                                            selected_transactions,
                                             rows,
+                                            true,
                                         );
                                     }
                                 },
@@ -208,7 +211,7 @@ pub fn ExchangeAccountDetail(
                             active_direction: table.direction_for("date"),
                             on_sort: move |_| {
                                 table.sort("date", SortDirection::Desc);
-                                selection.clear();
+                                clear_transaction_selection(selection, selected_transactions);
                             },
                         }
                         SortableHeader {
@@ -216,7 +219,7 @@ pub fn ExchangeAccountDetail(
                             active_direction: table.direction_for("type"),
                             on_sort: move |_| {
                                 table.sort("type", SortDirection::Asc);
-                                selection.clear();
+                                clear_transaction_selection(selection, selected_transactions);
                             },
                         }
                         SortableHeader {
@@ -224,7 +227,7 @@ pub fn ExchangeAccountDetail(
                             active_direction: table.direction_for("amount"),
                             on_sort: move |_| {
                                 table.sort("amount", SortDirection::Desc);
-                                selection.clear();
+                                clear_transaction_selection(selection, selected_transactions);
                             },
                         }
                         th { "Value ({table_currency})" }
@@ -233,7 +236,7 @@ pub fn ExchangeAccountDetail(
                             active_direction: table.direction_for("fee"),
                             on_sort: move |_| {
                                 table.sort("fee", SortDirection::Desc);
-                                selection.clear();
+                                clear_transaction_selection(selection, selected_transactions);
                             },
                         }
                         SortableHeader {
@@ -241,7 +244,7 @@ pub fn ExchangeAccountDetail(
                             active_direction: table.direction_for("on_chain"),
                             on_sort: move |_| {
                                 table.sort("on_chain", SortDirection::Asc);
-                                selection.clear();
+                                clear_transaction_selection(selection, selected_transactions);
                             },
                         }
                         SortableHeader {
@@ -249,7 +252,7 @@ pub fn ExchangeAccountDetail(
                             active_direction: table.direction_for("tx_hash"),
                             on_sort: move |_| {
                                 table.sort("tx_hash", SortDirection::Asc);
-                                selection.clear();
+                                clear_transaction_selection(selection, selected_transactions);
                             },
                         }
                         SortableHeader {
@@ -257,7 +260,7 @@ pub fn ExchangeAccountDetail(
                             active_direction: table.direction_for("description"),
                             on_sort: move |_| {
                                 table.sort("description", SortDirection::Asc);
-                                selection.clear();
+                                clear_transaction_selection(selection, selected_transactions);
                             },
                         }
                     }
@@ -289,6 +292,7 @@ pub fn ExchangeAccountDetail(
                                     let edit_action_row = row.clone();
                                     let delete_row = row.clone();
                                     let link_row = row.clone();
+                                    let select_row = row.clone();
                                     let inspector_selected = editor_transaction().as_ref().map(|row| row.id)
                                         == Some(row.id);
                                     let row_selected = selected_snapshot.contains(&row.id);
@@ -321,8 +325,14 @@ pub fn ExchangeAccountDetail(
                                                 checked: row_selected,
                                                 label: format!("Select {} transaction", row.tx_type.as_str()),
                                                 on_change: {
-                                                    let id = row.id;
-                                                    move |checked| selection.set(id, checked)
+                                                    move |checked| {
+                                                        set_transactions_selected(
+                                                            selection,
+                                                            selected_transactions,
+                                                            std::slice::from_ref(&select_row),
+                                                            checked,
+                                                        );
+                                                    }
                                                 },
                                             }
                                             td {
@@ -338,7 +348,10 @@ pub fn ExchangeAccountDetail(
                                                                 close_editor.call(());
                                                             }
                                                             if confirm_destructive {
-                                                                delete_target.set(Some(vec![delete_row.clone()]));
+                                                                delete_target.set(Some((
+                                                                    vec![delete_row.clone()],
+                                                                    false,
+                                                                )));
                                                             } else {
                                                                 remove_transactions(
                                                                     toast,
@@ -346,7 +359,9 @@ pub fn ExchangeAccountDetail(
                                                                     transactions,
                                                                     exchange_id,
                                                                     selection,
+                                                                    selected_transactions,
                                                                     vec![delete_row.clone()],
+                                                                    false,
                                                                 );
                                                             }
                                                         },
@@ -421,7 +436,6 @@ pub fn ExchangeAccountDetail(
                 total,
                 on_page: move |next| {
                     table.page.set(next);
-                    selection.clear();
                 },
             }
         }
@@ -571,15 +585,15 @@ pub fn ExchangeAccountDetail(
                 }
             }
         }
-        if let Some(selected_transactions) = delete_target() {
+        if let Some((delete_rows, bulk)) = delete_target() {
             {
-                let count = selected_transactions.len();
+                let count = delete_rows.len();
                 let (title, message) = if count == 1 {
                     (
                         "Remove transaction".to_string(),
                         format!(
                             "Remove this {} transaction from {}?",
-                            selected_transactions[0].tx_type.as_str(),
+                            delete_rows[0].tx_type.as_str(),
                             account.name,
                         ),
                     )
@@ -601,11 +615,11 @@ pub fn ExchangeAccountDetail(
                         on_cancel: move | _ |
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 delete_target.set(None),
                         on_confirm: move |_| {
-                            let selected_transactions = selected_transactions.clone();
+                            let delete_rows = delete_rows.clone();
                             if editor_transaction()
                                 .as_ref()
                                 .is_some_and(|row| {
-                                    selected_transactions.iter().any(|selected| selected.id == row.id)
+                                    delete_rows.iter().any(|selected| selected.id == row.id)
                                 })
                             {
                                 close_editor.call(());
@@ -618,6 +632,8 @@ pub fn ExchangeAccountDetail(
                                 exchange_id,
                                 selection,
                                 selected_transactions,
+                                delete_rows,
+                                bulk,
                             );
                         },
                     }
@@ -625,6 +641,37 @@ pub fn ExchangeAccountDetail(
             }
         }
     }
+}
+fn selected_rows<T: Clone>(selected: &BTreeMap<i64, T>, ids: &[i64]) -> Vec<T> {
+    ids.iter()
+        .filter_map(|id| selected.get(id).cloned())
+        .collect()
+}
+fn set_transactions_selected(
+    mut selection: TableSelection<i64>,
+    mut selected_transactions: Signal<BTreeMap<i64, ExchangeTransaction>>,
+    rows: &[ExchangeTransaction],
+    checked: bool,
+) {
+    let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+    selection.set_many(&ids, checked);
+    let mut selected_transactions = selected_transactions.write();
+    if checked {
+        for row in rows {
+            selected_transactions.insert(row.id, row.clone());
+        }
+    } else {
+        for row in rows {
+            selected_transactions.remove(&row.id);
+        }
+    }
+}
+fn clear_transaction_selection(
+    mut selection: TableSelection<i64>,
+    mut selected_transactions: Signal<BTreeMap<i64, ExchangeTransaction>>,
+) {
+    selection.clear();
+    selected_transactions.write().clear();
 }
 fn navigate_to_detail(
     navigator: dioxus::router::Navigator,
@@ -636,6 +683,7 @@ fn navigate_to_detail(
         transaction_id: transaction_id.map(|id| id.to_string()),
     });
 }
+#[allow(clippy::too_many_arguments)]
 fn remove_transactions(
     mut toast: Toast,
     mut detail: Resource<Result<ExchangeAccountDetailData, String>>,
@@ -644,20 +692,34 @@ fn remove_transactions(
     >,
     exchange_id: i64,
     mut selection: TableSelection<i64>,
+    mut selected_transactions: Signal<BTreeMap<i64, ExchangeTransaction>>,
     rows: Vec<ExchangeTransaction>,
+    bulk: bool,
 ) {
     if rows.is_empty() {
         return;
     }
     let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
     spawn(async move {
-        match delete_exchange_transactions_api(exchange_id, ids).await {
+        let result = delete_exchange_transactions_api(exchange_id, ids.clone()).await;
+        let succeeded = result.is_ok();
+        match result {
             Ok(0) => toast.error("No exchange transactions were found to remove."),
             Ok(1) => toast.success("Exchange transaction removed."),
             Ok(deleted) => toast.success(format!("Removed {deleted} exchange transactions.")),
             Err(error) => toast.error(format!("Could not remove the transactions: {error}")),
         }
-        selection.clear();
+        selection.finish_delete(succeeded, bulk, &ids);
+        if succeeded {
+            if bulk {
+                selected_transactions.write().clear();
+            } else {
+                let mut map = selected_transactions.write();
+                for id in &ids {
+                    map.remove(id);
+                }
+            }
+        }
         detail.restart();
         transactions.restart();
     });

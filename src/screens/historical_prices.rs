@@ -19,6 +19,11 @@ use crate::domain::price::{
 use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingPriceDelete {
+    close_times: Vec<i64>,
+    bulk: bool,
+}
 /// Reactive state of the bidirectional binding between the date-range
 /// calendar and the trend chart: the raw input texts, the applied bounds
 /// (a bound of `0` leaves that side open), the requested chart window
@@ -94,7 +99,7 @@ pub fn HistoricalPrices() -> Element {
     let mut sync_open = use_signal(|| false);
     let mut currency_open = use_signal(|| false);
     let mut selection = use_table_selection::<i64>();
-    let mut delete_target = use_signal(|| Option::<Vec<i64>>::None);
+    let mut delete_target = use_signal(|| Option::<PendingPriceDelete>::None);
     let deleting = use_signal(|| false);
     let confirm_destructive = use_interface_settings().get().confirm_destructive_actions;
     let chart_window = use_signal(|| (0_i64, 0_i64));
@@ -164,7 +169,6 @@ pub fn HistoricalPrices() -> Element {
         if let Some(Ok(Some(data))) = prices() {
             if data.items.is_empty() && table.page() > 0 {
                 table.page.set(table.page() - 1);
-                selection.clear();
             }
         }
     });
@@ -338,7 +342,10 @@ pub fn HistoricalPrices() -> Element {
                                                     return;
                                                 }
                                                 if confirm_destructive {
-                                                    delete_target.set(Some(close_times));
+                                                    delete_target.set(Some(PendingPriceDelete {
+                                                        close_times,
+                                                        bulk: true,
+                                                    }));
                                                 } else {
                                                     remove_prices(
                                                         toast,
@@ -348,6 +355,7 @@ pub fn HistoricalPrices() -> Element {
                                                         series,
                                                         conversions,
                                                         close_times,
+                                                        true,
                                                     );
                                                 }
                                             },
@@ -425,7 +433,10 @@ pub fn HistoricalPrices() -> Element {
                                                                     onclick: move |_| {
                                                                         let close_times = vec![close_time];
                                                                         if confirm_destructive {
-                                                                            delete_target.set(Some(close_times));
+                                                                            delete_target.set(Some(PendingPriceDelete {
+                                                                                close_times,
+                                                                                bulk: false,
+                                                                            }));
                                                                         } else {
                                                                             remove_prices(
                                                                                 toast,
@@ -435,6 +446,7 @@ pub fn HistoricalPrices() -> Element {
                                                                                 series,
                                                                                 conversions,
                                                                                 close_times,
+                                                                                false,
                                                                             );
                                                                         }
                                                                     },
@@ -489,7 +501,6 @@ pub fn HistoricalPrices() -> Element {
                             total,
                             on_page: move |next_page| {
                                 table.page.set(next_page);
-                                selection.clear();
                             },
                         }
                     }
@@ -514,8 +525,10 @@ pub fn HistoricalPrices() -> Element {
                     },
                 }
             }
-            if let Some(close_times) = delete_target() {
+            if let Some(target) = delete_target() {
                 {
+                    let close_times = target.close_times;
+                    let bulk = target.bulk;
                     let count = close_times.len();
                     let (title, message) = if count == 1 {
                         (
@@ -552,6 +565,7 @@ pub fn HistoricalPrices() -> Element {
                                     series,
                                     conversions,
                                     close_times,
+                                    bulk,
                                 );
                             },
                         }
@@ -696,6 +710,7 @@ fn DefaultFiatCurrencyDialog(
 /// cache entries for those times are dropped as well. The preparation
 /// resource is intentionally not restarted: deletion is a direct edit of the
 /// stored table, not a gap for the conversion workflow to fill.
+#[allow(clippy::too_many_arguments)]
 fn remove_prices(
     mut toast: Toast,
     mut deleting: Signal<bool>,
@@ -704,6 +719,7 @@ fn remove_prices(
     mut series: Resource<Result<Option<PriceSeries>, String>>,
     mut conversions: Signal<BTreeMap<i64, ConversionState>>,
     close_times: Vec<i64>,
+    bulk: bool,
 ) {
     if close_times.is_empty() {
         return;
@@ -725,7 +741,7 @@ fn remove_prices(
                         "Deleted {deleted} price rows across {count} close times.",
                     ));
                 }
-                selection.clear();
+                selection.finish_delete(true, bulk, &close_times);
                 {
                     let mut cache = conversions.write();
                     for close_time in &close_times {
