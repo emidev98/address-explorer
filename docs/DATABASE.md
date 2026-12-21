@@ -205,6 +205,8 @@ time, and `fiat_exchange_rates` is keyed by base, quote, and rate date.
 - `addresses.exchange_balance_sats` is derived state. Its aggregate is stored on
   the provider's alphabetically first address and is refreshed in the same
   transaction as every ledger or address change that can affect it.
+- Cost-basis lots are computed at read time from the ledger, on-chain, price,
+  and fiat-rate tables; no derived lot rows or separate table are persisted.
 
 ## Indexes
 
@@ -277,6 +279,8 @@ Frankfurter rates.
 All views are read-only projections created by
 `0023_reconciliation_views.sql`; they store no rows and are recreated by the
 migration list on every fresh database. None of them is in the ERD.
+Cost-basis lot rows are not a view either: they are computed from the source
+tables by `src/data/repositories/cost_basis.rs` at read time.
 
 | View | Purpose | Columns |
 | --- | --- | --- |

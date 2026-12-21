@@ -60,10 +60,12 @@ pub fn Exchanges() -> Element {
         Some(Ok(data)) => ExchangeCountKpi::Count(data.page.total),
         Some(Err(_)) => ExchangeCountKpi::Unavailable,
     };
-    let conversion_warning = state
+    let conversion_warnings: Vec<String> = state
         .as_ref()
         .and_then(|result| result.as_ref().ok())
-        .and_then(|data| data.conversion_warning.clone());
+        .and_then(|data| data.conversion_warning.clone())
+        .into_iter()
+        .collect();
     let page_ids = match &state {
         Some(Ok(data)) => data.page.items.iter().map(|row| row.id).collect::<Vec<_>>(),
         _ => Vec::new(),
@@ -407,10 +409,7 @@ pub fn Exchanges() -> Element {
                     "Import Data"
                 }
             }
-            if let Some(warning) = conversion_warning {
-                div { class: "md3-exchange-warning-banner", "{warning}" }
-            }
-            ExchangeKpiGrid { kpis, exchange_count, loading }
+            ExchangeKpiGrid { kpis, exchange_count, warnings: conversion_warnings, loading }
             {content}
         }
         if show_import_data() {

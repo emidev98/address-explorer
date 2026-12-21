@@ -7,10 +7,14 @@
 //! corner. Hovering the help button previews the details, and clicking it
 //! pins the overlay open until it is clicked again. Only the help button
 //! reveals the overlay, so moving the pointer over the rest of the card does
-//! not change what is shown.
+//! not change what is shown. Any card may also carry its own warning messages,
+//! shown as a warning icon next to the help button with a hover/focus/click
+//! tooltip.
 use crate::components::format::{format_btc, format_fiat};
-use crate::domain::civil_time::format_short_datetime;
-use crate::domain::price::sats_to_fiat;
+use crate::components::icon::{Icon, IconName};
+use crate::domain::civil_time::format_day_month_datetime;
+use crate::domain::cost_basis::AddressCostBasis;
+use crate::domain::price::{sats_to_fiat, Price};
 use dioxus::prelude::*;
 /// One KPI card of a page header row.
 #[component]
@@ -19,45 +23,112 @@ pub fn Kpi(
     value: Option<String>,
     #[props(default)] secondary_value: Option<String>,
     #[props(default)] supporting_value: Option<String>,
+    #[props(default)] warnings: Vec<String>,
     #[props(default)] loading: bool,
+    #[props(default)] value_class: String,
+    #[props(default)] value_aria_label: String,
 ) -> Element {
     let primary = if loading {
         "…".to_string()
     } else {
         value.unwrap_or_else(|| "-".to_string())
     };
+    let value_class_attr = if value_class.trim().is_empty() {
+        "md3-kpi-value text-headline-small leading-headline-small text-on-surface".to_string()
+    } else {
+        format!(
+            "md3-kpi-value text-headline-small leading-headline-small text-on-surface {}",
+            value_class.trim()
+        )
+    };
     let has_details = secondary_value.is_some() || supporting_value.is_some();
+    let has_warnings = !warnings.is_empty();
     let mut details_open = use_signal(|| false);
     let mut help_hovered = use_signal(|| false);
+    let mut warning_open = use_signal(|| false);
+    let mut warning_hovered = use_signal(|| false);
     let help_label = format!("KPI details for {title}");
+    let warning_label = format!("KPI warnings for {title}");
     let details_visible = has_details && (details_open() || help_hovered());
+    let warning_visible = has_warnings && (warning_open() || warning_hovered());
+    let warning_tooltip_class = if warning_visible {
+        "md3-tooltip md3-kpi-tooltip md3-tooltip-open"
+    } else {
+        "md3-tooltip md3-kpi-tooltip"
+    };
     rsx! {
         section { class: if details_visible { "md3-card md3-card-elevated md3-kpi md3-kpi-details-open" } else { "md3-card md3-card-elevated md3-kpi" },
-            span { class: "md3-kpi-value text-headline-small leading-headline-small text-on-surface",
+            span {
+                class: "{value_class_attr}",
+                aria_label: (!value_aria_label.is_empty()).then_some(value_aria_label),
                 "{primary}"
             }
             span { class: "md3-kpi-title text-title-small leading-title-small text-on-surface-variant",
                 "{title}"
             }
-            if has_details {
-                button {
-                    r#type: "button",
-                    class: "md3-kpi-help",
-                    aria_label: "{help_label}",
-                    aria_expanded: details_open().to_string(),
-                    onmouseenter: move |_| help_hovered.set(true),
-                    onmouseleave: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        help_hovered.set(false),
-                    onclick: move |_| {
-                        if details_open() {
-                            details_open.set(false);
-                            help_hovered.set(false);
-                        } else {
-                            details_open.set(true);
+            if has_warnings || has_details {
+                div { class: "md3-kpi-actions",
+                    if has_warnings {
+                        div {
+                            class: "md3-kpi-warning",
+                            role: "button",
+                            tabindex: "0",
+                            aria_label: "{warning_label}",
+                            aria_expanded: warning_open().to_string(),
+                            onmouseenter: move |_| warning_hovered.set(true),
+                            onmouseleave: move |_| warning_hovered.set(false),
+                            onfocus: move |_| warning_hovered.set(true),
+                            onblur: move |_| {
+                                warning_hovered.set(false);
+                                warning_open.set(false);
+                            },
+                            onclick: move |_| {
+                                if warning_open() {
+                                    warning_open.set(false);
+                                    warning_hovered.set(false);
+                                } else {
+                                    warning_open.set(true);
+                                }
+                            },
+                            span {
+                                class: "md3-icon-warning",
+                                role: "img",
+                                aria_label: "Warning",
+                                Icon { name: IconName::Warning, size: 20 }
+                            }
+                            div {
+                                class: "{warning_tooltip_class}",
+                                role: "tooltip",
+                                onclick: move |event| event.stop_propagation(),
+                                for message in warnings.iter() {
+                                    span { class: "md3-tooltip-row text-body-small", "{message}" }
+                                }
+                            }
                         }
-                    },
-                    "?"
+                    }
+                    if has_details {
+                        button {
+                            r#type: "button",
+                            class: "md3-kpi-help",
+                            aria_label: "{help_label}",
+                            aria_expanded: details_open().to_string(),
+                            onmouseenter: move |_| help_hovered.set(true),
+                            onmouseleave: move | _ |
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        help_hovered.set(false),
+                            onclick: move |_| {
+                                if details_open() {
+                                    details_open.set(false);
+                                    help_hovered.set(false);
+                                } else {
+                                    details_open.set(true);
+                                }
+                            },
+                            "?"
+                        }
+                    }
                 }
+            }
+            if has_details {
                 div { class: "md3-kpi-details",
                     if let Some(secondary) = &secondary_value {
                         div { class: "md3-kpi-detail-row",
@@ -89,6 +160,7 @@ pub fn BalanceKpi(
     #[props(default)] latest_price: Option<f64>,
     #[props(default)] latest_price_time: Option<i64>,
     #[props(default)] currency: String,
+    #[props(default)] warnings: Vec<String>,
     #[props(default)] loading: bool,
 ) -> Element {
     let (value, secondary_value, supporting_value) =
@@ -99,6 +171,7 @@ pub fn BalanceKpi(
             value,
             secondary_value,
             supporting_value,
+            warnings,
             loading,
         }
     }
@@ -124,20 +197,158 @@ fn balance_values(
                 .zip(latest_price_time)
                 .map(|(price, close_time)| {
                     format!(
-                        "{}/BTC · as of {} UTC",
+                        "{}/BTC · as of {}",
                         format_fiat(price, currency),
-                        format_short_datetime(close_time),
+                        format_day_month_datetime(close_time),
                     )
                 }),
         ),
         None => (None, None, None),
     }
 }
+/// Unrealized gain/loss card of the addresses page.
+#[component]
+pub fn UnrealizedKpi(
+    cost_basis: Resource<Result<AddressCostBasis, String>>,
+    latest_price: Resource<Option<Price>>,
+    #[props(default)] price_ready: bool,
+    #[props(default)] currency: String,
+    #[props(default)] warnings: Vec<String>,
+) -> Element {
+    let cost_state = cost_basis();
+    let latest_state = latest_price();
+    let loading = cost_state.is_none() || (matches!(&cost_state, Some(Ok(_))) && !price_ready);
+    let (primary, _secondary, supporting, tone) = gain_values(
+        cost_state.clone(),
+        latest_state.clone(),
+        price_ready,
+        &currency,
+    );
+    let aria_label = match (&cost_state, &primary, tone) {
+        (Some(Ok(cost)), Some(amount), _) if amount != "-" => {
+            let kind = if tone == "text-error" { "loss" } else { "gain" };
+            let coverage = cost.coverage_percent.unwrap_or(100.0);
+            format!("Unrealized {kind} {amount}, {coverage:.1}% priced coverage")
+        }
+        _ => String::new(),
+    };
+    rsx! {
+        Kpi {
+            title: format!("Unrealized gain/loss ({currency})"),
+            value: primary,
+            secondary_value: None,
+            supporting_value: supporting,
+            warnings,
+            loading,
+            value_class: tone.to_string(),
+            value_aria_label: aria_label,
+        }
+    }
+}
+/// Primary, market-value, supporting text, and tone of the unrealized
+/// gain/loss card. A pending cost-basis resource or an unready latest price
+/// renders the loading placeholder; an endpoint failure shows its error and a
+/// missing latest price keeps the cost basis visible.
+pub(crate) fn gain_values(
+    cost_basis: Option<Result<AddressCostBasis, String>>,
+    latest_price: Option<Option<Price>>,
+    price_ready: bool,
+    currency: &str,
+) -> (Option<String>, Option<String>, Option<String>, &'static str) {
+    let state = match cost_basis {
+        None => return (None, None, None, ""),
+        Some(Ok(cost)) => {
+            if !price_ready {
+                return (None, None, None, "");
+            }
+            Ok(cost)
+        }
+        Some(Err(error)) => Err(error),
+    };
+    match state {
+        Err(error) => (
+            Some("-".to_string()),
+            None,
+            Some(format!("Cost basis unavailable: {error}")),
+            "",
+        ),
+        Ok(cost) => {
+            let supporting_base = format!("Cost basis {}", format_fiat(cost.cost_basis, currency));
+            match latest_price.flatten() {
+                None => (
+                    Some("-".to_string()),
+                    Some("-".to_string()),
+                    Some(supporting_base),
+                    "",
+                ),
+                Some(price) => {
+                    let market = sats_to_fiat(cost.holdings_sats, price.close);
+                    if !market.is_finite() || !cost.cost_basis.is_finite() {
+                        return (
+                            Some("-".to_string()),
+                            Some("-".to_string()),
+                            Some(supporting_base),
+                            "",
+                        );
+                    }
+                    let gain = market - cost.cost_basis;
+                    let percent = if cost.cost_basis == 0.0 {
+                        None
+                    } else {
+                        Some(gain / cost.cost_basis.abs() * 100.0)
+                    };
+                    let primary = if gain >= 0.0 {
+                        format!("+{}", format_fiat(gain, currency))
+                    } else {
+                        format_fiat(gain, currency)
+                    };
+                    let tone = if gain >= 0.0 {
+                        "text-tertiary"
+                    } else {
+                        "text-error"
+                    };
+                    let secondary = Some(format_fiat(market, currency));
+                    let supporting = Some(format!(
+                        "{supporting_base} · price as of {}",
+                        format_day_month_datetime(price.close_time)
+                    ));
+                    let _ = percent;
+                    (Some(primary), secondary, supporting, tone)
+                }
+            }
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
-    use super::balance_values;
+    use super::{balance_values, gain_values};
     use crate::domain::civil_time::epoch_seconds;
+    use crate::domain::cost_basis::AddressCostBasis;
+    use crate::domain::price::Price;
     const CLOSE_TIME: i64 = epoch_seconds(2026, 6, 15, 23, 29, 59);
+    fn cost_basis(
+        holdings_sats: i64,
+        cost_basis: f64,
+        coverage: Option<f64>,
+        unpriced: i64,
+    ) -> AddressCostBasis {
+        AddressCostBasis {
+            currency: "USD".to_string(),
+            holdings_sats,
+            priced_sats: holdings_sats.saturating_sub(unpriced),
+            unpriced_sats: unpriced,
+            cost_basis,
+            coverage_percent: coverage,
+            warnings: Vec::new(),
+        }
+    }
+    fn price(close: f64) -> Price {
+        Price {
+            symbol: "USD".to_string(),
+            close_time: CLOSE_TIME,
+            close,
+        }
+    }
     #[test]
     fn balance_values_show_btc_and_the_default_currency_value() {
         assert_eq!(
@@ -145,7 +356,7 @@ mod tests {
             (
                 Some("1 ₿".to_string()),
                 Some("$60,000.00".to_string()),
-                Some("$60,000.00/BTC · as of 2026-06-15 23:29 UTC".to_string()),
+                Some("$60,000.00/BTC · as of 15 Jun. 2026 at 23:29".to_string()),
             ),
         );
         assert_eq!(
@@ -153,7 +364,7 @@ mod tests {
             (
                 Some("1 ₿".to_string()),
                 Some("60,000.00 EUR".to_string()),
-                Some("60,000.00 EUR/BTC · as of 2026-06-15 23:29 UTC".to_string()),
+                Some("60,000.00 EUR/BTC · as of 15 Jun. 2026 at 23:29".to_string()),
             ),
         );
     }
@@ -169,6 +380,90 @@ mod tests {
         assert_eq!(
             balance_values(None, Some(60_000.0), Some(CLOSE_TIME), "USD"),
             (None, None, None),
+        );
+    }
+    #[test]
+    fn gain_values_show_positive_zero_and_negative_gains_with_coverage() {
+        let positive = gain_values(
+            Some(Ok(cost_basis(100_000_000, 10.0, Some(100.0), 0))),
+            Some(Some(price(20.0))),
+            true,
+            "USD",
+        );
+        assert_eq!(positive.0.as_deref(), Some("+$10.00"));
+        assert_eq!(positive.1.as_deref(), Some("$20.00"));
+        assert_eq!(
+            positive.2.as_deref(),
+            Some("Cost basis $10.00 · price as of 15 Jun. 2026 at 23:29")
+        );
+        assert_eq!(positive.3, "text-tertiary");
+        let zero = gain_values(
+            Some(Ok(cost_basis(100_000_000, 10.0, Some(100.0), 0))),
+            Some(Some(price(10.0))),
+            true,
+            "USD",
+        );
+        assert_eq!(zero.0.as_deref(), Some("+$0.00"));
+        assert_eq!(zero.3, "text-tertiary");
+        let negative = gain_values(
+            Some(Ok(cost_basis(100_000_000, 10.0, Some(100.0), 0))),
+            Some(Some(price(5.0))),
+            true,
+            "USD",
+        );
+        assert_eq!(negative.0.as_deref(), Some("-$5.00"));
+        assert_eq!(negative.3, "text-error");
+    }
+    #[test]
+    fn gain_values_render_loading_error_and_missing_price_states() {
+        assert_eq!(
+            gain_values(None, None, false, "USD"),
+            (None, None, None, "")
+        );
+        assert_eq!(
+            gain_values(
+                Some(Ok(cost_basis(100_000_000, 10.0, Some(100.0), 0))),
+                None,
+                false,
+                "USD",
+            ),
+            (None, None, None, "")
+        );
+        let error = gain_values(
+            Some(Err("endpoint down".to_string())),
+            Some(Some(price(20.0))),
+            true,
+            "USD",
+        );
+        assert_eq!(error.0.as_deref(), Some("-"));
+        assert!(error
+            .2
+            .as_deref()
+            .is_some_and(|text| text.contains("endpoint down")));
+        let missing_price = gain_values(
+            Some(Ok(cost_basis(100_000_000, 10.0, Some(100.0), 0))),
+            Some(None),
+            true,
+            "USD",
+        );
+        assert_eq!(missing_price.0.as_deref(), Some("-"));
+        assert_eq!(missing_price.1.as_deref(), Some("-"));
+        assert_eq!(missing_price.2.as_deref(), Some("Cost basis $10.00"));
+        assert_eq!(missing_price.3, "");
+    }
+    #[test]
+    fn gain_values_show_only_the_cost_basis_and_formatted_price_date() {
+        let unpriced = gain_values(
+            Some(Ok(cost_basis(100_000_000, 5.0, Some(50.0), 50_000_000))),
+            Some(Some(price(20.0))),
+            true,
+            "EUR",
+        );
+        assert_eq!(unpriced.0.as_deref(), Some("+15.00 EUR"));
+        assert_eq!(unpriced.1.as_deref(), Some("20.00 EUR"));
+        assert_eq!(
+            unpriced.2.as_deref(),
+            Some("Cost basis 5.00 EUR · price as of 15 Jun. 2026 at 23:29")
         );
     }
 }

@@ -97,6 +97,15 @@ pub fn find_latest_price_between(
         .optional()
         .map_err(Into::into)
 }
+/// Newest stored close of `symbol` at or before `timestamp`.
+#[allow(dead_code)] // Kept as the repository read contract; tests call it directly.
+pub fn latest_price_at_or_before(
+    database: &Database,
+    symbol: &str,
+    timestamp: i64,
+) -> Result<Option<Price>, DatabaseError> {
+    find_latest_price_between(database, symbol, 0, timestamp)
+}
 /// Newest stored close of `symbol`, regardless of how old it is.
 ///
 /// The live price sources cannot be reached without connectivity, so the

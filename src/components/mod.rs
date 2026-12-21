@@ -60,7 +60,7 @@ pub use import_address_dialog::{
     AddressEditData, ImportAddressDialog, ImportAddressDialogMode, ImportAddressOwner,
 };
 pub use interface_settings::{use_interface_settings, InterfaceSettingsContext};
-pub use kpi::{BalanceKpi, Kpi};
+pub use kpi::{BalanceKpi, Kpi, UnrealizedKpi};
 pub use latest_price::use_latest_price;
 pub use modal::Modal;
 pub use multi_select::{MultiSelect, MultiSelectOption};

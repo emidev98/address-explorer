@@ -327,6 +327,7 @@ mod tests {
             );
         }
         assert!(!tables.iter().any(|name| name == "hello_world"));
+        assert!(!tables.iter().any(|name| name == "cost_basis_lot"));
         assert_eq!(view_names(&connection), RECONCILIATION_VIEWS);
         for view in RECONCILIATION_VIEWS {
             let sql = format!("SELECT COUNT(*) FROM {view}"); // allow-sql-format: fixed allowlist.

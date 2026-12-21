@@ -180,6 +180,36 @@ select.md3-input option {
     }
 }
 
+/* Four-card KPI row of the addresses page (addresses, transactions, balance,
+   unrealized gain/loss): four cards on wide screens, two on medium screens,
+   one on narrow screens. */
+.md3-kpi-grid-four {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+}
+
+@media (max-width: 60rem) {
+    .md3-kpi-grid-four {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 40rem) {
+    .md3-kpi-grid-four {
+        grid-template-columns: 1fr;
+    }
+}
+
+/* Gain/loss tones of the unrealized gain/loss KPI value. */
+.md3-kpi-value.text-tertiary {
+    color: var(--md-sys-color-tertiary);
+}
+
+.md3-kpi-value.text-error {
+    color: var(--md-sys-color-error);
+}
+
 /* Seven-card exchange detail KPI row: one card per requested ledger concept.
    Every row is balanced so the last row has no empty slot: four cards followed
    by three on wide screens, and two, two, then three on medium screens.
@@ -272,16 +302,24 @@ select.md3-input option {
     margin-top: 0.25rem;
 }
 
+/* Warning and help actions of a KPI card. They share the top-right corner so
+   a card can show its own warning icon next to the details button. */
+.md3-kpi-actions {
+    position: absolute;
+    top: 0.3rem;
+    right: 0.3rem;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+}
+
 /* Help button and the overlay it reveals. The overlay covers the base value
    and title instead of reflowing the card, so the grid keeps its height while
    the pointer moves between cards. Only the help button previews it on hover
    and pins it open on click; the pinned overlay keeps pointer events so its
    values can be selected and copied. */
 .md3-kpi-help {
-    position: absolute;
-    top: 0.3rem;
-    right: 0.3rem;
-    z-index: 2;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -306,6 +344,25 @@ select.md3-input option {
 }
 
 .md3-kpi-help:focus-visible {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: 2px;
+}
+
+/* Warning trigger of a KPI card. Like the chart's stale-price indicator it
+   uses the shared warning icon and reveals its tooltip on hover, focus, tap,
+   or click. */
+.md3-kpi-warning {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.5rem;
+    height: 1.5rem;
+    border-radius: var(--radius-md3-full);
+    cursor: pointer;
+}
+
+.md3-kpi-warning:focus-visible {
     outline: 2px solid var(--md-sys-color-primary);
     outline-offset: 2px;
 }
@@ -452,12 +509,10 @@ select.md3-input option {
     display: inline-flex;
 }
 
+.md3-tooltip,
 .md3-price-tooltip {
     position: absolute;
     z-index: 20;
-    top: 50%;
-    inset-inline-start: calc(100% + 0.5rem);
-    transform: translateY(-50%);
     display: none;
     flex-direction: column;
     gap: 0.375rem;
@@ -473,6 +528,12 @@ select.md3-input option {
     text-align: start;
 }
 
+.md3-price-tooltip {
+    top: 50%;
+    inset-inline-start: calc(100% + 0.5rem);
+    transform: translateY(-50%);
+}
+
 .md3-price-info:hover .md3-price-tooltip,
 .md3-price-info:focus-within .md3-price-tooltip {
     display: flex;
@@ -480,6 +541,24 @@ select.md3-input option {
 
 .md3-price-tooltip-row {
     white-space: nowrap;
+}
+
+.md3-kpi-tooltip {
+    top: calc(100% + 0.5rem);
+    inset-inline-end: 0;
+    inset-inline-start: auto;
+    transform: none;
+    width: max-content;
+    max-width: min(18rem, calc(100vw - 2rem));
+    white-space: normal;
+}
+
+.md3-tooltip.md3-tooltip-open {
+    display: flex;
+}
+
+.md3-tooltip-row {
+    white-space: normal;
 }
 
 /* Shared pagination bar of data tables, rendered directly below the table:
@@ -1401,7 +1480,6 @@ select.md3-input option {
     background-color: var(--md-sys-color-secondary-container);
 }
 
-.md3-exchange-warning-banner,
 .md3-exchange-warning {
     padding: 0.7rem 0.85rem;
     border-radius: var(--radius-md3-md);
