@@ -138,17 +138,7 @@ pub fn DataSettingsSection() -> Element {
             }
         };
         let passphrase = export_passphrase();
-        if passphrase.chars().count() < password_min() as usize {
-            export_error.set(Some(format!(
-                "Use a backup passphrase of at least {} characters.",
-                password_min()
-            )));
-            return;
-        }
-        if passphrase != export_passphrase_confirm() {
-            export_error.set(Some("The backup passphrases do not match.".to_string()));
-            return;
-        }
+        let confirmation = export_passphrase_confirm();
         file_name.set(normalized.clone());
         export_error.set(None);
         error_message.set(None);
@@ -161,7 +151,19 @@ pub fn DataSettingsSection() -> Element {
         let mut toast = toast;
         let mut export_passphrase = export_passphrase;
         let mut export_passphrase_confirm = export_passphrase_confirm;
+        let mut password_min = password_min;
         spawn(async move {
+            if let Ok(settings) = get_security_settings_api().await {
+                password_min.set(settings.password_min_length);
+            }
+            if let Some(message) =
+                backup_export_validation_error(&passphrase, &confirmation, password_min())
+            {
+                operation.set(DataOperation::Idle);
+                status.set(None);
+                export_error.set(Some(message));
+                return;
+            }
             let exported = export_encrypted_data_api(passphrase.into()).await;
             let result = match exported {
                 Ok(encoded) => match base64::engine::general_purpose::STANDARD.decode(encoded) {
@@ -847,6 +849,22 @@ fn backup_passphrase_present(passphrase: &str) -> bool {
     !passphrase.trim().is_empty()
 }
 
+fn backup_export_validation_error(
+    passphrase: &str,
+    confirmation: &str,
+    password_min: u8,
+) -> Option<String> {
+    if passphrase.chars().count() < password_min as usize {
+        return Some(format!(
+            "Use a backup passphrase of at least {password_min} characters."
+        ));
+    }
+    if passphrase != confirmation {
+        return Some("The backup passphrases do not match.".to_string());
+    }
+    None
+}
+
 /// Detect whether a base64-encoded backup is encrypted from its SQLite header.
 ///
 /// Only the first base64 block needs decoding; the rest of the file is not
@@ -864,7 +882,9 @@ fn encoded_backup_is_encrypted(encoded: &str) -> bool {
 mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     use super::save_export;
-    use super::{backup_passphrase_present, encoded_backup_is_encrypted};
+    use super::{
+        backup_export_validation_error, backup_passphrase_present, encoded_backup_is_encrypted,
+    };
     use base64::Engine;
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -896,6 +916,26 @@ mod tests {
         assert!(backup_passphrase_present("correct horse battery staple"));
         assert!(!backup_passphrase_present(""));
         assert!(!backup_passphrase_present("   "));
+    }
+
+    #[test]
+    fn export_passphrase_validation_uses_the_supplied_minimum() {
+        assert_eq!(
+            backup_export_validation_error("short", "short", 12).as_deref(),
+            Some("Use a backup passphrase of at least 12 characters.")
+        );
+        assert_eq!(
+            backup_export_validation_error("éééé", "éééé", 5).as_deref(),
+            Some("Use a backup passphrase of at least 5 characters.")
+        );
+        assert_eq!(
+            backup_export_validation_error("123456789", "12345678", 9).as_deref(),
+            Some("The backup passphrases do not match.")
+        );
+        assert_eq!(
+            backup_export_validation_error("123456789", "123456789", 9),
+            None
+        );
     }
 
     #[test]
