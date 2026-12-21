@@ -6,6 +6,7 @@ use crate::components::{
     InterfaceSettingsContext, Toast,
 };
 use crate::navigation::Destination;
+use crate::request_activity::{self, ProgressMode, RequestPhase, RequestSnapshot};
 use dioxus::prelude::*;
 /// Application build version shown in every Settings menu.
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -208,6 +209,109 @@ fn CompactNavPanel(
         }
     }
 }
+async fn sleep_ms(milliseconds: u32) {
+    let script = format!("setTimeout(() => dioxus.send(true), {milliseconds})");
+    let mut eval = document::eval(&script);
+    let _ = eval.recv::<bool>().await;
+}
+fn loader_percent(progress: f32) -> u32 {
+    if !progress.is_finite() {
+        return 0;
+    }
+    (progress * 100.0).round().clamp(0.0, 100.0) as u32
+}
+fn loader_valuetext(snapshot: &RequestSnapshot) -> String {
+    match snapshot.phase {
+        RequestPhase::Idle => String::new(),
+        RequestPhase::Completing => "Loading complete".to_string(),
+        RequestPhase::Active => match snapshot.mode {
+            ProgressMode::Indeterminate => {
+                if snapshot.active_count > 1 {
+                    format!("Loading {} requests", snapshot.active_count)
+                } else {
+                    "Loading".to_string()
+                }
+            }
+            ProgressMode::Determinate => {
+                let percent = loader_percent(snapshot.progress);
+                if snapshot.active_count == 1 {
+                    if let (Some(completed), Some(total)) = (snapshot.completed, snapshot.total) {
+                        return format!("Loading: {percent}% ({completed} of {total})");
+                    }
+                }
+                format!("Loading: {percent}%")
+            }
+        },
+    }
+}
+fn loader_status_text(phase: RequestPhase) -> &'static str {
+    match phase {
+        RequestPhase::Idle => "",
+        RequestPhase::Active => "Request in progress",
+        RequestPhase::Completing => "Request complete",
+    }
+}
+/// Thin fixed top overlay showing real request progress. Determinate work
+/// fills left to right; indeterminate work uses a continuous sweep.
+#[component]
+fn RequestLoader() -> Element {
+    let mut current = use_signal(request_activity::snapshot);
+    use_future(move || async move {
+        loop {
+            sleep_ms(100).await;
+            let next = request_activity::snapshot();
+            if next != current() {
+                current.set(next);
+            }
+        }
+    });
+    let snapshot = current();
+    if snapshot.phase == RequestPhase::Idle {
+        return rsx! {};
+    }
+    let valuetext = loader_valuetext(&snapshot);
+    let status_text = loader_status_text(snapshot.phase);
+    let completing = snapshot.phase == RequestPhase::Completing;
+    let determinate = completing || snapshot.mode == ProgressMode::Determinate;
+    let percent = if completing {
+        100
+    } else {
+        loader_percent(snapshot.progress)
+    };
+    rsx! {
+        if determinate {
+            div {
+                class: if completing { "md3-request-loader md3-request-loader-completing" } else { "md3-request-loader" },
+                role: "progressbar",
+                aria_label: "API request progress",
+                aria_valuemin: "0",
+                aria_valuemax: "100",
+                aria_valuenow: "{percent}",
+                aria_valuetext: "{valuetext}",
+                title: "{valuetext}",
+                div {
+                    class: "md3-request-loader-fill",
+                    style: "width: {percent}%;",
+                }
+            }
+        } else {
+            div {
+                class: "md3-request-loader",
+                role: "progressbar",
+                aria_label: "API request progress",
+                aria_valuetext: "{valuetext}",
+                title: "{valuetext}",
+                div { class: "md3-request-loader-indeterminate" }
+            }
+        }
+        div {
+            class: "md3-visually-hidden",
+            role: "status",
+            aria_live: "polite",
+            "{status_text}"
+        }
+    }
+}
 /// Top-level navigation shell. Renders one entry per application screen,
 /// highlights the currently active screen, and exposes the Settings sections
 /// in a hover/tap dropdown attached to the Settings item. On tablet and wider
@@ -334,6 +438,7 @@ pub fn AppShell() -> Element {
             "data-nav-position": navigation_position
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             .as_str(),
             "data-side-nav-collapsed": side_nav_collapsed.to_string(),
+            RequestLoader {}
             header { class: "md3-top-app-bar",
                 button {
                     id: "md3-nav-menu-button",
@@ -615,5 +720,68 @@ mod tests {
             assert!(!destination.label().is_empty());
             assert!(!destination.icon().path().is_empty());
         }
+    }
+
+    #[test]
+    fn loader_percent_rounds_and_clamps_progress() {
+        assert_eq!(loader_percent(0.0), 0);
+        assert_eq!(loader_percent(0.425), 43);
+        assert_eq!(loader_percent(1.0), 100);
+        assert_eq!(loader_percent(1.5), 100);
+        assert_eq!(loader_percent(-0.5), 0);
+        assert_eq!(loader_percent(f32::NAN), 0);
+    }
+    #[test]
+    fn loader_valuetext_describes_determinate_indeterminate_and_completion() {
+        let determinate = RequestSnapshot {
+            phase: RequestPhase::Active,
+            mode: ProgressMode::Determinate,
+            progress: 0.5,
+            active_count: 1,
+            completed: Some(500),
+            total: Some(1_000),
+        };
+        assert_eq!(loader_valuetext(&determinate), "Loading: 50% (500 of 1000)");
+        let multiple = RequestSnapshot {
+            active_count: 2,
+            completed: None,
+            total: None,
+            ..determinate.clone()
+        };
+        assert_eq!(loader_valuetext(&multiple), "Loading: 50%");
+        let indeterminate = RequestSnapshot {
+            phase: RequestPhase::Active,
+            mode: ProgressMode::Indeterminate,
+            progress: 0.0,
+            active_count: 2,
+            completed: None,
+            total: None,
+        };
+        assert_eq!(loader_valuetext(&indeterminate), "Loading 2 requests");
+        let completing = RequestSnapshot {
+            phase: RequestPhase::Completing,
+            mode: ProgressMode::Determinate,
+            progress: 1.0,
+            active_count: 0,
+            completed: None,
+            total: None,
+        };
+        assert_eq!(loader_valuetext(&completing), "Loading complete");
+        assert_eq!(
+            loader_status_text(RequestPhase::Active),
+            "Request in progress"
+        );
+        assert_eq!(
+            loader_status_text(RequestPhase::Completing),
+            "Request complete"
+        );
+        assert_eq!(loader_status_text(RequestPhase::Idle), "");
+        assert_eq!(
+            loader_valuetext(&RequestSnapshot {
+                phase: RequestPhase::Idle,
+                ..determinate
+            }),
+            ""
+        );
     }
 }

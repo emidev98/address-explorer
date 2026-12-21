@@ -26,6 +26,11 @@ macro_rules! remote_forward_no_body {
                 .await;
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let __api_activity = $crate::request_activity::begin_local(
+            stringify!($method),
+            &format!($path $(, $path_arg)*),
+        );
     };
 }
 
@@ -54,6 +59,11 @@ macro_rules! remote_forward_body {
                 .await;
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let __api_activity = $crate::request_activity::begin_local(
+            stringify!($method),
+            &format!($path $(, $path_arg)*),
+        );
     };
 }
 
@@ -109,6 +119,11 @@ macro_rules! remote_post_with_timeout {
                 .await;
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let __api_activity = $crate::request_activity::begin_local(
+            "POST",
+            &format!($path $(, $path_arg)*),
+        );
     };
 }
 
@@ -133,6 +148,8 @@ macro_rules! remote_post_session {
                 return Ok(result);
             }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let __api_activity = $crate::request_activity::begin_local("POST", $path);
     };
 }
 

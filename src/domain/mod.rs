@@ -22,3 +22,33 @@ pub mod security_settings;
 pub mod table;
 pub mod theme;
 pub mod transaction;
+
+/// One progress report from a service workflow.
+///
+/// `total == None` (or `Some(0)`) means the work is not measurable yet.
+#[allow(dead_code)] // Consumed by the linked workflow and transport slices.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ProgressUpdate {
+    pub completed: u64,
+    pub total: Option<u64>,
+}
+
+#[allow(dead_code)] // Consumed by the linked workflow and transport slices.
+impl ProgressUpdate {
+    pub(crate) const fn indeterminate() -> Self {
+        Self {
+            completed: 0,
+            total: None,
+        }
+    }
+
+    pub(crate) const fn determinate(completed: u64, total: u64) -> Self {
+        if total == 0 {
+            return Self::indeterminate();
+        }
+        Self {
+            completed,
+            total: Some(total),
+        }
+    }
+}
