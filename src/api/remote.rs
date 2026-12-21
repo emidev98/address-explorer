@@ -8,6 +8,7 @@ use crate::clients::response::read_limited;
 use crate::domain::health::Health;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::domain::health::{API_VERSION, API_VERSION_HEADER};
+use crate::domain::ProgressUpdate;
 #[cfg(not(target_arch = "wasm32"))]
 use dioxus::fullstack::{ClientRequest, Method};
 use dioxus_fullstack_core::ServerFnError;
@@ -15,6 +16,8 @@ use dioxus_fullstack_core::ServerFnError;
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -56,7 +59,28 @@ where
     let base_url = crate::backend::remote_base_url()
         .ok_or_else(|| ServerFnError::new("No remote backend URL is configured."))?;
     let _activity = crate::request_activity::begin_remote(method.as_str(), path);
-    call_at(&base_url, method, path, query, body, timeout).await
+    let tracker_id = _activity
+        .as_ref()
+        .map(crate::request_activity::RequestActivityGuard::id);
+    let progress_id = tracker_id.and_then(|_| new_progress_id());
+    let _poll = match (tracker_id, progress_id.as_deref()) {
+        (Some(tracker_id), Some(progress_id)) => Some(start_progress_polling(
+            base_url.clone(),
+            progress_id.to_string(),
+            tracker_id,
+        )),
+        _ => None,
+    };
+    call_at(
+        &base_url,
+        method,
+        path,
+        query,
+        body,
+        timeout,
+        progress_id.as_deref(),
+    )
+    .await
 }
 
 /// Health check against an explicit base URL. Used by Settings and startup.
@@ -69,6 +93,7 @@ pub async fn health_at(base_url: &str) -> Result<Health, ServerFnError> {
         None,
         None,
         HEALTH_TIMEOUT,
+        None,
     )
     .await
 }
@@ -113,6 +138,125 @@ fn response_cap(timeout: Duration) -> usize {
         }
     }
 }
+const PROGRESS_POLL_INTERVAL: Duration = Duration::from_millis(200);
+const PROGRESS_RESPONSE_CAP: usize = 64 * 1024;
+
+struct ProgressPollGuard(Arc<AtomicBool>);
+
+impl Drop for ProgressPollGuard {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+fn new_progress_id() -> Option<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::getrandom(&mut bytes).ok()?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut id = String::with_capacity(32);
+    for byte in bytes {
+        id.push(HEX[(byte >> 4) as usize] as char);
+        id.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    Some(id)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn start_progress_polling(
+    base_url: String,
+    progress_id: String,
+    tracker_id: u64,
+) -> ProgressPollGuard {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_for_task = Arc::clone(&stop);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(PROGRESS_POLL_INTERVAL).await;
+            if stop_for_task.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Some(update) = fetch_progress_at(&base_url, &progress_id).await {
+                crate::request_activity::update_request(tracker_id, update);
+            }
+        }
+    });
+    ProgressPollGuard(stop)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+async fn fetch_progress_at(base_url: &str, progress_id: &str) -> Option<ProgressUpdate> {
+    let client = native_client().ok()?;
+    let url = format!(
+        "{}/api/progress/{progress_id}",
+        base_url.trim_end_matches('/')
+    );
+    let mut request = client
+        .get(url)
+        .header(API_VERSION_HEADER, API_VERSION.to_string())
+        .timeout(Duration::from_secs(2));
+    if let Some(token) = crate::backend::session_token() {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = read_limited(response, PROGRESS_RESPONSE_CAP).await.ok()?;
+    serde_json::from_slice::<ProgressUpdate>(&bytes).ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn start_progress_polling(
+    base_url: String,
+    progress_id: String,
+    tracker_id: u64,
+) -> ProgressPollGuard {
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_for_task = Arc::clone(&stop);
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            sleep_ms(PROGRESS_POLL_INTERVAL.as_millis() as u32).await;
+            if stop_for_task.load(Ordering::Relaxed) {
+                break;
+            }
+            if let Some(update) = fetch_progress_at(&base_url, &progress_id).await {
+                crate::request_activity::update_request(tracker_id, update);
+            }
+        }
+    });
+    ProgressPollGuard(stop)
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn sleep_ms(milliseconds: u32) {
+    let script = format!("setTimeout(() => dioxus.send(true), {milliseconds})");
+    let mut eval = dioxus::document::eval(&script);
+    let _ = eval.recv::<bool>().await;
+}
+
+#[cfg(target_arch = "wasm32")]
+async fn fetch_progress_at(base_url: &str, progress_id: &str) -> Option<ProgressUpdate> {
+    use crate::domain::health::{API_VERSION, API_VERSION_HEADER};
+    let url = format!(
+        "{}/api/progress/{progress_id}",
+        base_url.trim_end_matches('/')
+    );
+    let client = reqwest::Client::new();
+    let mut request = client
+        .get(url)
+        .header(API_VERSION_HEADER, API_VERSION.to_string())
+        .timeout(Duration::from_secs(2));
+    if let Some(token) = crate::backend::session_token() {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let response = request.send().await.ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let bytes = read_limited(response, PROGRESS_RESPONSE_CAP).await.ok()?;
+    serde_json::from_slice::<ProgressUpdate>(&bytes).ok()
+}
+
 /// Translate a non-success response into the shared server-function error.
 fn remote_error(path: &str, status: reqwest::StatusCode, bytes: &[u8]) -> ServerFnError {
     match serde_json::from_slice::<RemoteErrorPayload>(bytes) {
@@ -137,6 +281,7 @@ async fn call_at<T>(
     query: Option<Value>,
     body: Option<Value>,
     timeout: Duration,
+    progress_id: Option<&str>,
 ) -> Result<T, ServerFnError>
 where
     T: DeserializeOwned,
@@ -152,10 +297,15 @@ where
     // the origin with the configured backend URL.
     let mut request = ClientRequest::new(method.clone(), path.to_string(), query_value);
     let base_url = base_url.trim_end_matches('/');
-    let target = match request.url.query() {
+    let mut target = match request.url.query() {
         Some(query) => format!("{base_url}{}?{query}", request.url.path()),
         None => format!("{base_url}{}", request.url.path()),
     };
+    if let Some(progress_id) = progress_id {
+        target.push(if target.contains('?') { '&' } else { '?' });
+        target.push_str("progress_id=");
+        target.push_str(progress_id);
+    }
     request.url = target
         .parse()
         .map_err(|error| ServerFnError::new(format!("Invalid backend URL: {error}")))?;
@@ -234,6 +384,7 @@ async fn call_at<T>(
     query: Option<Value>,
     body: Option<Value>,
     timeout: Duration,
+    progress_id: Option<&str>,
 ) -> Result<T, ServerFnError>
 where
     T: DeserializeOwned,
@@ -264,6 +415,11 @@ where
             url.push('?');
             url.push_str(&query);
         }
+    }
+    if let Some(progress_id) = progress_id {
+        url.push(if url.contains('?') { '&' } else { '?' });
+        url.push_str("progress_id=");
+        url.push_str(progress_id);
     }
 
     let client = reqwest::Client::new();
@@ -318,7 +474,7 @@ mod tests {
     use super::*;
     use crate::domain::health::API_VERSION;
     use dioxus::server::axum::{
-        extract::Query,
+        extract::{Path, Query},
         http::StatusCode,
         routing::{get, post},
         Json, Router,
@@ -358,6 +514,16 @@ mod tests {
                         })),
                     )
                 }),
+            )
+            .route(
+                "/api/progress/{id}",
+                get(|Path(id): Path<String>| async move {
+                    if id == "a".repeat(32) {
+                        Json(ProgressUpdate::determinate(3, 4))
+                    } else {
+                        Json(ProgressUpdate::indeterminate())
+                    }
+                }),
             );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -388,6 +554,7 @@ mod tests {
             None,
             Some(body.clone()),
             CALL_TIMEOUT,
+            None,
         )
         .await
         .expect("echo response");
@@ -404,6 +571,7 @@ mod tests {
             Some(json!({ "symbol": "USD", "close_time": 42 })),
             None,
             CALL_TIMEOUT,
+            None,
         )
         .await
         .expect("query response");
@@ -433,6 +601,21 @@ mod tests {
             other => panic!("expected a server error, got {other}"),
         }
     }
+    #[tokio::test]
+    async fn progress_polls_parse_unit_updates_and_ids_are_random_hex() {
+        let base = mock_server().await;
+        let id = "a".repeat(32);
+        assert_eq!(
+            fetch_progress_at(&base, &id).await,
+            Some(ProgressUpdate::determinate(3, 4))
+        );
+        let generated = new_progress_id().expect("progress id"); // allow-unwrap: getrandom available.
+        assert_eq!(generated.len(), 32);
+        assert!(generated
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)));
+    }
+
     #[test]
     fn non_json_error_uses_the_status_and_path() {
         match remote_error("/api/example", StatusCode::BAD_GATEWAY, b"not json") {
@@ -451,9 +634,17 @@ mod tests {
     #[tokio::test]
     async fn version_error_envelope_is_preserved() {
         let base = mock_server().await;
-        let error = call_at::<Value>(&base, Method::GET, "/api/error", None, None, CALL_TIMEOUT)
-            .await
-            .expect_err("version error");
+        let error = call_at::<Value>(
+            &base,
+            Method::GET,
+            "/api/error",
+            None,
+            None,
+            CALL_TIMEOUT,
+            None,
+        )
+        .await
+        .expect_err("version error");
         match error {
             ServerFnError::ServerError {
                 message,

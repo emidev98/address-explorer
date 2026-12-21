@@ -93,6 +93,10 @@ fn build_router() -> dioxus::server::axum::Router {
     use dioxus::server::axum::{extract::DefaultBodyLimit, middleware};
 
     dioxus::server::router(app::Root)
+        .route(
+            "/api/progress/{id}",
+            dioxus::server::axum::routing::get(api::progress::get_progress),
+        )
         .layer(DefaultBodyLimit::max(
             security::body_limit::MAX_BACKUP_REQUEST_BYTES,
         ))
