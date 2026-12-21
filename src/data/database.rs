@@ -174,7 +174,7 @@ impl Database {
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.pragma_update(None, "secure_delete", true)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        run_migrations(&mut connection, true)?;
+        run_migrations(&mut connection, true, &mut |_, _| {})?;
         Ok(Self {
             connection: std::sync::Arc::new(Mutex::new(connection)),
             path: Some(path),
@@ -197,7 +197,7 @@ impl Database {
         let mut connection = open_connection_with_key(&path, key, salt)?;
         set_private_file(&path).map_err(DatabaseError::new)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        run_migrations(&mut connection, true)?;
+        run_migrations(&mut connection, true, &mut |_, _| {})?;
         Ok(Self {
             connection: std::sync::Arc::new(Mutex::new(connection)),
             path: Some(path),
@@ -221,7 +221,7 @@ impl Database {
     pub fn open_in_memory() -> Result<Self, DatabaseError> {
         let mut connection = Connection::open_in_memory()?;
         connection.pragma_update(None, "foreign_keys", true)?;
-        run_migrations(&mut connection, false)?;
+        run_migrations(&mut connection, false, &mut |_, _| {})?;
         Ok(Self {
             connection: std::sync::Arc::new(Mutex::new(connection)),
             path: None,

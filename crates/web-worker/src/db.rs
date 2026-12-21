@@ -1,9 +1,11 @@
 //! Browser database lifecycle: relaxed-idb VFS, migrations, seeds, export.
 
+use crate::application::ProgressReporter;
 use crate::data::encryption::{
     is_plaintext_sqlite, salt_from_header, EncryptionError, VaultKey, SALT_LEN,
 };
 use crate::data::{backup, migrations, seeds, Database};
+use crate::domain::ProgressUpdate;
 use address_explorer_core::WEB_DATABASE_FILE;
 use rusqlite::{Connection, OpenFlags, MAIN_DB};
 use sqlite_wasm_vfs::relaxed_idb::{
@@ -95,6 +97,27 @@ impl BrowserDatabase {
             key,
             true,
             validate_imported,
+            None,
+        )
+        .await
+    }
+
+    /// Open a browser database while forwarding migration and seed progress.
+    pub async fn open_with_util_progress(
+        seed_url: &str,
+        util: Rc<RelaxedIdbUtil>,
+        key: Option<(&VaultKey, &[u8; SALT_LEN])>,
+        validate_imported: bool,
+        progress: ProgressReporter,
+    ) -> Result<Self, String> {
+        Self::open_named(
+            seed_url,
+            util,
+            WEB_DATABASE_FILE,
+            key,
+            true,
+            validate_imported,
+            Some(progress),
         )
         .await
     }
@@ -107,6 +130,7 @@ impl BrowserDatabase {
         key: Option<(&VaultKey, &[u8; SALT_LEN])>,
         run_migrations: bool,
         validate_imported: bool,
+        progress: Option<ProgressReporter>,
     ) -> Result<Self, String> {
         let encrypted = key.is_some();
         let mut connection = open_connection(filename, encrypted)?;
@@ -149,7 +173,12 @@ impl BrowserDatabase {
                 let text = fetch_seed(seed_url).await?;
                 seeds::set_packed_pricing_text(text);
             }
-            migrations::run_migrations(&mut connection, true)
+            let mut report = |completed, total| {
+                if let Some(progress) = &progress {
+                    progress.report(ProgressUpdate { completed, total });
+                }
+            };
+            migrations::run_migrations(&mut connection, true, &mut report)
                 .map_err(|error| format!("browser database migration failed: {error}"))?;
             backup::validate_current_schema(&connection)
                 .map_err(|error| format!("the browser database schema is invalid: {error}"))?;

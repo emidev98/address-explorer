@@ -476,13 +476,17 @@ pub fn save_idle_timeout(timeout: IdleTimeout) -> Result<EncryptionStatus, Encry
 ///
 /// The live database is copied directly into an encrypted destination, so no
 /// plaintext temporary file is written.
-pub fn export_encrypted(passphrase: &str) -> Result<Vec<u8>, EncryptionError> {
+pub fn export_encrypted(
+    passphrase: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<Vec<u8>, EncryptionError> {
     let _operation = begin_operation()?;
     crate::domain::security_settings::validate_password(
         passphrase,
         policy::current().password_min_length,
     )
     .map_err(|error| EncryptionError::Message(error.to_string()))?;
+    progress(0, None);
     let database = open_database().map_err(|_| EncryptionError::Locked)?;
     let source = database.connection().map_err(EncryptionError::from)?;
     let salt = generate_salt()?;
@@ -509,7 +513,9 @@ pub fn export_encrypted(passphrase: &str) -> Result<Vec<u8>, EncryptionError> {
     let bytes = fs::read(&temporary).map_err(EncryptionError::from);
     let _ = fs::remove_file(&temporary);
     remove_sidecars(&temporary);
-    bytes
+    let bytes = bytes?;
+    progress(1, Some(1));
+    Ok(bytes)
 }
 
 /// Import an Address Explorer backup into the encrypted database.
@@ -520,6 +526,7 @@ pub fn export_encrypted(passphrase: &str) -> Result<Vec<u8>, EncryptionError> {
 pub fn import_encrypted(
     bytes: &[u8],
     passphrase: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<EncryptionStatus, EncryptionError> {
     if bytes.is_empty() {
         return Err(EncryptionError::Message(
@@ -527,8 +534,9 @@ pub fn import_encrypted(
         ));
     }
     if crate::data::encryption::is_plaintext_sqlite(bytes) {
-        return import_plaintext(bytes);
+        return import_plaintext(bytes, progress);
     }
+    progress(0, None);
     let salt = salt_from_header(bytes)?;
     let key = derive_key(passphrase, &salt)?;
     let path = {
@@ -553,7 +561,7 @@ pub fn import_encrypted(
     crate::security::files::best_effort_overwrite_and_remove(&temporary);
     remove_sidecars(&temporary);
     let plaintext = plaintext?;
-    import_plaintext(&plaintext)
+    import_plaintext(&plaintext, progress)
 }
 
 /// Import validated plaintext bytes into the unlocked encrypted database.
@@ -561,7 +569,10 @@ pub fn import_encrypted(
 /// The live file is replaced only after the imported database has passed
 /// schema, integrity, and foreign-key validation. The validated plaintext is
 /// wrapped in a new SQLCipher file with the existing key.
-fn import_plaintext(bytes: &[u8]) -> Result<EncryptionStatus, EncryptionError> {
+fn import_plaintext(
+    bytes: &[u8],
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<EncryptionStatus, EncryptionError> {
     let _transition = TRANSITION.lock().map_err(|_| {
         EncryptionError::Message("the vault transition lock was poisoned".to_string())
     })?;
@@ -591,6 +602,8 @@ fn import_plaintext(bytes: &[u8]) -> Result<EncryptionStatus, EncryptionError> {
         }
     };
 
+    let byte_total = bytes.len() as u64;
+    progress(0, Some(byte_total));
     let mut source = {
         let mut connection = Connection::open_in_memory().map_err(EncryptionError::from)?;
         connection
@@ -599,13 +612,16 @@ fn import_plaintext(bytes: &[u8]) -> Result<EncryptionStatus, EncryptionError> {
         connection
             .pragma_update(None, "foreign_keys", true)
             .map_err(EncryptionError::from)?;
-        super::backup::precheck_connection(&connection).map_err(EncryptionError::from)?;
-        super::backup::validate_source_schema(&connection).map_err(EncryptionError::from)?;
         connection
     };
+    progress(byte_total, Some(byte_total));
+    progress(0, None);
+    super::backup::precheck_connection(&source).map_err(EncryptionError::from)?;
+    super::backup::validate_source_schema(&source).map_err(EncryptionError::from)?;
     // The source schema now matches the canonical schema for its declared
     // version, so it is safe to run the normal data migrations before copying.
-    super::migrations::run_migrations(&mut source, false).map_err(EncryptionError::from)?;
+    super::migrations::run_migrations(&mut source, false, &mut *progress)
+        .map_err(EncryptionError::from)?;
     super::backup::validate_current_schema(&source).map_err(EncryptionError::from)?;
     super::backup::foreign_key_check(&source).map_err(EncryptionError::from)?;
 
@@ -613,8 +629,10 @@ fn import_plaintext(bytes: &[u8]) -> Result<EncryptionStatus, EncryptionError> {
     fresh
         .pragma_update(None, "foreign_keys", true)
         .map_err(EncryptionError::from)?;
-    super::migrations::run_migrations(&mut fresh, true).map_err(EncryptionError::from)?;
-    super::backup::copy_application_data(&source, &mut fresh).map_err(EncryptionError::from)?;
+    super::migrations::run_migrations(&mut fresh, true, &mut *progress)
+        .map_err(EncryptionError::from)?;
+    super::backup::copy_application_data(&source, &mut fresh, &mut *progress)
+        .map_err(EncryptionError::from)?;
     super::backup::integrity_check(&fresh).map_err(EncryptionError::from)?;
     super::backup::validate_current_schema(&fresh).map_err(EncryptionError::from)?;
     super::backup::foreign_key_check(&fresh).map_err(EncryptionError::from)?;
@@ -632,6 +650,7 @@ fn import_plaintext(bytes: &[u8]) -> Result<EncryptionStatus, EncryptionError> {
             .map_err(EncryptionError::from)?;
     }
 
+    progress(0, None);
     let encrypted = temporary_path(&path, "import-enc");
     {
         let source = imported.connection().map_err(EncryptionError::from)?;
@@ -641,26 +660,38 @@ fn import_plaintext(bytes: &[u8]) -> Result<EncryptionStatus, EncryptionError> {
     }
     drop(imported);
     validate_encrypted_file(&encrypted, &key, &salt)?;
+    progress(0, None);
     replace_file(&encrypted, &path)?;
     let database =
         Database::open_path_with_key(&path, &key, &salt).map_err(EncryptionError::from)?;
     settings_repository::save_encryption_idle_timeout(&database, timeout)
         .map_err(EncryptionError::from)?;
     drop(database);
-    let mut vault = VAULT
-        .write()
-        .map_err(|_| EncryptionError::Message("the vault lock was poisoned".to_string()))?;
-    let vault = vault
-        .as_mut()
-        .ok_or_else(|| EncryptionError::Message("the vault is not initialized".to_string()))?;
-    vault.idle_timeout = timeout;
-    vault.last_activity = Instant::now();
-    Ok(vault.status())
+    let status = {
+        let mut vault = VAULT
+            .write()
+            .map_err(|_| EncryptionError::Message("the vault lock was poisoned".to_string()))?;
+        let vault = vault
+            .as_mut()
+            .ok_or_else(|| EncryptionError::Message("the vault is not initialized".to_string()))?;
+        vault.idle_timeout = timeout;
+        vault.last_activity = Instant::now();
+        vault.status()
+    };
+    progress(1, Some(1));
+    Ok(status)
 }
 
 /// Replace the active database with a fresh migrated and seeded database,
 /// preserving encryption in place.
 pub fn reset_to_defaults() -> Result<EncryptionStatus, EncryptionError> {
+    reset_to_defaults_with_progress(&mut |_, _| {})
+}
+
+/// Same as [`reset_to_defaults`] while reporting migration and reset stages.
+pub(crate) fn reset_to_defaults_with_progress(
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<EncryptionStatus, EncryptionError> {
     let _transition = TRANSITION.lock().map_err(|_| {
         EncryptionError::Message("the vault transition lock was poisoned".to_string())
     })?;
@@ -680,14 +711,17 @@ pub fn reset_to_defaults() -> Result<EncryptionStatus, EncryptionError> {
         }
     };
 
+    progress(0, None);
     let reset_timeout = IdleTimeout::default();
     let mut connection = Connection::open_in_memory().map_err(EncryptionError::from)?;
     connection
         .pragma_update(None, "foreign_keys", true)
         .map_err(EncryptionError::from)?;
-    super::migrations::run_migrations(&mut connection, true).map_err(EncryptionError::from)?;
+    super::migrations::run_migrations(&mut connection, true, progress)
+        .map_err(EncryptionError::from)?;
     super::backup::validate_current_schema(&connection).map_err(EncryptionError::from)?;
     super::backup::foreign_key_check(&connection).map_err(EncryptionError::from)?;
+    progress(0, None);
     let encrypted = temporary_path(&path, "reset-enc");
     {
         let result = export_encrypted_copy(&connection, &encrypted, &key, &salt);
@@ -695,6 +729,7 @@ pub fn reset_to_defaults() -> Result<EncryptionStatus, EncryptionError> {
         result?;
     }
     validate_encrypted_file(&encrypted, &key, &salt)?;
+    progress(0, None);
     replace_file(&encrypted, &path)?;
     let database =
         Database::open_path_with_key(&path, &key, &salt).map_err(EncryptionError::from)?;
@@ -704,15 +739,19 @@ pub fn reset_to_defaults() -> Result<EncryptionStatus, EncryptionError> {
         .map_err(|error| EncryptionError::Message(error.to_string()))?;
     drop(database);
     session::clear();
-    let mut vault = VAULT
-        .write()
-        .map_err(|_| EncryptionError::Message("the vault lock was poisoned".to_string()))?;
-    let vault = vault
-        .as_mut()
-        .ok_or_else(|| EncryptionError::Message("the vault is not initialized".to_string()))?;
-    vault.idle_timeout = reset_timeout;
-    vault.last_activity = Instant::now();
-    Ok(vault.status())
+    let status = {
+        let mut vault = VAULT
+            .write()
+            .map_err(|_| EncryptionError::Message("the vault lock was poisoned".to_string()))?;
+        let vault = vault
+            .as_mut()
+            .ok_or_else(|| EncryptionError::Message("the vault is not initialized".to_string()))?;
+        vault.idle_timeout = reset_timeout;
+        vault.last_activity = Instant::now();
+        vault.status()
+    };
+    progress(1, Some(1));
+    Ok(status)
 }
 
 /// Erase the encrypted database and return to the mandatory setup screen.
@@ -996,16 +1035,22 @@ mod tests {
         assert_eq!(configured.idle_timeout, IdleTimeout::OneHour);
         assert!(setup("another password").is_err());
         let encrypted_header = fs::read(&path).unwrap(); // allow-unwrap: test setup.
-        assert!(import_plaintext(&encrypted_header).is_err());
+        assert!(import_plaintext(&encrypted_header, &mut |_, _| {}).is_err());
 
         let backup = super::super::backup::export_to_bytes(&open_database().unwrap()).unwrap(); // allow-unwrap: test setup.
         assert!(super::super::encryption::is_plaintext_sqlite(&backup));
-        let encrypted_backup = export_encrypted("backup passphrase").unwrap(); // allow-unwrap: test setup.
+        let mut updates = Vec::new();
+        let mut report = |completed: u64, total: Option<u64>| updates.push((completed, total));
+        let encrypted_backup = export_encrypted("backup passphrase", &mut report).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(updates.first(), Some(&(0, None)));
+        assert_eq!(updates.last(), Some(&(1, Some(1))));
         assert!(!super::super::encryption::is_plaintext_sqlite(
             &encrypted_backup
         ));
-        assert!(import_encrypted(&encrypted_backup, "wrong backup passphrase").is_err());
-        import_encrypted(&encrypted_backup, "backup passphrase").unwrap(); // allow-unwrap: test setup.
+        assert!(
+            import_encrypted(&encrypted_backup, "wrong backup passphrase", &mut |_, _| {}).is_err()
+        );
+        import_encrypted(&encrypted_backup, "backup passphrase", &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         assert!(open_database().is_ok());
         assert!(!backup
             .windows(b"first password".len())
@@ -1024,7 +1069,7 @@ mod tests {
         lock().unwrap(); // allow-unwrap: test setup.
         assert!(unlock("first password").is_err());
         unlock("second password").unwrap(); // allow-unwrap: test setup.
-        import_encrypted(&backup, "").unwrap(); // allow-unwrap: test setup.
+        import_encrypted(&backup, "", &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         assert!(open_database().is_ok());
         let stored = settings_repository::load_security_settings(&open_database().unwrap()) // allow-unwrap: test setup.
             .unwrap() // allow-unwrap: test setup.
@@ -1057,7 +1102,7 @@ mod tests {
         let path = test_path("conversion");
         {
             let mut connection = Connection::open(&path).unwrap(); // allow-unwrap: test setup.
-            migrations::run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+            migrations::run_migrations(&mut connection, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
             connection
                 .execute(
                     "INSERT INTO setting (key, value) VALUES ('theme', 'forest')",

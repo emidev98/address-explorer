@@ -67,7 +67,10 @@ fn quoted_columns(connection: &Connection, table: &str) -> Result<String, Databa
 pub(crate) fn copy_plaintext_into_encrypted(
     plaintext_path: &str,
     target: &mut Connection,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(), DatabaseError> {
+    let total = APPLICATION_TABLES.len() as u64;
+    progress(0, Some(total));
     let escaped = plaintext_path.replace('\'', "''");
     target.pragma_update(None, "foreign_keys", false)?;
     let result = (|| -> Result<(), DatabaseError> {
@@ -88,7 +91,7 @@ pub(crate) fn copy_plaintext_into_encrypted(
         }
         let version: i32 =
             target.pragma_query_value(Some("plaintext"), "user_version", |row| row.get(0))?;
-        for table in APPLICATION_TABLES {
+        for (index, table) in APPLICATION_TABLES.iter().enumerate() {
             let columns = quoted_columns(target, table)?;
             // allow-sql-format: tables come from APPLICATION_TABLES and columns from the schema.
             target.execute(
@@ -97,6 +100,7 @@ pub(crate) fn copy_plaintext_into_encrypted(
                 ),
                 [],
             )?;
+            progress(index as u64 + 1, Some(total));
         }
         target.pragma_update(None, "user_version", version)?;
         target.execute_batch("DETACH DATABASE plaintext;")?;
@@ -213,15 +217,20 @@ pub fn validate_source_schema(connection: &Connection) -> Result<(), DatabaseErr
 pub fn copy_application_data(
     source: &Connection,
     target: &mut Connection,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(), DatabaseError> {
+    let total = APPLICATION_TABLES.len() as u64;
+    progress(0, Some(total));
     target.pragma_update(None, "foreign_keys", false)?;
     let transaction = target.transaction()?;
-    for table in APPLICATION_TABLES {
+    let mut ignore_row_progress = |_: u64, _: Option<u64>| {};
+    for (index, table) in APPLICATION_TABLES.iter().enumerate() {
         // The fresh target already contains seeded reference rows. A backup
         // replaces the application data, so clear the table first.
         // allow-sql-format: table comes from the fixed allowlist.
         transaction.execute(&format!("DELETE FROM \"{table}\""), [])?; // allow-sql-format: fixed allowlist.
-        copy_table(source, &transaction, table)?;
+        copy_table(source, &transaction, table, &mut ignore_row_progress)?;
+        progress(index as u64 + 1, Some(total));
     }
     transaction.commit()?;
     target.pragma_update(None, "foreign_keys", true)?;
@@ -233,7 +242,9 @@ fn copy_table(
     source: &Connection,
     target: &rusqlite::Transaction<'_>,
     table: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(), DatabaseError> {
+    progress(0, None);
     let source_columns = table_columns(source, table)?;
     let target_columns = table_columns(target, table)?;
     if source_columns.is_empty() || target_columns.is_empty() {
@@ -269,12 +280,15 @@ fn copy_table(
     let mut select_statement = source.prepare(&select)?;
     let mut insert_statement = target.prepare(&insert)?;
     let mut rows = select_statement.query([])?;
+    let mut copied = 0u64;
     while let Some(row) = rows.next()? {
         let mut values = Vec::with_capacity(columns.len());
         for index in 0..columns.len() {
             values.push(row.get::<_, rusqlite::types::Value>(index)?);
         }
         insert_statement.execute(rusqlite::params_from_iter(values.iter()))?;
+        copied += 1;
+        progress(copied, None);
     }
     Ok(())
 }
@@ -371,7 +385,11 @@ mod files {
     /// The live database is backed up first. Any failure restores that safety
     /// copy so a rejected import never destroys the current data.
     #[allow(dead_code)]
-    pub fn import_from_bytes(database: &Database, bytes: &[u8]) -> Result<(), DatabaseError> {
+    pub fn import_from_bytes(
+        database: &Database,
+        bytes: &[u8],
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<(), DatabaseError> {
         if bytes.is_empty() {
             return Err(DatabaseError::new("the selected SQLite file is empty"));
         }
@@ -380,6 +398,7 @@ mod files {
                 "the selected file is not a SQLite database",
             ));
         }
+        progress(0, None);
 
         let directory = temp_directory(database);
         fs::create_dir_all(&directory)?;
@@ -389,25 +408,30 @@ mod files {
 
         let safety = TempPath::new(directory, "before-import");
         let mut live = database.connection()?;
-        backup_database(&live, safety.path())?;
-        if let Err(error) = restore_database(&mut live, candidate.path()) {
-            let _ = restore_database(&mut live, safety.path());
+        backup_database(&live, safety.path(), &mut *progress)?;
+        if let Err(error) = restore_database(&mut live, candidate.path(), &mut *progress) {
+            let _ = restore_database(&mut live, safety.path(), &mut |_, _| {});
             return Err(error);
         }
         if let Err(error) = validate_current_schema(&live) {
-            let _ = restore_database(&mut live, safety.path());
+            let _ = restore_database(&mut live, safety.path(), &mut |_, _| {});
             return Err(error);
         }
         if let Err(error) = foreign_key_check(&live) {
-            let _ = restore_database(&mut live, safety.path());
+            let _ = restore_database(&mut live, safety.path(), &mut |_, _| {});
             return Err(error);
         }
+        progress(1, Some(1));
         Ok(())
     }
 
     /// Replace the live database with a freshly migrated and seeded database.
     #[allow(dead_code)]
-    pub fn reset_to_defaults(database: &Database) -> Result<(), DatabaseError> {
+    pub fn reset_to_defaults(
+        database: &Database,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<(), DatabaseError> {
+        progress(0, None);
         let directory = temp_directory(database);
         fs::create_dir_all(&directory)?;
         let fresh = TempPath::new(directory.clone(), "reset");
@@ -419,19 +443,20 @@ mod files {
 
         let safety = TempPath::new(directory, "before-reset");
         let mut live = database.connection()?;
-        backup_database(&live, safety.path())?;
-        if let Err(error) = restore_database(&mut live, fresh.path()) {
-            let _ = restore_database(&mut live, safety.path());
+        backup_database(&live, safety.path(), &mut *progress)?;
+        if let Err(error) = restore_database(&mut live, fresh.path(), &mut *progress) {
+            let _ = restore_database(&mut live, safety.path(), &mut |_, _| {});
             return Err(error);
         }
         if let Err(error) = validate_current_schema(&live) {
-            let _ = restore_database(&mut live, safety.path());
+            let _ = restore_database(&mut live, safety.path(), &mut |_, _| {});
             return Err(error);
         }
         if let Err(error) = foreign_key_check(&live) {
-            let _ = restore_database(&mut live, safety.path());
+            let _ = restore_database(&mut live, safety.path(), &mut |_, _| {});
             return Err(error);
         }
+        progress(1, Some(1));
         Ok(())
     }
 
@@ -483,7 +508,12 @@ mod files {
     }
 
     #[allow(dead_code)]
-    fn backup_database(connection: &Connection, path: &Path) -> Result<(), DatabaseError> {
+    fn backup_database(
+        connection: &Connection,
+        path: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<(), DatabaseError> {
+        progress(0, None);
         for attempt in 0..BUSY_RETRIES {
             match connection.backup(MAIN_DB, path, None) {
                 Ok(()) => return Ok(()),
@@ -499,9 +529,19 @@ mod files {
     }
 
     #[allow(dead_code)]
-    fn restore_database(connection: &mut Connection, path: &Path) -> Result<(), DatabaseError> {
+    fn restore_database(
+        connection: &mut Connection,
+        path: &Path,
+        progress: &mut dyn FnMut(u64, Option<u64>),
+    ) -> Result<(), DatabaseError> {
+        let progress = std::cell::RefCell::new(progress);
         for attempt in 0..BUSY_RETRIES {
-            match connection.restore(MAIN_DB, path, None::<fn(rusqlite::backup::Progress)>) {
+            let observer = |pages: rusqlite::backup::Progress| {
+                if let Ok(mut callback) = progress.try_borrow_mut() {
+                    report_backup_pages(&mut **callback, pages);
+                }
+            };
+            match connection.restore(MAIN_DB, path, Some(observer)) {
                 Ok(()) => return Ok(()),
                 Err(error) if is_busy(&error) && attempt + 1 < BUSY_RETRIES => {
                     std::thread::sleep(BUSY_SLEEP);
@@ -512,6 +552,19 @@ mod files {
         Err(DatabaseError::new(
             "the database stayed busy while restoring the backup",
         ))
+    }
+
+    fn report_backup_pages(
+        progress: &mut dyn FnMut(u64, Option<u64>),
+        pages: rusqlite::backup::Progress,
+    ) {
+        if pages.pagecount > 0 {
+            let total = pages.pagecount as u64;
+            let remaining = pages.remaining.max(0) as u64;
+            progress(total.saturating_sub(remaining), Some(total));
+        } else {
+            progress(0, None);
+        }
     }
 
     #[allow(dead_code)]
@@ -618,7 +671,7 @@ mod tests {
         connection
             .pragma_update(None, "foreign_keys", true)
             .unwrap(); // allow-unwrap: test setup.
-        migrations::run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut connection, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         Database::from_connection(connection)
     }
 
@@ -658,8 +711,12 @@ mod tests {
         assert!(has_sqlite_header(&bytes));
 
         let target = test_database(&directory.path().join("target.sqlite"));
-        import_from_bytes(&target, &bytes).unwrap(); // allow-unwrap: test setup.
+        let mut updates = Vec::new();
+        let mut report = |completed: u64, total: Option<u64>| updates.push((completed, total));
+        import_from_bytes(&target, &bytes, &mut report).unwrap(); // allow-unwrap: test setup.
         assert_eq!(setting(&target, "theme").as_deref(), Some("forest"));
+        assert_eq!(updates.first(), Some(&(0, None)));
+        assert_eq!(updates.last(), Some(&(1, Some(1))));
     }
 
     #[test]
@@ -684,7 +741,7 @@ mod tests {
                 [],
             )
             .unwrap(); // allow-unwrap: test setup.
-        let error = import_from_bytes(&target, &bytes).unwrap_err();
+        let error = import_from_bytes(&target, &bytes, &mut |_, _| {}).unwrap_err();
         assert!(error.to_string().contains("newer Address Explorer version"));
         assert_eq!(setting(&target, "theme").as_deref(), Some("ocean"));
     }
@@ -703,7 +760,7 @@ mod tests {
         let bytes = std::fs::read(&source_path).unwrap(); // allow-unwrap: test setup.
 
         let target = test_database(&directory.path().join("target.sqlite"));
-        let error = import_from_bytes(&target, &bytes).unwrap_err();
+        let error = import_from_bytes(&target, &bytes, &mut |_, _| {}).unwrap_err();
         assert!(error
             .to_string()
             .contains("missing a required schema object"));
@@ -713,7 +770,8 @@ mod tests {
     fn import_rejects_non_sqlite_input() {
         let directory = TestDir::new();
         let target = test_database(&directory.path().join("target.sqlite"));
-        let error = import_from_bytes(&target, b"not a sqlite database").unwrap_err();
+        let error =
+            import_from_bytes(&target, b"not a sqlite database", &mut |_, _| {}).unwrap_err();
         assert!(error.to_string().contains("not a SQLite database"));
     }
 
@@ -723,7 +781,7 @@ mod tests {
         connection
             .pragma_update(None, "foreign_keys", true)
             .unwrap(); // allow-unwrap: test setup.
-        migrations::run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut connection, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         validate_source_schema(&connection).unwrap(); // allow-unwrap: test setup.
 
         connection
@@ -736,7 +794,7 @@ mod tests {
 
         let mut extra = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
         extra.pragma_update(None, "foreign_keys", true).unwrap(); // allow-unwrap: test setup.
-        migrations::run_migrations(&mut extra, false).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut extra, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         extra
             .execute_batch("CREATE TABLE attacker_payload (id INTEGER PRIMARY KEY)")
             .unwrap(); // allow-unwrap: test setup.
@@ -744,7 +802,7 @@ mod tests {
 
         let mut view = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
         view.pragma_update(None, "foreign_keys", true).unwrap(); // allow-unwrap: test setup.
-        migrations::run_migrations(&mut view, false).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut view, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         view.execute_batch("CREATE VIEW attacker_view AS SELECT address FROM addresses")
             .unwrap(); // allow-unwrap: test setup.
         assert!(validate_source_schema(&view).is_err());
@@ -756,7 +814,7 @@ mod tests {
         connection
             .pragma_update(None, "foreign_keys", true)
             .unwrap(); // allow-unwrap: test setup.
-        migrations::run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut connection, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         validate_current_schema(&connection).unwrap(); // allow-unwrap: test setup.
 
         connection
@@ -796,7 +854,7 @@ mod tests {
     fn copying_application_data_never_copies_source_triggers() {
         let mut source = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
         source.pragma_update(None, "foreign_keys", true).unwrap(); // allow-unwrap: test setup.
-        migrations::run_migrations(&mut source, false).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut source, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         source
             .execute(
                 "INSERT INTO setting (key, value) VALUES ('theme', 'forest')",
@@ -812,8 +870,13 @@ mod tests {
 
         let mut target = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
         target.pragma_update(None, "foreign_keys", true).unwrap(); // allow-unwrap: test setup.
-        migrations::run_migrations(&mut target, false).unwrap(); // allow-unwrap: test setup.
-        copy_application_data(&source, &mut target).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut target, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
+        let mut updates = Vec::new();
+        let mut report = |completed: u64, total: Option<u64>| updates.push((completed, total));
+        copy_application_data(&source, &mut target, &mut report).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(updates.first(), Some(&(0, Some(13))));
+        assert_eq!(updates.last(), Some(&(13, Some(13))));
+        assert_eq!(updates.len(), 14);
 
         let trigger_count: i64 = target
             .query_row(
@@ -832,6 +895,28 @@ mod tests {
     }
 
     #[test]
+    fn copy_table_reports_processed_rows() {
+        let mut source = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        source.pragma_update(None, "foreign_keys", true).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut source, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
+        source
+            .execute(
+                "INSERT INTO setting (key, value) VALUES ('theme', 'forest'), ('other', '1')",
+                [],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        let mut target = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        target.pragma_update(None, "foreign_keys", true).unwrap(); // allow-unwrap: test setup.
+        migrations::run_migrations(&mut target, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
+        let mut updates = Vec::new();
+        let transaction = target.transaction().unwrap(); // allow-unwrap: test setup.
+        let mut report = |completed: u64, total: Option<u64>| updates.push((completed, total));
+        copy_table(&source, &transaction, "setting", &mut report).unwrap(); // allow-unwrap: test setup.
+        transaction.commit().unwrap(); // allow-unwrap: test setup.
+        assert_eq!(updates, vec![(0, None), (1, None), (2, None)]);
+    }
+
+    #[test]
     fn reset_replaces_user_rows_with_defaults() {
         let directory = TestDir::new();
         let database = test_database(&directory.path().join("reset.sqlite"));
@@ -843,7 +928,7 @@ mod tests {
                 [],
             )
             .unwrap(); // allow-unwrap: test setup.
-        reset_to_defaults(&database).unwrap(); // allow-unwrap: test setup.
+        reset_to_defaults(&database, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         assert_eq!(setting(&database, "theme"), None);
         let connection = database.connection().unwrap(); // allow-unwrap: test setup.
         validate_current_schema(&connection).unwrap(); // allow-unwrap: test setup.

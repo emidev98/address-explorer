@@ -29,7 +29,7 @@ use super::seeds;
 use super::DatabaseError;
 use rusqlite::{Connection, Transaction};
 /// A data migration entry: a function applied only to on-disk databases.
-type MigrationSeed = fn(&Connection) -> Result<(), DatabaseError>;
+type MigrationSeed = fn(&Connection, &mut dyn FnMut(u64, Option<u64>)) -> Result<(), DatabaseError>;
 /// One ordered migration step.
 pub(crate) enum Migration {
     /// A checked-in SQL file, applied with `execute_batch`.
@@ -189,6 +189,7 @@ pub(crate) fn expected_schema(version: i32) -> Result<Connection, DatabaseError>
 pub(crate) fn run_migrations(
     connection: &mut Connection,
     include_seeds: bool,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<(), DatabaseError> {
     let current_version: i32 = connection
         .pragma_query_value(None, "user_version", |row| row.get(0))
@@ -199,6 +200,11 @@ pub(crate) fn run_migrations(
              ({CURRENT_SCHEMA_VERSION})",
         )));
     }
+    let pending = u64::try_from(CURRENT_SCHEMA_VERSION - current_version).unwrap_or(0);
+    if pending > 0 {
+        progress(0, Some(pending));
+    }
+    let mut applied = 0u64;
     for (index, (_name, migration)) in MIGRATIONS.iter().enumerate() {
         let version = index as i32 + 1;
         if current_version >= version {
@@ -213,7 +219,7 @@ pub(crate) fn run_migrations(
                 .map_err(DatabaseError::from)?,
             Migration::Seed(seed) => {
                 if include_seeds {
-                    seed(&transaction)?;
+                    seed(&transaction, &mut *progress)?;
                 }
             }
         }
@@ -221,6 +227,10 @@ pub(crate) fn run_migrations(
             .pragma_update(None, "user_version", version)
             .map_err(DatabaseError::from)?;
         transaction.commit().map_err(DatabaseError::from)?;
+        applied += 1;
+        if pending > 0 {
+            progress(applied, Some(pending));
+        }
     }
     Ok(())
 }
@@ -808,7 +818,7 @@ mod tests {
         connection
             .pragma_update(None, "foreign_keys", true)
             .unwrap();
-        run_migrations(&mut connection, true).unwrap();
+        run_migrations(&mut connection, true, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
         let exchange_addresses: i64 = connection
             .query_row(
@@ -851,7 +861,7 @@ mod tests {
                 [],
             )
             .unwrap(); // allow-unwrap: test setup.
-        run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
+        run_migrations(&mut connection, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
         assert_eq!(view_names(&connection), RECONCILIATION_VIEWS);
         let theme: String = connection
@@ -899,7 +909,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        run_migrations(&mut connection, true).unwrap();
+        run_migrations(&mut connection, true, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
         let (description, exchange_balance): (String, i64) = connection
             .query_row(
@@ -954,7 +964,7 @@ mod tests {
                 [],
             )
             .unwrap();
-        run_migrations(&mut connection, false).unwrap();
+        run_migrations(&mut connection, false, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         assert_eq!(user_version(&connection), CURRENT_SCHEMA_VERSION);
         let (binance, kraken): (String, String) = connection
             .query_row(
@@ -980,11 +990,31 @@ mod tests {
         assert_eq!(metamask, "#F6851B");
     }
     #[test]
+    fn migration_progress_tracks_pending_versions_in_order() {
+        let mut connection = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let mut updates = Vec::new();
+        let mut report = |completed: u64, total: Option<u64>| updates.push((completed, total));
+        run_migrations(&mut connection, false, &mut report).unwrap(); // allow-unwrap: test setup.
+        let total = CURRENT_SCHEMA_VERSION as u64;
+        let expected = std::iter::once((0, Some(total)))
+            .chain((1..=total).map(|completed| (completed, Some(total))))
+            .collect::<Vec<_>>();
+        assert_eq!(updates, expected);
+
+        let mut upgraded = Connection::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        apply_sql_through(&upgraded, CURRENT_SCHEMA_VERSION - 1);
+        stamp(&upgraded, CURRENT_SCHEMA_VERSION - 1);
+        let mut updates = Vec::new();
+        let mut report = |completed: u64, total: Option<u64>| updates.push((completed, total));
+        run_migrations(&mut upgraded, false, &mut report).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(updates, vec![(0, Some(1)), (1, Some(1))]);
+    }
+    #[test]
     fn newer_database_fails_loudly() {
         let mut connection = Connection::open_in_memory().unwrap();
         apply_sql(&connection);
         stamp(&connection, CURRENT_SCHEMA_VERSION + 1);
-        let error = run_migrations(&mut connection, false).unwrap_err();
+        let error = run_migrations(&mut connection, false, &mut |_, _| {}).unwrap_err();
         assert!(
             error.to_string().contains("newer than this build"),
             "unexpected error: {error}",

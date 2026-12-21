@@ -9,13 +9,15 @@ use dioxus::prelude::*;
 #[post("/api/data/export-encrypted")]
 pub async fn export_encrypted_data_api(passphrase: SecretString) -> Result<String, ServerFnError> {
     remote_post_with_timeout!(
+        __api_activity,
         "/api/data/export-encrypted",
         [],
         [],
         [passphrase],
         crate::api::remote::DATA_TRANSFER_TIMEOUT
     );
-    let bytes = data_service::export_encrypted(passphrase)
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
+    let bytes = data_service::export_encrypted(passphrase, progress)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))?;
     Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
@@ -31,16 +33,18 @@ pub async fn import_encrypted_data_api(
     passphrase: SecretString,
 ) -> Result<(), ServerFnError> {
     remote_post_with_timeout!(
+        __api_activity,
         "/api/data/import-encrypted",
         [],
         [],
         [file, passphrase],
         crate::api::remote::DATA_TRANSFER_TIMEOUT
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(file.trim())
         .map_err(|_| ServerFnError::new("the backup upload is not valid base64 data"))?;
-    crate::application::data::import_encrypted(bytes, passphrase)
+    crate::application::data::import_encrypted(bytes, passphrase, progress)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -50,11 +54,13 @@ pub async fn import_encrypted_data_api(
 #[post("/api/data/clear")]
 pub async fn clear_data_api() -> Result<(), ServerFnError> {
     remote_post_with_timeout!(
+        __api_activity,
         "/api/data/clear",
         [],
         [],
         [],
         crate::api::remote::DATA_TRANSFER_TIMEOUT
     );
-    data_service::clear().map_err(|error| ServerFnError::new(error.to_string()))
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
+    data_service::clear(progress).map_err(|error| ServerFnError::new(error.to_string()))
 }

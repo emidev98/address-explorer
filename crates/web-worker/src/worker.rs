@@ -6,6 +6,7 @@ use crate::data::encryption::{
 };
 use crate::db::{apply_sqlcipher_key, open_connection, BrowserDatabase, BrowserDatabaseState};
 use crate::domain::encryption::{IdleTimeout, UnlockResult};
+use crate::domain::ProgressUpdate;
 use crate::rpc;
 use crate::vault::WorkerVault;
 use address_explorer_core::{
@@ -218,7 +219,8 @@ async fn handle_message(state: &mut State, port: &MessagePort, text: &str) {
     }
 
     if request.endpoint == "data.export_encrypted" {
-        let result = export_encrypted_backup(state, &request.payload).await;
+        let progress = worker_progress_reporter(port, request.id);
+        let result = export_encrypted_backup(state, &request.payload, progress).await;
         match result {
             Ok(value) => post(port, &WorkerResponse::success(request.id, value)),
             Err(error) => post(port, &WorkerResponse::failure(request.id, error)),
@@ -227,7 +229,8 @@ async fn handle_message(state: &mut State, port: &MessagePort, text: &str) {
     }
 
     if request.endpoint == "data.import_encrypted" || request.endpoint == "data.clear" {
-        match replace_local_database(state, &request.endpoint, request.payload).await {
+        let progress = worker_progress_reporter(port, request.id);
+        match replace_local_database(state, &request.endpoint, request.payload, progress).await {
             Ok(()) => {
                 state.revision = state.revision.saturating_add(1);
                 broadcast(
@@ -387,6 +390,7 @@ async fn setup_encryption(state: &mut State, password: &str) -> Result<UnlockRes
         address_explorer_core::WEB_DATABASE_FILE,
         &key,
         &salt,
+        &ProgressReporter::none(),
     )
     .await
     {
@@ -625,6 +629,7 @@ async fn replace_local_database(
     state: &mut State,
     endpoint: &str,
     payload: serde_json::Value,
+    progress: ProgressReporter,
 ) -> Result<(), String> {
     use base64::Engine;
 
@@ -645,6 +650,7 @@ async fn replace_local_database(
         if encoded.trim().len() > encoded_cap {
             return Err("the backup exceeds the configured maximum size".to_string());
         }
+        progress.indeterminate();
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(encoded.trim())
             .map_err(|error| format!("invalid base64 SQLite file: {error}"))?;
@@ -666,18 +672,19 @@ async fn replace_local_database(
                 )
                 .map_err(|error| format!("invalid `passphrase` argument: {error}"))?,
             );
-            Some(decrypt_imported_backup(state, &bytes, passphrase.as_str()).await?)
+            Some(decrypt_imported_backup(state, &bytes, passphrase.as_str(), &progress).await?)
         }
     } else {
         None
     };
 
-    replace_encrypted_database(state, import_bytes).await
+    replace_encrypted_database(state, import_bytes, progress).await
 }
 
 async fn replace_encrypted_database(
     state: &mut State,
     import_bytes: Option<Vec<u8>>,
+    progress: ProgressReporter,
 ) -> Result<(), String> {
     let util = state
         .util
@@ -695,6 +702,7 @@ async fn replace_encrypted_database(
         .db
         .take()
         .ok_or_else(|| "the browser database is not ready".to_string())?;
+    progress.indeterminate();
     let safety = match old.export_encrypted() {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -705,11 +713,14 @@ async fn replace_encrypted_database(
     drop(old);
 
     let result = match import_bytes {
-        Some(bytes) => import_plaintext_into_encrypted(state, &util, &bytes, &key, &salt).await,
-        None => reset_encrypted_database(state, &util, &key, &salt).await,
+        Some(bytes) => {
+            import_plaintext_into_encrypted(state, &util, &bytes, &key, &salt, &progress).await
+        }
+        None => reset_encrypted_database(state, &util, &key, &salt, &progress).await,
     };
 
     if let Err(error) = result {
+        progress.indeterminate();
         match restore_encrypted_database(&util, &state.seed_url, &safety, &key, &salt).await {
             Ok(restored) => {
                 state.db = Some(restored);
@@ -735,10 +746,12 @@ async fn import_plaintext_into_encrypted(
     bytes: &[u8],
     key: &VaultKey,
     salt: &[u8; SALT_LEN],
+    progress: &ProgressReporter,
 ) -> Result<(), String> {
     if !is_plaintext_sqlite(bytes) {
         return Err("the selected file is not a plaintext SQLite database".to_string());
     }
+    progress.indeterminate();
     delete_named_file(util, IMPORT_PLAIN_TEMP).await?;
     let import = util
         .import_db(IMPORT_PLAIN_TEMP, bytes)
@@ -753,6 +766,7 @@ async fn import_plaintext_into_encrypted(
         None,
         true,
         true,
+        Some(progress.clone()),
     )
     .await;
     let plaintext_db = match plaintext_db {
@@ -763,13 +777,20 @@ async fn import_plaintext_into_encrypted(
         }
     };
     drop(plaintext_db);
-    let encrypted = encrypted_snapshot_from_plaintext(util, IMPORT_PLAIN_TEMP, key, salt).await;
+    let encrypted =
+        encrypted_snapshot_from_plaintext(util, IMPORT_PLAIN_TEMP, key, salt, progress).await;
     let _ = delete_named_file(util, IMPORT_PLAIN_TEMP).await;
     let encrypted = encrypted?;
+    progress.indeterminate();
     replace_main_with_encrypted(util, &encrypted).await?;
-    let db =
-        BrowserDatabase::open_with_util(&state.seed_url, util.clone(), Some((key, salt)), false)
-            .await?;
+    let db = BrowserDatabase::open_with_util_progress(
+        &state.seed_url,
+        util.clone(),
+        Some((key, salt)),
+        false,
+        progress.clone(),
+    )
+    .await?;
     let timeout = crate::data::repositories::settings::load_encryption_idle_timeout(&db.database)
         .unwrap_or_default();
     crate::data::repositories::settings::save_security_settings(
@@ -788,11 +809,18 @@ async fn reset_encrypted_database(
     util: &Rc<sqlite_wasm_vfs::relaxed_idb::RelaxedIdbUtil>,
     key: &VaultKey,
     salt: &[u8; SALT_LEN],
+    progress: &ProgressReporter,
 ) -> Result<(), String> {
+    progress.indeterminate();
     delete_database_file(util).await?;
-    let db =
-        BrowserDatabase::open_with_util(&state.seed_url, util.clone(), Some((key, salt)), false)
-            .await?;
+    let db = BrowserDatabase::open_with_util_progress(
+        &state.seed_url,
+        util.clone(),
+        Some((key, salt)),
+        false,
+        progress.clone(),
+    )
+    .await?;
     let timeout = crate::data::repositories::settings::load_encryption_idle_timeout(&db.database)
         .unwrap_or_default();
     crate::data::repositories::settings::save_security_settings(
@@ -847,6 +875,7 @@ async fn restore_encrypted_database(
 async fn export_encrypted_backup(
     state: &State,
     payload: &serde_json::Value,
+    progress: ProgressReporter,
 ) -> Result<serde_json::Value, String> {
     use base64::Engine;
     let passphrase = Zeroizing::new(
@@ -870,6 +899,7 @@ async fn export_encrypted_backup(
         .db
         .as_ref()
         .ok_or_else(|| "the browser database is not ready".to_string())?;
+    progress.indeterminate();
     db.wait_committed().await?;
     let plaintext = db.export_plaintext()?;
     delete_named_file(&util, EXPORT_PLAIN_TEMP).await?;
@@ -881,9 +911,11 @@ async fn export_encrypted_backup(
         .map_err(|error| format!("could not persist the backup: {error}"))?;
     let salt = generate_salt()?;
     let key = derive_key_gated(passphrase.as_str(), &salt).await?;
-    let encrypted = encrypted_snapshot_from_plaintext(&util, EXPORT_PLAIN_TEMP, &key, &salt).await;
+    let encrypted =
+        encrypted_snapshot_from_plaintext(&util, EXPORT_PLAIN_TEMP, &key, &salt, &progress).await;
     let _ = delete_named_file(&util, EXPORT_PLAIN_TEMP).await;
     let encrypted = encrypted?;
+    progress.determinate(1, 1);
     Ok(serde_json::Value::String(
         base64::engine::general_purpose::STANDARD.encode(encrypted),
     ))
@@ -893,11 +925,13 @@ async fn decrypt_imported_backup(
     state: &State,
     bytes: &[u8],
     passphrase: &str,
+    progress: &ProgressReporter,
 ) -> Result<Vec<u8>, String> {
     let util = state
         .util
         .clone()
         .ok_or_else(|| "the browser database is not ready".to_string())?;
+    progress.indeterminate();
     let salt = crate::data::encryption::salt_from_header(bytes)
         .map_err(|_| "the selected file is not an encrypted backup".to_string())?;
     let key = derive_key_gated(passphrase, &salt).await?;
@@ -915,12 +949,14 @@ async fn decrypt_imported_backup(
         Some((&key, &salt)),
         false,
         false,
+        None,
     )
     .await
     .map_err(|_| "the backup passphrase is incorrect or the file is damaged".to_string())?;
     let plaintext = db.export_plaintext()?;
     drop(db);
     let _ = delete_named_file(&util, IMPORT_ENC_TEMP).await;
+    progress.indeterminate();
     Ok(plaintext)
 }
 
@@ -929,7 +965,9 @@ async fn encrypted_snapshot_from_plaintext(
     plaintext_filename: &str,
     key: &VaultKey,
     salt: &[u8; SALT_LEN],
+    progress: &ProgressReporter,
 ) -> Result<Vec<u8>, String> {
+    progress.indeterminate();
     delete_named_file(util, CONVERT_TEMP).await?;
     let mut connection = open_connection(CONVERT_TEMP, true)?;
     apply_sqlcipher_key(&connection, key, salt)?;
@@ -939,14 +977,18 @@ async fn encrypted_snapshot_from_plaintext(
     connection
         .pragma_update(None, "foreign_keys", true)
         .map_err(|error| format!("could not configure the encrypted copy: {error}"))?;
-    crate::data::migrations::run_migrations(&mut connection, false)
+    let mut report = |completed, total| progress.report(ProgressUpdate { completed, total });
+    crate::data::migrations::run_migrations(&mut connection, false, &mut report)
         .map_err(|error| format!("could not create the encrypted schema: {error}"))?;
-    crate::data::backup::copy_plaintext_into_encrypted(plaintext_filename, &mut connection)
-        .map_err(|error| {
-            format!("could not copy the database into the encrypted vault: {error}")
-        })?;
+    crate::data::backup::copy_plaintext_into_encrypted(
+        plaintext_filename,
+        &mut connection,
+        &mut report,
+    )
+    .map_err(|error| format!("could not copy the database into the encrypted vault: {error}"))?;
     crate::data::backup::validate_current_schema(&connection)
         .map_err(|error| format!("the encrypted schema is invalid: {error}"))?;
+    progress.indeterminate();
     let wait = util
         .wait_committed(CONVERT_TEMP)
         .map_err(|error| format!("could not queue the encrypted copy commit: {error}"))?;

@@ -65,11 +65,14 @@ pub fn set_packed_pricing_text(text: String) {
 /// Fails loudly when the packed pricing file cannot be located or yields no
 /// importable rows, because a migration MUST NOT silently produce an empty
 /// reference table.
-pub fn historical_prices(connection: &Connection) -> Result<(), DatabaseError> {
+pub fn historical_prices(
+    connection: &Connection,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(), DatabaseError> {
     #[cfg(not(target_arch = "wasm32"))]
     let imported = {
         let override_value = std::env::var(PACKED_ENV_VAR).ok();
-        import_native_packed_prices(connection, override_value.as_deref())?
+        import_native_packed_prices(connection, override_value.as_deref(), progress)?
     };
     #[cfg(target_arch = "wasm32")]
     let imported = {
@@ -82,7 +85,7 @@ pub fn historical_prices(connection: &Connection) -> Result<(), DatabaseError> {
                     "the browser worker did not provide the packed pricing asset before opening the database",
                 )
             })?;
-        import_packed_prices_text(connection, &text)?
+        import_packed_prices_text(connection, &text, progress)?
     };
     if imported == 0 {
         return Err(DatabaseError::new(
@@ -97,16 +100,17 @@ pub fn historical_prices(connection: &Connection) -> Result<(), DatabaseError> {
 fn import_native_packed_prices(
     connection: &Connection,
     override_value: Option<&str>,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<usize, DatabaseError> {
     if let Some(path) = packed_pricing_override(override_value)? {
-        return import_packed_prices(connection, &path);
+        return import_packed_prices(connection, &path, progress);
     }
     let contents = std::str::from_utf8(PACKED_PRICING_BYTES).map_err(|error| {
         DatabaseError::new(format!(
             "the embedded packed pricing file is not valid UTF-8: {error}"
         ))
     })?;
-    import_packed_prices_text(connection, contents)
+    import_packed_prices_text(connection, contents, progress)
 }
 /// Validate the `ADDRESS_EXPLORER_PRICING_FILE` value. An explicitly set but
 /// unusable path is an error instead of a silent fallback, so a typo cannot
@@ -135,9 +139,13 @@ fn packed_pricing_override(value: Option<&str>) -> Result<Option<PathBuf>, Datab
 /// (including rows rejected by the primary key, which keeps the first
 /// occurrence).
 #[cfg(not(target_arch = "wasm32"))]
-pub fn import_packed_prices(connection: &Connection, path: &Path) -> Result<usize, DatabaseError> {
+pub fn import_packed_prices(
+    connection: &Connection,
+    path: &Path,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<usize, DatabaseError> {
     let contents = fs::read_to_string(path).map_err(DatabaseError::from)?;
-    import_packed_prices_text(connection, &contents)
+    import_packed_prices_text(connection, &contents, progress)
 }
 
 /// Parse packed pricing text and insert one row per decoded record.
@@ -146,8 +154,11 @@ pub fn import_packed_prices(connection: &Connection, path: &Path) -> Result<usiz
 pub fn import_packed_prices_text(
     connection: &Connection,
     contents: &str,
+    progress: &mut dyn FnMut(u64, Option<u64>),
 ) -> Result<usize, DatabaseError> {
     let records = pricing_format::parse_records(contents);
+    let total = records.len() as u64;
+    progress(0, Some(total));
     let mut statement = connection.prepare(
         "INSERT OR IGNORE INTO historical_prices (close_time, close, symbol)
          VALUES (?1, ?2, ?3)",
@@ -160,6 +171,7 @@ pub fn import_packed_prices_text(
             BTC_USD_SYMBOL
         ])?;
         imported += 1;
+        progress(imported as u64, Some(total));
     }
     Ok(imported)
 }
@@ -167,8 +179,11 @@ pub fn import_packed_prices_text(
 ///
 /// Imports the researched catalog. The migration is idempotent and never
 /// overwrites a user-edited description or classification.
-pub fn addresses(connection: &Connection) -> Result<(), DatabaseError> {
-    exchange_address_catalog(connection)
+pub fn addresses(
+    connection: &Connection,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(), DatabaseError> {
+    exchange_address_catalog(connection, progress)
 }
 /// Imports the researched exchange-wallet catalog from
 /// `migrations/0019_addresses_data.sql`.
@@ -176,7 +191,11 @@ pub fn addresses(connection: &Connection) -> Result<(), DatabaseError> {
 /// The SQL is idempotent: it joins the exchange catalog by name and skips
 /// addresses that are already stored, so user-edited descriptions and
 /// classifications are preserved.
-pub fn exchange_address_catalog(connection: &Connection) -> Result<(), DatabaseError> {
+pub fn exchange_address_catalog(
+    connection: &Connection,
+    progress: &mut dyn FnMut(u64, Option<u64>),
+) -> Result<(), DatabaseError> {
+    progress(0, None);
     connection.execute_batch(EXCHANGE_ADDRESS_CATALOG_SQL)?;
     let stored: i64 = connection.query_row(
         "SELECT COUNT(*) FROM addresses WHERE exchange_id IS NOT NULL",
@@ -196,6 +215,8 @@ pub fn exchange_address_catalog(connection: &Connection) -> Result<(), DatabaseE
     for id in exchange_ids.values() {
         exchange_repository::refresh_provider_balance(connection, *id)?;
     }
+    let total = EXCHANGE_ADDRESS_CATALOG_SIZE as u64;
+    progress(total, Some(total));
     Ok(())
 }
 /// Map of the exchange catalog names to their `exchanges_types` ids.
@@ -246,7 +267,10 @@ mod tests {
     fn import_writes_close_time_close_and_usd_symbol() {
         let packed = TempPricingFile::write("201801010014591355615,");
         let connection = fresh_connection();
-        assert_eq!(import_packed_prices(&connection, &packed.0).unwrap(), 1);
+        assert_eq!(
+            import_packed_prices(&connection, &packed.0, &mut |_, _| {}).unwrap(), // allow-unwrap: test setup.
+            1
+        );
         let (close_time, close, symbol): (i64, f64, String) = connection
             .query_row(
                 "SELECT close_time, close, symbol FROM historical_prices",
@@ -259,10 +283,27 @@ mod tests {
         assert_eq!(symbol, BTC_USD_SYMBOL);
     }
     #[test]
+    fn packed_price_progress_counts_parsed_records() {
+        let connection = fresh_connection();
+        let mut updates = Vec::new();
+        let mut report = |completed: u64, total: Option<u64>| updates.push((completed, total));
+        let imported = import_packed_prices_text(
+            &connection,
+            "201801010014591355615,201801020014591355615,",
+            &mut report,
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(imported, 2);
+        assert_eq!(updates, vec![(0, Some(2)), (1, Some(2)), (2, Some(2))]);
+    }
+    #[test]
     fn import_keeps_the_first_row_of_a_duplicate_close_time() {
         let packed = TempPricingFile::write("20180707061459659290,2018070706145910811555,");
         let connection = fresh_connection();
-        assert_eq!(import_packed_prices(&connection, &packed.0).unwrap(), 2);
+        assert_eq!(
+            import_packed_prices(&connection, &packed.0, &mut |_, _| {}).unwrap(), // allow-unwrap: test setup.
+            2
+        );
         let close: f64 = connection
             .query_row(
                 "SELECT close FROM historical_prices WHERE symbol = 'USD'",
@@ -278,7 +319,10 @@ mod tests {
             "201801010014591355615,not-a-record,201813010014591355615,20180101001459,",
         );
         let connection = fresh_connection();
-        assert_eq!(import_packed_prices(&connection, &packed.0).unwrap(), 1);
+        assert_eq!(
+            import_packed_prices(&connection, &packed.0, &mut |_, _| {}).unwrap(), // allow-unwrap: test setup.
+            1
+        );
         let count: i64 = connection
             .query_row("SELECT COUNT(*) FROM historical_prices", [], |row| {
                 row.get(0)
@@ -292,13 +336,14 @@ mod tests {
         assert!(import_packed_prices(
             &connection,
             Path::new("/nonexistent/definitely-missing.bin"),
+            &mut |_, _| {},
         )
         .is_err(),);
     }
     #[test]
     fn full_migration_imports_the_embedded_pricing_file() {
         let connection = fresh_connection();
-        historical_prices(&connection).unwrap();
+        historical_prices(&connection, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         let count: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM historical_prices WHERE symbol = 'USD'",
@@ -325,7 +370,7 @@ mod tests {
     #[test]
     fn embedded_pack_seeds_prices_without_an_override() -> Result<(), DatabaseError> {
         let connection = fresh_connection();
-        let imported = import_native_packed_prices(&connection, None)?;
+        let imported = import_native_packed_prices(&connection, None, &mut |_, _| {})?;
         assert!(
             imported > 290_000,
             "unexpectedly few rows imported: {imported}"
@@ -337,7 +382,10 @@ mod tests {
         let packed = TempPricingFile::write("201801010014591355615,");
         let path = packed.0.to_string_lossy().into_owned();
         let connection = fresh_connection();
-        assert_eq!(import_native_packed_prices(&connection, Some(&path))?, 1);
+        assert_eq!(
+            import_native_packed_prices(&connection, Some(&path), &mut |_, _| {})?,
+            1
+        );
         Ok(())
     }
     #[test]
@@ -350,7 +398,7 @@ mod tests {
     fn exchange_address_catalog_imports_verified_wallets_idempotently() {
         let database = Database::open_in_memory().unwrap();
         let connection = database.connection().unwrap();
-        exchange_address_catalog(&connection).unwrap();
+        exchange_address_catalog(&connection, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         connection
             .execute(
                 "UPDATE addresses SET description = 'Wallet 1'
@@ -358,8 +406,8 @@ mod tests {
                 [],
             )
             .unwrap();
-        exchange_address_catalog(&connection).unwrap();
-        exchange_address_catalog(&connection).unwrap();
+        exchange_address_catalog(&connection, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
+        exchange_address_catalog(&connection, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         let counts = ["Binance", "Crypto.com", "Revolut"]
             .into_iter()
             .map(|name| {
@@ -416,8 +464,20 @@ mod tests {
     fn addresses_seed_imports_the_catalog_idempotently() {
         let database = Database::open_in_memory().unwrap();
         let connection = database.connection().unwrap();
-        addresses(&connection).unwrap();
-        addresses(&connection).unwrap();
+        let mut updates = Vec::new();
+        let mut report = |completed: u64, total: Option<u64>| updates.push((completed, total));
+        addresses(&connection, &mut report).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            updates,
+            vec![
+                (0, None),
+                (
+                    EXCHANGE_ADDRESS_CATALOG_SIZE as u64,
+                    Some(EXCHANGE_ADDRESS_CATALOG_SIZE as u64)
+                )
+            ]
+        );
+        addresses(&connection, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         let total: i64 = connection
             .query_row(
                 "SELECT COUNT(*) FROM addresses WHERE exchange_id IS NOT NULL",
@@ -459,7 +519,7 @@ mod tests {
                 [account_id],
             )
             .unwrap();
-        addresses(&connection).unwrap();
+        addresses(&connection, &mut |_, _| {}).unwrap(); // allow-unwrap: test setup.
         let (address, balance): (String, i64) = connection
             .query_row(
                 "SELECT address, exchange_balance_sats FROM addresses
