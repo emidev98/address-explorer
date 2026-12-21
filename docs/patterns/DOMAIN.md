@@ -47,7 +47,7 @@ component.
 and a fallible `from_value`/`from_key`. Display labels **MUST** use a separate
 `label()` method.
 **Why:** One key mapping keeps SQLite, JSON, and copy from diverging.
-**Canonical:** `src/domain/exchange/mod.rs:24-46` — `ExchangeTxType`; `src/domain/theme.rs:47-53`.
+**Canonical:** `src/domain/exchange/mod.rs:24-46` — `ExchangeTxType`; `src/domain/theme.rs:35-41`.
 **Reject when:** a raw stored string is compared in a view or repository.
 **Verify:** round-trip tests for every variant and an unknown key.
 **Related:** `CONTRIBUTING.md` §7.4, §8.1.
@@ -185,7 +185,7 @@ or a targeted allow. Every parser **MUST** be tested.
 **Why:** Predictable names remove four competing spellings.
 **Canonical:** `src/domain/date_selection.rs:61-66` (`FromStr`),
 `src/domain/exchange/mod.rs:1,35` (allowed inherent `from_str`),
-`src/domain/theme.rs:47-53` (`from_value`).
+`src/domain/theme.rs:35-41` (`from_value`).
 **Reject when:** a new `parse_something` duplicates `FromStr`, or a parser
 panics on bad input.
 **Verify:** parser tests for valid, invalid, and boundary text.

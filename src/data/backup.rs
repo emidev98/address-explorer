@@ -649,7 +649,7 @@ mod tests {
             .connection()
             .unwrap()
             .execute(
-                "INSERT INTO setting (key, value) VALUES ('theme', 'forest')",
+                "INSERT INTO setting (key, value) VALUES ('theme', 'sumi')",
                 [],
             )
             .unwrap(); // allow-unwrap: test setup.
@@ -659,7 +659,7 @@ mod tests {
 
         let target = test_database(&directory.path().join("target.sqlite"));
         import_from_bytes(&target, &bytes).unwrap(); // allow-unwrap: test setup.
-        assert_eq!(setting(&target, "theme").as_deref(), Some("forest"));
+        assert_eq!(setting(&target, "theme").as_deref(), Some("sumi"));
     }
 
     #[test]
@@ -799,7 +799,7 @@ mod tests {
         migrations::run_migrations(&mut source, false).unwrap(); // allow-unwrap: test setup.
         source
             .execute(
-                "INSERT INTO setting (key, value) VALUES ('theme', 'forest')",
+                "INSERT INTO setting (key, value) VALUES ('theme', 'sumi')",
                 [],
             )
             .unwrap(); // allow-unwrap: test setup.
@@ -828,7 +828,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap(); // allow-unwrap: test setup.
-        assert_eq!(theme, "forest");
+        assert_eq!(theme, "sumi");
     }
 
     #[test]
@@ -839,7 +839,7 @@ mod tests {
             .connection()
             .unwrap()
             .execute(
-                "INSERT INTO setting (key, value) VALUES ('theme', 'forest')",
+                "INSERT INTO setting (key, value) VALUES ('theme', 'sumi')",
                 [],
             )
             .unwrap(); // allow-unwrap: test setup.

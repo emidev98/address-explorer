@@ -1060,7 +1060,7 @@ mod tests {
             migrations::run_migrations(&mut connection, false).unwrap(); // allow-unwrap: test setup.
             connection
                 .execute(
-                    "INSERT INTO setting (key, value) VALUES ('theme', 'forest')",
+                    "INSERT INTO setting (key, value) VALUES ('theme', 'sumi')",
                     [],
                 )
                 .unwrap(); // allow-unwrap: test setup.
@@ -1084,7 +1084,7 @@ mod tests {
                 row.get(0)
             })
             .unwrap(); // allow-unwrap: test setup.
-        assert_eq!(value, "forest");
+        assert_eq!(value, "sumi");
         let _ = fs::remove_dir_all(path.parent().unwrap()); // allow-unwrap: test setup.
     }
 }
