@@ -14,7 +14,7 @@ use crate::domain::price::USD_SYMBOL;
 use crate::domain::theme::ThemePreference;
 use crate::screens::{
     Addresses, ExchangeAccountDetail, Exchanges, FundsFlow, HistoricalPrices,
-    SettingsExchangeTypes, SettingsGeneral, SettingsLayout, SettingsSecurity, SettingsWalletTypes,
+    SettingsExchangeTypes, SettingsGeneral, SettingsLayout, SettingsWalletTypes,
 };
 use dioxus::prelude::*;
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -34,8 +34,6 @@ pub enum Route {
     #[layout(SettingsLayout)]
     #[route("/settings")]
     SettingsGeneral {},
-    #[route("/settings/security")]
-    SettingsSecurity {},
     #[route("/settings/wallet-types")]
     SettingsWalletTypes {},
     #[route("/settings/exchange-types")]
@@ -348,7 +346,7 @@ pub fn App() -> Element {
                             let url = crate::backend::remote_base_url().unwrap_or_default();
                             let alert = crate::backend::BackendAlert::Blocked {
                                 message: format!(
-                                    "Remote backend API version {server_version} at {url} no longer matches this app (API {client_version}). Remote calls are blocked; switch to the local backend or a compatible server in Settings → General."
+                                    "Remote backend API version {server_version} at {url} no longer matches this app (API {client_version}). Remote calls are blocked; switch to the local backend or a compatible server in Settings."
                                 ),
                             };
                             crate::backend::block_remote(alert.clone());
@@ -415,7 +413,6 @@ mod tests {
     #[test]
     fn settings_routes_round_trip() {
         assert_eq!(Route::SettingsGeneral {}.to_string(), "/settings");
-        assert_eq!(Route::SettingsSecurity {}.to_string(), "/settings/security");
         assert_eq!(
             Route::SettingsWalletTypes {}.to_string(),
             "/settings/wallet-types"
@@ -424,12 +421,9 @@ mod tests {
             Route::SettingsExchangeTypes {}.to_string(),
             "/settings/exchange-types",
         );
+        assert!("/settings/security".parse::<Route>().is_err());
         assert_eq!(
-            "/settings/security".parse::<Route>().unwrap(), // allow-unwrap: test setup.
-            Route::SettingsSecurity {},
-        );
-        assert_eq!(
-            "/settings/wallet-types".parse::<Route>().unwrap(),
+            "/settings/wallet-types".parse::<Route>().unwrap(), // allow-unwrap: test setup.
             Route::SettingsWalletTypes {},
         );
         assert_eq!(Route::FundsFlow {}.to_string(), "/funds-flow");
