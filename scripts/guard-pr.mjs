@@ -423,7 +423,7 @@ async function main() {
 
   const changes = measure(files);
   const shape = validateShape(changes, labels);
-  const description = validateDescription(pr, body, changes);
+  const description = validateDescription(body, changes);
   const priorWork = await findPriorWork(number, body);
   const patterns = loadFrozenPatterns() ?? [];
   const frozenHits = checkFrozen(files, patterns);
