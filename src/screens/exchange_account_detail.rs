@@ -413,16 +413,16 @@ pub fn ExchangeAccountDetail(
                     }
                 }
             }
-            if let Some(total) = total {
-                TablePagination {
-                    page: table.page(),
-                    page_size: DEFAULT_PAGE_SIZE,
-                    total,
-                    on_page: move |next| {
-                        table.page.set(next);
-                        selection.clear();
-                    },
-                }
+        }
+        if let Some(total) = total {
+            TablePagination {
+                page: table.page(),
+                page_size: DEFAULT_PAGE_SIZE,
+                total,
+                on_page: move |next| {
+                    table.page.set(next);
+                    selection.clear();
+                },
             }
         }
     };
