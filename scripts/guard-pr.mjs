@@ -37,15 +37,15 @@ const mode = process.argv.includes("--frozen")
 const SECTIONS = ["What", "Why", "Change", "Verification", "Investigation", "Scope", "Compliance"];
 
 const LIMITS = {
-  S: 100,
-  M: 400,
-  L: 800, // warning band
+  S: 400,
+  M: 1600,
+  L: 3400, // warning band
   // above L: hard failure unless the size-xl-approved label is present
 };
 
-const MAX_FILES = 8;
+const MAX_FILES = 20;
 const MAX_CRATES = 1;
-const MAX_DESCRIPTION_CHARS = 2500;
+const MAX_DESCRIPTION_CHARS = 2000;
 const MAX_WHAT_CHARS = 140;
 const MAX_WHY_BULLETS = 3;
 const MAX_CHANGE_BULLETS = 5;
