@@ -414,6 +414,110 @@
   --md-sys-color-tertiary-fixed-dim: var(--md-tertiary);
   --md-sys-color-on-tertiary-fixed: var(--md-on-tertiary-container);
   --md-sys-color-on-tertiary-fixed-variant: var(--md-on-tertiary);
+
+  --app-background-filter: blur(14px) saturate(0.55) brightness(0.42)
+    contrast(0.95);
+  --app-background-fade: color-mix(
+    in srgb,
+    var(--md-sys-color-background) 58%,
+    transparent
+  );
+}
+
+/* ==========================================================================
+   Application background
+
+   The backdrop bytes are embedded in the binary by `src/components/theme.rs`
+   and injected as the `--app-background-image` data URL. Every palette and
+   appearance mode MUST define matching filter and fade tokens here; adding a
+   palette to `assets/material3-tailwind-palettes.css` requires adding
+   `:root[data-theme="<name>"][data-mode="light"]` and `[data-mode="dark"]`
+   blocks below and updating `assets/backgrounds/README.md`.
+
+   The stacking context lives on #main so both fixed pseudo-elements paint
+   behind all content while #screens stays transparent to modal/toast z-index
+   layering. No animation or transition is applied, so content animations never
+   move or fade the backdrop.
+   ========================================================================== */
+
+:root[data-theme="ocean"][data-mode="light"] {
+  --app-background-filter: blur(14px) saturate(0.62) brightness(1.12)
+    contrast(0.82) hue-rotate(-10deg);
+  --app-background-fade: color-mix(
+    in srgb,
+    var(--md-sys-color-background) 80%,
+    transparent
+  );
+}
+
+:root[data-theme="ocean"][data-mode="dark"] {
+  --app-background-filter: blur(14px) saturate(0.55) brightness(0.42)
+    contrast(0.95);
+  --app-background-fade: color-mix(
+    in srgb,
+    var(--md-sys-color-background) 58%,
+    transparent
+  );
+}
+
+:root[data-theme="sumi"][data-mode="light"] {
+  --app-background-filter: blur(14px) sepia(0.28) saturate(0.58)
+    brightness(1.08) contrast(0.82);
+  --app-background-fade: color-mix(
+    in srgb,
+    var(--md-sys-color-background) 82%,
+    transparent
+  );
+}
+
+:root[data-theme="sumi"][data-mode="dark"] {
+  --app-background-filter: blur(14px) sepia(0.24) saturate(0.5)
+    brightness(0.38) contrast(0.9);
+  --app-background-fade: color-mix(
+    in srgb,
+    var(--md-sys-color-background) 62%,
+    transparent
+  );
+}
+
+:root[data-theme="orange"][data-mode="light"] {
+  --app-background-filter: blur(16px) grayscale(0.3) sepia(0.16)
+    saturate(0.5) brightness(1.14) contrast(0.78);
+  --app-background-fade: color-mix(
+    in srgb,
+    var(--md-sys-color-background) 84%,
+    transparent
+  );
+}
+
+:root[data-theme="orange"][data-mode="dark"] {
+  --app-background-filter: blur(16px) grayscale(0.35) sepia(0.18)
+    saturate(0.45) brightness(0.34) contrast(1.02);
+  --app-background-fade: color-mix(
+    in srgb,
+    var(--md-sys-color-background) 62%,
+    transparent
+  );
+}
+
+#main {
+  isolation: isolate;
+}
+
+#main::before,
+#screens::before {
+  content: "";
+  position: fixed;
+  inset: -2rem;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(var(--app-background-fade), var(--app-background-fade)),
+    var(--app-background-image, none);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+  filter: var(--app-background-filter);
 }
 
 /* ==========================================================================

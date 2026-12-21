@@ -283,6 +283,37 @@ with a loose paragraph.
 **Related:** `CONTRIBUTING.md` §5.11.
 **Approved by:** `CONTRIBUTING.md` §5.11.
 
+### PAT-UI-019 — Bundle a theme-aware application backdrop
+
+**Status:** Required
+**Applies to:** `assets/backgrounds/**`, `src/components/theme.rs`,
+`styles/tailwind.css`
+**Rule:** A full-window decorative application backdrop **MUST** be a committed
+asset under `assets/backgrounds/` with photographer, source, license, and
+derivative provenance in the adjacent README. Its bytes **MUST** be embedded
+with `include_bytes!` and injected as a base64 `data:` URI from a
+`document::Style` component mounted in `DocumentHead`. It **MUST** paint through
+fixed, `pointer-events: none`, negative-z `::before` pseudo-elements on `#main`
+and `#screens`, with the stacking context isolated on `#main` and none on
+`#screens`, and **MUST NOT** animate or transition. CSS **MUST** define
+background filter and fade tokens for every `ThemePalette` × `ThemeMode` pair;
+adding a palette **MUST** add both light and dark blocks. The backdrop **MUST
+NOT** use `asset!`-served files or remote URLs.
+**Why:** One shape keeps the image offline, binary-embedded, theme-aware, and
+behind all app content without trapping modal z-indexes or filtering UI text.
+**Canonical:** `src/components/theme.rs:13-33` —
+`APP_BACKGROUND_IMAGE`/`AppBackgroundStyle`; `styles/tailwind.css:417-521` —
+background tokens and fixed pseudo-element layers.
+**Reject when:** a remote/hotlinked image, `asset!` file fetch as the only
+backdrop, `filter` applied to a content-bearing element, a stacking context on
+`#screens`, missing palette/mode tokens, or animation applied to the backdrop.
+**Verify:** tests assert the injected `data:` URI has no remote URL and iterate
+every `ThemePalette::ALL` × `ThemeMode::ALL` token selector; manual light/dark
+palette, animation, and offline reload checks.
+**Related:** `CONTRIBUTING.md` §5.3, §5.14; `docs/ARCHITECTURE.md` bundled theme
+backdrop section.
+**Approved by:** #227.
+
 ## Known deviations
 
 | Path:line | Competing shape | Canonical replacement | Follow-up |

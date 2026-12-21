@@ -3,7 +3,7 @@ use crate::api::settings::{
     get_default_fiat_currency_api, get_interface_settings_api, get_theme_api,
 };
 use crate::components::theme::{
-    apply as apply_theme, attribute_script, default_attribute_script, FontFaces,
+    apply as apply_theme, attribute_script, default_attribute_script, AppBackgroundStyle, FontFaces,
 };
 use crate::components::{
     use_toast, use_toast_provider, AppShell, BackendSettingsContext, FiatCurrency,
@@ -210,6 +210,7 @@ fn DocumentHead() -> Element {
         document::Link { rel: "icon", href: FAVICON }
         document::Link { rel: "stylesheet", href: MAIN_CSS }
         document::Style { {TAILWIND_CSS} }
+        AppBackgroundStyle {}
         if register_service_worker {
             document::Script { src: "/sw-register.js" }
         }
@@ -383,12 +384,32 @@ pub fn App() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::theme::{ThemeMode, ThemePalette};
 
     #[test]
     fn embedded_tailwind_stylesheet_is_complete() {
         assert!(TAILWIND_CSS.contains("--md-sys-color-primary"));
         assert!(TAILWIND_CSS.contains(".md3-checkbox"));
         assert!(TAILWIND_CSS.contains(".md3-table"));
+        assert!(TAILWIND_CSS.contains("#main"));
+        assert!(TAILWIND_CSS.contains("#main::before"));
+        assert!(TAILWIND_CSS.contains("#screens::before"));
+        assert!(TAILWIND_CSS.contains("isolation: isolate"));
+        assert!(TAILWIND_CSS.contains("position: fixed"));
+        assert!(TAILWIND_CSS.contains("pointer-events: none"));
+        assert!(TAILWIND_CSS.contains("z-index: -1"));
+        assert!(TAILWIND_CSS.contains("--app-background-filter"));
+        assert!(TAILWIND_CSS.contains("--app-background-fade"));
+        for palette in ThemePalette::ALL {
+            for mode in ThemeMode::ALL {
+                let selector = format!(
+                    ":root[data-theme=\"{}\"][data-mode=\"{}\"]",
+                    palette.as_str(),
+                    mode.as_str()
+                );
+                assert!(TAILWIND_CSS.contains(&selector), "missing {selector}");
+            }
+        }
         assert!(!TAILWIND_CSS.contains("</style"));
     }
 

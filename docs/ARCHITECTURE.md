@@ -141,11 +141,36 @@ not require wasm clang. The pure server selects only the `server` feature;
 | Path | Status | Produced by |
 | --- | --- | --- |
 | `assets/pricing/btc_usd.bin` | committed | `cargo run --bin pricing_pack` |
+| `assets/backgrounds/white-and-purple-abstract-painting.webp` | committed | derived from the source credited in `assets/backgrounds/README.md`; embedded by `include_bytes!` in `src/components/theme.rs` |
 | `target/**/build/*/out/tailwind.css` | generated, gitignored | `build.rs` + Tailwind, embedded by `include_str!` |
 | `public/local-worker.js` | generated, gitignored | `build.rs` |
 | `public/worker/*` | generated, gitignored | `build.rs` + `wasm-bindgen-cli-support` |
 | `public/btc_usd.bin` | generated, gitignored | `build.rs` copy |
 | `assets/pricing/raw_data/` | ignored | Kaggle exports |
+
+### Bundled theme backdrop
+
+The application backdrop is an optimized, committed WebP under
+`assets/backgrounds/`, sourced and credited in
+[`assets/backgrounds/README.md`](../assets/backgrounds/README.md). The image
+bytes are embedded with `include_bytes!` in `src/components/theme.rs` and
+injected from `DocumentHead` as a base64 `data:` URI for
+`--app-background-image`, so no target requests the image over the network and
+pure-server builds do not need it in `public/`.
+
+`styles/tailwind.css` paints the backdrop with fixed, pointer-events-none
+`#main::before` and `#screens::before` layers behind the application content.
+Each palette and appearance mode has `--app-background-filter` and
+`--app-background-fade` tokens selected from the document root's `data-theme`
+and `data-mode` attributes. The stacking context is isolated on `#main`, not
+`#screens`, so modal and overlay z-index layering stays unchanged, and the
+backdrop has no animation or transition.
+
+Adding a new `ThemePalette` requires adding both `light` and `dark` token
+blocks in `styles/tailwind.css`; the compiled-stylesheet test iterates every
+`ThemePalette` and `ThemeMode` pair to enforce that. Update
+`assets/backgrounds/README.md` whenever the artwork, credit, or derivative
+changes.
 
 ### CI and release
 
