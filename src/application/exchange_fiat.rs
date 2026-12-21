@@ -4,15 +4,78 @@
 //! go through a persistent rate cache; network calls happen outside any
 //! SQLite guard and failures degrade to a warning rather than failing the
 //! page.
+use crate::application::ProgressReporter;
 use crate::clients::frankfurter::{Frankfurter, FrankfurterConfig, RatesQuery};
 use crate::data::repositories::{fiat_rates as rate_repository, settings as settings_repository};
 use crate::data::{Database, DatabaseError};
 use crate::domain::civil_time;
 use crate::domain::exchange::{csv, ExchangeKpiTransaction, ExchangeTransaction};
 use crate::domain::price::{normalize_default_symbol, USD_SYMBOL};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::future::Future;
 use std::time::Duration;
 const MAX_RANGE_DAYS: i64 = 366;
+type CachedFiatRateRow = (String, String, String, f64);
+fn rate_range_chunks(start: &str, end: &str) -> Result<Vec<(i64, i64)>, String> {
+    let start_day =
+        civil_time::parse_date(start).ok_or_else(|| "invalid start date".to_string())?;
+    let end_day = civil_time::parse_date(end).ok_or_else(|| "invalid end date".to_string())?;
+    let mut chunks = Vec::new();
+    let mut cursor = start_day;
+    while cursor <= end_day {
+        let chunk_end = (cursor + MAX_RANGE_DAYS * 86_400).min(end_day);
+        chunks.push((cursor, chunk_end));
+        cursor = chunk_end + 86_400;
+    }
+    Ok(chunks)
+}
+async fn fetch_rate_ranges_with<F, Fut, S>(
+    progress: &ProgressReporter,
+    chunks: &[(i64, i64)],
+    mut fetch_chunk: F,
+    mut store_chunk: S,
+) -> Result<(), String>
+where
+    F: FnMut(i64, i64) -> Fut,
+    Fut: Future<Output = Result<Vec<CachedFiatRateRow>, String>>,
+    S: FnMut(Vec<CachedFiatRateRow>) -> Result<(), String>,
+{
+    let total = chunks.len() as u64;
+    if total == 0 {
+        return Ok(());
+    }
+    progress.determinate(0, total);
+    for (index, &(chunk_start, chunk_end)) in chunks.iter().enumerate() {
+        progress.indeterminate();
+        let cached = fetch_chunk(chunk_start, chunk_end).await?;
+        store_chunk(cached)?;
+        progress.determinate((index + 1) as u64, total);
+    }
+    Ok(())
+}
+async fn fetch_missing_pairs_with<F, Fut>(
+    progress: &ProgressReporter,
+    pairs: &[(String, String)],
+    mut fetch_pair: F,
+) -> Vec<((String, String), Result<Option<(String, f64)>, String>)>
+where
+    F: FnMut(&str, &str) -> Fut,
+    Fut: Future<Output = Result<Option<(String, f64)>, String>>,
+{
+    let total = pairs.len() as u64;
+    if total == 0 {
+        return Vec::new();
+    }
+    progress.determinate(0, total);
+    let mut outcomes = Vec::with_capacity(pairs.len());
+    for (index, (base, date)) in pairs.iter().enumerate() {
+        progress.indeterminate();
+        let outcome = fetch_pair(base, date).await;
+        outcomes.push(((base.clone(), date.clone()), outcome));
+        progress.determinate((index + 1) as u64, total);
+    }
+    outcomes
+}
 /// One fiat value that needs conversion.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FiatValue {
@@ -31,6 +94,7 @@ enum FiatField {
 pub struct ExchangeFiatService {
     database: Database,
     frankfurter: Frankfurter,
+    progress: ProgressReporter,
 }
 impl ExchangeFiatService {
     pub fn connect(database: Database) -> Self {
@@ -44,7 +108,12 @@ impl ExchangeFiatService {
                     as usize,
                 ..FrankfurterConfig::default()
             }),
+            progress: ProgressReporter::none(),
         }
+    }
+    pub(crate) fn with_progress(mut self, progress: ProgressReporter) -> Self {
+        self.progress = progress;
+        self
     }
     /// The current default currency, falling back to USD.
     pub fn target_currency(&self) -> Result<String, DatabaseError> {
@@ -65,38 +134,41 @@ impl ExchangeFiatService {
         if values.is_empty() {
             return (Vec::new(), None);
         }
+        let value_total = values.len() as u64;
+        self.progress.determinate(0, value_total);
         let mut warning: Option<String> = None;
         let mut rates: HashMap<(String, String), f64> = HashMap::new();
         let mut missing: HashSet<(String, String)> = HashSet::new();
-        for value in values {
+        for (index, value) in values.iter().enumerate() {
             let base = value.currency.trim().to_ascii_uppercase();
-            if base.is_empty() {
-                continue;
-            }
-            let date = civil_time::format_date(value.timestamp);
-            if base == target {
-                rates.insert((base, date), 1.0);
-                continue;
-            }
-            match rate_repository::latest_rate(&self.database, &base, &target, &date) {
-                Ok(Some(rate)) => {
-                    rates.insert((base, date), rate.rate);
+            if !base.is_empty() {
+                let date = civil_time::format_date(value.timestamp);
+                if base == target {
+                    rates.insert((base, date), 1.0);
+                } else {
+                    match rate_repository::latest_rate(&self.database, &base, &target, &date) {
+                        Ok(Some(rate)) => {
+                            rates.insert((base, date), rate.rate);
+                        }
+                        Ok(None) => {
+                            missing.insert((base, date));
+                        }
+                        Err(error) => {
+                            warning =
+                                Some(format!("Could not read cached exchange rates: {error}"));
+                        }
+                    }
                 }
-                Ok(None) => {
-                    missing.insert((base, date));
-                }
-                Err(error) => {
-                    warning = Some(format!("Could not read cached exchange rates: {error}"));
-                }
             }
+            self.progress.determinate((index + 1) as u64, value_total);
         }
         if !missing.is_empty() {
-            let mut bases: HashMap<String, Vec<String>> = HashMap::new();
+            let mut bases: BTreeMap<String, Vec<String>> = BTreeMap::new();
             for (base, date) in &missing {
                 bases.entry(base.clone()).or_default().push(date.clone());
             }
-            for (base, dates) in bases {
-                let mut dates = dates;
+            let base_total = bases.len() as u64;
+            for (base_index, (base, mut dates)) in bases.into_iter().enumerate() {
                 dates.sort();
                 dates.dedup();
                 let range_start = dates.first().cloned().unwrap_or_default();
@@ -116,26 +188,42 @@ impl ExchangeFiatService {
                         rates.insert((base.clone(), date.clone()), rate.rate);
                     }
                 }
+                self.progress
+                    .determinate((base_index + 1) as u64, base_total);
             }
-            let still_missing = missing
+            let mut still_missing = missing
                 .iter()
                 .filter(|(base, date)| !rates.contains_key(&(base.clone(), date.clone())))
                 .cloned()
                 .collect::<Vec<_>>();
-            for (base, date) in still_missing {
-                match self
-                    .frankfurter
-                    .rates
-                    .get_rate(&target, &base, Some(&date), &[])
-                    .await
-                {
-                    Ok(rate) if rate.rate > 0.0 => {
-                        let converted = 1.0 / rate.rate;
+            still_missing.sort();
+            let rates_client = self.frankfurter.rates.clone();
+            let outcomes =
+                fetch_missing_pairs_with(&self.progress, &still_missing, |base, date| {
+                    let rates_client = rates_client.clone();
+                    let target = target.clone();
+                    let base = base.to_string();
+                    let date = date.to_string();
+                    async move {
+                        match rates_client
+                            .get_rate(&target, &base, Some(&date), &[])
+                            .await
+                        {
+                            Ok(rate) if rate.rate > 0.0 => Ok(Some((rate.date, 1.0 / rate.rate))),
+                            Ok(_) => Ok(None),
+                            Err(error) => Err(error.to_string()),
+                        }
+                    }
+                })
+                .await;
+            for ((base, date), outcome) in outcomes {
+                match outcome {
+                    Ok(Some((rate_date, converted))) => {
                         if let Err(error) = rate_repository::upsert_rate(
                             &self.database,
                             &base,
                             &target,
-                            &rate.date,
+                            &rate_date,
                             converted,
                             civil_time::now_epoch_seconds(),
                         ) {
@@ -144,10 +232,10 @@ impl ExchangeFiatService {
                         if let Ok(Some(cached)) =
                             rate_repository::latest_rate(&self.database, &base, &target, &date)
                         {
-                            rates.insert((base.clone(), date.clone()), cached.rate);
+                            rates.insert((base, date), cached.rate);
                         }
                     }
-                    Ok(_) => {
+                    Ok(None) => {
                         warning = Some("An exchange rate was invalid and was skipped.".to_string());
                     }
                     Err(error) => {
@@ -172,6 +260,7 @@ impl ExchangeFiatService {
                     .map(|rate| value.amount * rate)
             })
             .collect();
+        self.progress.determinate(value_total, value_total);
         (converted, warning)
     }
     async fn fetch_rate_ranges(
@@ -181,40 +270,49 @@ impl ExchangeFiatService {
         start: &str,
         end: &str,
     ) -> Result<(), String> {
-        let start_day =
-            civil_time::parse_date(start).ok_or_else(|| "invalid start date".to_string())?;
-        let end_day = civil_time::parse_date(end).ok_or_else(|| "invalid end date".to_string())?;
-        let mut cursor = start_day;
-        while cursor <= end_day {
-            let chunk_end = (cursor + MAX_RANGE_DAYS * 86_400).min(end_day);
-            let response = self
-                .frankfurter
-                .rates
-                .get_rates(RatesQuery {
+        let chunks = rate_range_chunks(start, end)?;
+        let rates_client = self.frankfurter.rates.clone();
+        fetch_rate_ranges_with(
+            &self.progress,
+            &chunks,
+            |chunk_start, chunk_end| {
+                let query = RatesQuery {
                     base: Some(target.to_string()),
                     quotes: vec![source.to_string()],
-                    from: Some(civil_time::format_date(cursor)),
+                    from: Some(civil_time::format_date(chunk_start)),
                     to: Some(civil_time::format_date(chunk_end)),
                     ..RatesQuery::default()
-                })
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut cached = Vec::new();
-            for rate in response {
-                if rate.rate > 0.0 {
-                    cached.push((
-                        rate.quote.to_ascii_uppercase(),
-                        rate.base.to_ascii_uppercase(),
-                        rate.date,
-                        1.0 / rate.rate,
-                    ));
+                };
+                let rates_client = rates_client.clone();
+                async move {
+                    let response = rates_client
+                        .get_rates(query)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    Ok(response
+                        .into_iter()
+                        .filter(|rate| rate.rate > 0.0)
+                        .map(|rate| {
+                            (
+                                rate.quote.to_ascii_uppercase(),
+                                rate.base.to_ascii_uppercase(),
+                                rate.date,
+                                1.0 / rate.rate,
+                            )
+                        })
+                        .collect())
                 }
-            }
-            rate_repository::upsert_rates(&self.database, &cached, civil_time::now_epoch_seconds())
-                .map_err(|error| error.to_string())?;
-            cursor = chunk_end + 86_400;
-        }
-        Ok(())
+            },
+            |cached| {
+                rate_repository::upsert_rates(
+                    &self.database,
+                    &cached,
+                    civil_time::now_epoch_seconds(),
+                )
+                .map_err(|error| error.to_string())
+            },
+        )
+        .await
     }
     /// Convert every fiat amount and fiat fee in place and return the warning,
     /// if any. BTC/XBT fees are left untouched: the table renders them as
@@ -260,22 +358,26 @@ impl ExchangeFiatService {
         if values.is_empty() {
             return None;
         }
+        let value_total = values.len() as u64;
         let (converted, warning) = self.convert_values(&target, &values).await;
+        let mut processed = 0u64;
         for ((index, field), value) in assignments.into_iter().zip(converted) {
-            let Some(value) = value else {
-                continue;
-            };
-            match field {
-                FiatField::Amount => {
-                    transactions[index].converted_fiat_amount = Some(value);
-                    transactions[index].converted_fiat_currency = Some(target.clone());
-                }
-                FiatField::Fee => {
-                    transactions[index].converted_fee_amount = Some(value);
-                    transactions[index].converted_fee_currency = Some(target.clone());
+            if let Some(value) = value {
+                match field {
+                    FiatField::Amount => {
+                        transactions[index].converted_fiat_amount = Some(value);
+                        transactions[index].converted_fiat_currency = Some(target.clone());
+                    }
+                    FiatField::Fee => {
+                        transactions[index].converted_fee_amount = Some(value);
+                        transactions[index].converted_fee_currency = Some(target.clone());
+                    }
                 }
             }
+            processed += 1;
+            self.progress.determinate(processed, value_total);
         }
+        self.progress.determinate(value_total, value_total);
         warning
     }
     /// Convert the fiat amounts and fiat fees of the lean KPI projection into
@@ -319,18 +421,22 @@ impl ExchangeFiatService {
         if values.is_empty() {
             return None;
         }
+        let value_total = values.len() as u64;
         let (converted, warning) = self.convert_values(target, &values).await;
+        let mut processed = 0u64;
         for ((index, field), value) in assignments.into_iter().zip(converted) {
-            let Some(value) = value else {
-                continue;
-            };
-            match field {
-                FiatField::Amount => {
-                    transactions[index].converted_fiat_amount = Some(value);
+            if let Some(value) = value {
+                match field {
+                    FiatField::Amount => {
+                        transactions[index].converted_fiat_amount = Some(value);
+                    }
+                    FiatField::Fee => transactions[index].converted_fee_amount = Some(value),
                 }
-                FiatField::Fee => transactions[index].converted_fee_amount = Some(value),
             }
+            processed += 1;
+            self.progress.determinate(processed, value_total);
         }
+        self.progress.determinate(value_total, value_total);
         warning
     }
 }
@@ -446,5 +552,161 @@ mod tests {
         assert_eq!(warning, None);
         assert_eq!(transaction.converted_fee_amount, None);
         assert_eq!(transaction.converted_fee_currency, None);
+    }
+    fn collecting_reporter() -> (
+        ProgressReporter,
+        std::sync::Arc<std::sync::Mutex<Vec<crate::domain::ProgressUpdate>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&seen);
+        let reporter = ProgressReporter::new(move |update| {
+            if let Ok(mut updates) = sink.lock() {
+                updates.push(update);
+            }
+        });
+        (reporter, seen)
+    }
+    fn collected(
+        seen: &std::sync::Arc<std::sync::Mutex<Vec<crate::domain::ProgressUpdate>>>,
+    ) -> Vec<crate::domain::ProgressUpdate> {
+        seen.lock()
+            .map(|updates| updates.clone())
+            .unwrap_or_default()
+    }
+    #[test]
+    fn reports_value_progress_without_network() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        settings_repository::save_default_fiat_currency(&database, "USD").unwrap(); // allow-unwrap: test setup.
+        let timestamp = civil_time::epoch_seconds(2026, 3, 25, 12, 0, 0);
+        let date = civil_time::format_date(timestamp);
+        rate_repository::upsert_rate(&database, "EUR", "USD", &date, 1.1, 0).unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = ExchangeFiatService::connect(database).with_progress(reporter);
+        let values = [
+            FiatValue {
+                timestamp,
+                amount: 10.0,
+                currency: "USD".into(),
+            },
+            FiatValue {
+                timestamp,
+                amount: 10.0,
+                currency: "EUR".into(),
+            },
+            FiatValue {
+                timestamp,
+                amount: 10.0,
+                currency: " ".into(),
+            },
+        ];
+        let (converted, warning) = block_on(service.convert_values("USD", &values));
+        assert_eq!(warning, None);
+        assert_eq!(converted.len(), 3);
+        assert!((converted[0].unwrap() - 10.0).abs() < 1e-9); // allow-unwrap: test setup.
+        assert!((converted[1].unwrap() - 11.0).abs() < 1e-9); // allow-unwrap: test setup.
+        assert_eq!(converted[2], None);
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 3),
+                ProgressUpdate::determinate(1, 3),
+                ProgressUpdate::determinate(2, 3),
+                ProgressUpdate::determinate(3, 3),
+                ProgressUpdate::determinate(3, 3),
+            ]
+        );
+    }
+    #[test]
+    fn reports_chunk_progress_for_rate_ranges() {
+        let chunks = rate_range_chunks("2020-01-01", "2022-06-01").unwrap(); // allow-unwrap: test setup.
+        assert_eq!(chunks.len(), 3);
+        assert_eq!(
+            rate_range_chunks("2020-01-01", "2020-01-02").unwrap().len(), // allow-unwrap: test setup.
+            1
+        );
+        assert!(rate_range_chunks("not-a-date", "2020-01-01").is_err());
+        let (reporter, seen) = collecting_reporter();
+        let mut stored = 0usize;
+        let result = block_on(fetch_rate_ranges_with(
+            &reporter,
+            &chunks,
+            |_start, _end| async {
+                Ok::<_, String>(vec![(
+                    "EUR".to_string(),
+                    "USD".to_string(),
+                    "2020-01-01".to_string(),
+                    1.0,
+                )])
+            },
+            |rates| {
+                stored += rates.len();
+                Ok(())
+            },
+        ));
+        assert_eq!(result, Ok(()));
+        assert_eq!(stored, 3);
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 3),
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(1, 3),
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(2, 3),
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(3, 3),
+            ]
+        );
+    }
+    #[test]
+    fn reports_pair_progress_for_missing_rates() {
+        let pairs = vec![
+            ("EUR".to_string(), "2026-01-02".to_string()),
+            ("GBP".to_string(), "2026-01-03".to_string()),
+        ];
+        let (reporter, seen) = collecting_reporter();
+        let outcomes = block_on(fetch_missing_pairs_with(&reporter, &pairs, |base, date| {
+            let base = base.to_string();
+            let date = date.to_string();
+            async move {
+                let rate = if base == "EUR" { 1.1 } else { 1.2 };
+                Ok::<_, String>(Some((date, rate)))
+            }
+        }));
+        assert_eq!(outcomes.len(), 2);
+        assert_eq!(outcomes[0].1, Ok(Some(("2026-01-02".to_string(), 1.1))));
+        assert_eq!(outcomes[1].1, Ok(Some(("2026-01-03".to_string(), 1.2))));
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 2),
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(1, 2),
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(2, 2),
+            ]
+        );
+    }
+    #[test]
+    fn reports_transaction_apply_progress() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        settings_repository::save_default_fiat_currency(&database, "USD").unwrap(); // allow-unwrap: test setup.
+        let timestamp = civil_time::epoch_seconds(2026, 3, 25, 12, 0, 0);
+        let date = civil_time::format_date(timestamp);
+        rate_repository::upsert_rate(&database, "EUR", "USD", &date, 1.1, 0).unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = ExchangeFiatService::connect(database).with_progress(reporter);
+        let mut transaction =
+            transaction(timestamp, Some(100.0), Some("EUR"), Some(2.0), Some("EUR"));
+        let warning =
+            block_on(service.convert_transactions(std::slice::from_mut(&mut transaction)));
+        assert_eq!(warning, None);
+        use crate::domain::ProgressUpdate;
+        let updates = collected(&seen);
+        assert_eq!(updates.last(), Some(&ProgressUpdate::determinate(2, 2)));
+        assert!(updates.contains(&ProgressUpdate::determinate(1, 2)));
     }
 }

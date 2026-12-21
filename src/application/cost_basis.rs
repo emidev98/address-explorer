@@ -1,6 +1,7 @@
 //! Addresses cost-basis service: converts persisted USD lots into the display
 //! currency and feeds them into the pure domain calculator.
 use crate::application::exchange_fiat::{ExchangeFiatService, FiatValue};
+use crate::application::ProgressReporter;
 use crate::data::repositories::cost_basis as cost_basis_repository;
 use crate::data::repositories::cost_basis::CostBasisScope;
 use crate::data::{Database, DatabaseError};
@@ -20,10 +21,18 @@ pub enum AddressCostBasisServiceError {
 #[derive(Clone)]
 pub struct AddressCostBasisService {
     database: Database,
+    progress: ProgressReporter,
 }
 impl AddressCostBasisService {
     pub fn connect(database: Database) -> Self {
-        Self { database }
+        Self {
+            database,
+            progress: ProgressReporter::none(),
+        }
+    }
+    pub(crate) fn with_progress(mut self, progress: ProgressReporter) -> Self {
+        self.progress = progress;
+        self
     }
     /// Compute the unrealized gain/loss inputs of the requested scope in the
     /// requested display currency.
@@ -42,6 +51,10 @@ impl AddressCostBasisService {
         let approximate_links =
             cost_basis_repository::count_approximate_links(&self.database, query.scope)?;
         let mut converted: Vec<Option<f64>> = vec![None; rows.len()];
+        let total_rows = rows.len() as u64;
+        if total_rows > 0 {
+            self.progress.determinate(0, total_rows);
+        }
         if currency == USD_SYMBOL {
             for (index, row) in rows.iter().enumerate() {
                 converted[index] = row
@@ -65,12 +78,16 @@ impl AddressCostBasisService {
                 }
             }
             if !values.is_empty() {
-                let fiat = ExchangeFiatService::connect(self.database.clone());
+                let fiat = ExchangeFiatService::connect(self.database.clone())
+                    .with_progress(self.progress.clone());
                 let (results, _warning) = fiat.convert_values(&currency, &values).await;
                 for (index, result) in indices.into_iter().zip(results) {
                     converted[index] = result.filter(|basis| basis.is_finite() && *basis > 0.0);
                 }
             }
+        }
+        if total_rows > 0 {
+            self.progress.determinate(total_rows, total_rows);
         }
         let mut missing_price_sats: i64 = 0;
         for (index, row) in rows.iter().enumerate() {

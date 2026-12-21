@@ -17,8 +17,10 @@ use dioxus::prelude::*;
 pub async fn address_cost_basis_api(
     query: AddressCostBasisQuery,
 ) -> Result<AddressCostBasis, ServerFnError> {
-    remote_post!("/api/addresses/cost-basis", [], [], [query]);
+    remote_post!(__api_activity, "/api/addresses/cost-basis", [], [], [query]);
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     AddressCostBasisService::connect(open_database()?)
+        .with_progress(progress)
         .cost_basis(&query)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
