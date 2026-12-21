@@ -69,6 +69,54 @@
     align-self: stretch;
 }
 
+/* Addresses chart swap keeps both header layers and body panes in one grid
+   cell so switching views never changes the reserved card height. */
+.md3-chart-swap-header {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-items: center;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.md3-chart-swap-header-layer {
+    grid-area: 1 / 1;
+    min-width: 0;
+}
+
+.md3-chart-swap-body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    align-items: stretch;
+    justify-content: stretch;
+}
+
+.md3-chart-swap-pane {
+    grid-area: 1 / 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+}
+
+.md3-chart-swap-header-layer,
+.md3-chart-swap-pane {
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity var(--md-sys-motion-duration-short2) var(--md-sys-motion-easing-standard-accelerate), visibility 0s linear var(--md-sys-motion-duration-short2);
+}
+
+.md3-chart-swap-header-layer.md3-chart-swap-active,
+.md3-chart-swap-pane.md3-chart-swap-active {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity var(--md-sys-motion-duration-short4) var(--md-sys-motion-easing-standard-decelerate) var(--md-sys-motion-duration-short2), visibility 0s linear 0s;
+}
+
 /* Screen heading with a page-level action, such as importing an address. */
 .md3-page-header {
     display: flex;
@@ -301,6 +349,19 @@ select.md3-input option {
     margin-top: 0.25rem;
 }
 
+/* Base content leaves first when the overlay opens; on close, its delayed
+   fade-in runs after the overlay has faded out. */
+.md3-kpi-value,
+.md3-kpi-title {
+    transition: opacity var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard-decelerate) var(--md-sys-motion-duration-short2);
+}
+
+.md3-kpi-details-open .md3-kpi-value,
+.md3-kpi-details-open .md3-kpi-title {
+    opacity: 0;
+    transition: opacity var(--md-sys-motion-duration-short2) var(--md-sys-motion-easing-standard-accelerate);
+}
+
 /* Warning and help actions of a KPI card. They share the top-right corner so
    a card can show its own warning icon next to the details button. */
 .md3-kpi-actions {
@@ -370,7 +431,7 @@ select.md3-input option {
     position: absolute;
     inset: 0;
     z-index: 1;
-    display: none;
+    display: flex;
     flex-direction: column;
     justify-content: center;
     gap: 0.35rem;
@@ -378,12 +439,18 @@ select.md3-input option {
     border-radius: inherit;
     background-color: var(--md-sys-color-surface-container-high);
     color: var(--md-sys-color-on-surface);
-    pointer-events: auto;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
     user-select: text;
+    transition: opacity var(--md-sys-motion-duration-short2) var(--md-sys-motion-easing-standard-accelerate), visibility 0s linear var(--md-sys-motion-duration-short2);
 }
 
 .md3-kpi-details-open .md3-kpi-details {
-    display: flex;
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard-decelerate) var(--md-sys-motion-duration-short2), visibility 0s linear 0s;
 }
 
 .md3-kpi-detail-row {
@@ -546,14 +613,26 @@ select.md3-input option {
     top: calc(100% + 0.5rem);
     inset-inline-end: 0;
     inset-inline-start: auto;
+    display: flex;
     transform: none;
     width: max-content;
     max-width: min(18rem, calc(100vw - 2rem));
     white-space: normal;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity var(--md-sys-motion-duration-short2) var(--md-sys-motion-easing-standard-accelerate), visibility 0s linear var(--md-sys-motion-duration-short2);
 }
 
 .md3-tooltip.md3-tooltip-open {
     display: flex;
+}
+
+.md3-kpi-tooltip.md3-tooltip-open {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard-decelerate), visibility 0s linear 0s;
 }
 
 .md3-tooltip-row {
@@ -1742,4 +1821,17 @@ select.md3-input option {
 .md3-kpi-grid-eight .md3-kpi-value {
     white-space: normal;
     overflow-wrap: anywhere;
+}
+
+/* The global stylesheet collapses transition durations for reduced motion but
+   leaves delays intact; clear the fade-through delays so swaps are immediate. */
+@media (prefers-reduced-motion: reduce) {
+    .md3-kpi-value,
+    .md3-kpi-title,
+    .md3-kpi-details,
+    .md3-kpi-tooltip,
+    .md3-chart-swap-header-layer,
+    .md3-chart-swap-pane {
+        transition-delay: 0s !important;
+    }
 }

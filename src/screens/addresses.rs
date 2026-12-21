@@ -63,6 +63,16 @@ fn with_addresses_chart_view(
     settings.addresses_chart_view = view;
     settings
 }
+/// Active-state class suffix and matching `aria-hidden` value for one stacked
+/// chart layer, keeping the inactive layer mounted for the swap while removing
+/// it from assistive technology.
+fn chart_swap_layer(active: bool) -> (&'static str, &'static str) {
+    if active {
+        ("md3-chart-swap-active", "false")
+    } else {
+        ("", "true")
+    }
+}
 /// Addresses screen: KPIs, the holdings distribution treemap, and the
 /// addresses table, replicating the UTXO Utils Addresses page on this
 /// application's data.
@@ -163,11 +173,7 @@ pub fn Addresses() -> Element {
         Some(Ok(data)) => data.activity.clone(),
         _ => None,
     };
-    let chart_title = if activity_open {
-        format!("BTC price & transaction activity ({symbol})")
-    } else {
-        "Aggregated coins by address".to_string()
-    };
+    let activity_title = format!("BTC price & transaction activity ({symbol})");
     let stale_message = match latest_price_time {
         Some(close_time) => format!(
             "The latest stored {symbol} price is from {} UTC. Sync prices to today to extend the chart.",
@@ -216,6 +222,11 @@ pub fn Addresses() -> Element {
             balance_sats: item.spendable_balance_sats,
         })
         .collect();
+    let (holdings_header_suffix, holdings_header_aria_hidden) =
+        chart_swap_layer(!activity_open && holdings.is_empty());
+    let (activity_header_suffix, activity_header_aria_hidden) = chart_swap_layer(activity_open);
+    let (holdings_pane_suffix, holdings_pane_aria_hidden) = chart_swap_layer(!activity_open);
+    let (activity_pane_suffix, activity_pane_aria_hidden) = chart_swap_layer(activity_open);
     let page_ids = table_items
         .iter()
         .map(|item| item.address.clone())
@@ -665,15 +676,22 @@ pub fn Addresses() -> Element {
             if overview_ready {
                 section { class: "md3-chart-card",
                     div { class: "md3-chart-header",
-                        if activity_open || holdings.is_empty() {
+                        div { class: "md3-chart-swap-header",
                             div {
+                                class: "md3-chart-swap-header-layer {holdings_header_suffix}",
+                                aria_hidden: "{holdings_header_aria_hidden}",
                                 h3 { class: "text-title-medium leading-title-medium text-on-surface",
-                                    "{chart_title}"
+                                    "Aggregated coins by address"
                                 }
-                                if activity_open {
-                                    p { class: "text-body-small text-on-surface-variant",
-                                        "Line: stored BTC price. Markers: on-chain transactions and exchange purchases."
-                                    }
+                            }
+                            div {
+                                class: "md3-chart-swap-header-layer {activity_header_suffix}",
+                                aria_hidden: "{activity_header_aria_hidden}",
+                                h3 { class: "text-title-medium leading-title-medium text-on-surface",
+                                    "{activity_title}"
+                                }
+                                p { class: "text-body-small text-on-surface-variant",
+                                    "Line: stored BTC price. Markers: on-chain transactions and exchange purchases."
                                 }
                             }
                         }
@@ -763,8 +781,24 @@ pub fn Addresses() -> Element {
                             }
                         }
                     }
-                    div { class: "md3-chart-body",
-                        if activity_open {
+                    div { class: "md3-chart-body md3-chart-swap-body",
+                        div {
+                            class: "md3-chart-swap-pane {holdings_pane_suffix}",
+                            aria_hidden: "{holdings_pane_aria_hidden}",
+                            if holdings.is_empty() {
+                                p { class: "text-body-medium text-on-surface-variant",
+                                    "{empty_message}"
+                                }
+                            } else {
+                                HoldingsDistributionChart {
+                                    entries: holdings,
+                                    aria_label: "Aggregated coins by address".to_string(),
+                                }
+                            }
+                        }
+                        div {
+                            class: "md3-chart-swap-pane {activity_pane_suffix}",
+                            aria_hidden: "{activity_pane_aria_hidden}",
                             match (activity.as_ref(), price_series()) {
                                 (None, _) => rsx! {
                                     p { class: "text-body-medium text-on-surface-variant", "Loading activity chart..." }
@@ -808,15 +842,6 @@ pub fn Addresses() -> Element {
                                         }
                                     }
                                 }
-                            }
-                        } else if holdings.is_empty() {
-                            p { class: "text-body-medium text-on-surface-variant",
-                                "{empty_message}"
-                            }
-                        } else {
-                            HoldingsDistributionChart {
-                                entries: holdings,
-                                aria_label: "Aggregated coins by address".to_string(),
                             }
                         }
                     }
@@ -1432,6 +1457,11 @@ mod tests {
         );
         let restored = with_addresses_chart_view(updated, AddressesChartView::Holdings);
         assert_eq!(restored, settings);
+    }
+    #[test]
+    fn chart_swap_layer_reports_active_class_and_aria_hidden() {
+        assert_eq!(chart_swap_layer(true), ("md3-chart-swap-active", "false"));
+        assert_eq!(chart_swap_layer(false), ("", "true"));
     }
     fn exchange() -> AddressScope {
         AddressScope::Exchange {
