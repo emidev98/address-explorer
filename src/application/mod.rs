@@ -7,7 +7,6 @@
 //! Dioxus signal code.
 pub mod addresses;
 pub mod catalogs;
-pub mod cost_basis;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod data;
 #[cfg(not(target_arch = "wasm32"))]

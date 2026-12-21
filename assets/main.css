@@ -180,36 +180,6 @@ select.md3-input option {
     }
 }
 
-/* Four-card KPI row of the addresses page (addresses, transactions, balance,
-   unrealized gain/loss): four cards on wide screens, two on medium screens,
-   one on narrow screens. */
-.md3-kpi-grid-four {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 1rem;
-}
-
-@media (max-width: 60rem) {
-    .md3-kpi-grid-four {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-}
-
-@media (max-width: 40rem) {
-    .md3-kpi-grid-four {
-        grid-template-columns: 1fr;
-    }
-}
-
-/* Gain/loss tones of the unrealized gain/loss KPI value. */
-.md3-kpi-value.text-tertiary {
-    color: var(--md-sys-color-tertiary);
-}
-
-.md3-kpi-value.text-error {
-    color: var(--md-sys-color-error);
-}
-
 /* Seven-card exchange detail KPI row: one card per requested ledger concept.
    Every row is balanced so the last row has no empty slot: four cards followed
    by three on wide screens, and two, two, then three on medium screens.
