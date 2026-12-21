@@ -385,9 +385,6 @@ pub(crate) fn EChartsZoomHost(
     option: String,
     aria_label: String,
     on_datazoom: EventHandler<(f64, f64)>,
-    /// One-shot zoom restore token: bumping it returns the visible window to
-    /// the full span, even when the option itself does not change.
-    reset_zoom: u64,
 ) -> Element {
     let chart_id = use_hook(next_chart_id);
     use_effect(use_reactive((&option,), {
@@ -395,14 +392,6 @@ pub(crate) fn EChartsZoomHost(
         let aria_label = aria_label.clone();
         move |(option,)| {
             document::eval(&render_script(&chart_id, &aria_label, &option));
-        }
-    }));
-    use_effect(use_reactive((&reset_zoom,), {
-        let chart_id = chart_id.clone();
-        move |(reset_zoom,)| {
-            if reset_zoom > 0 {
-                document::eval(&reset_zoom_script(&chart_id));
-            }
         }
     }));
     use_effect({
@@ -459,9 +448,8 @@ fn zoom_listener_script(chart_id: &str) -> String {
   }}
   const registry = globalThis.__addressExplorerECharts;
 
-  // The debounce timer lives in the registry (not this closure) so the
-  // reset-zoom script can cancel a gesture that is still pending when the
-  // user asks for the full span back.
+  // The debounce timer lives in the registry (not this closure) so disposal
+  // can cancel a gesture that is still pending.
   chart.on("datazoom", (event) => {{
     const info = (event.batch && event.batch[0]) || event;
     const start = typeof info.start === "number" ? info.start : 0;
@@ -476,39 +464,6 @@ fn zoom_listener_script(chart_id: &str) -> String {
   }});
 
   await new Promise(() => {{}});
-}})();
-"#,
-    )
-}
-/// Restore the chart's visible window to the full span, cancelling any zoom
-/// gesture still sitting in the debounce timer. ECharts applies `inside` and
-/// `slider` zooms client-side before the debounced event reaches Rust, so a
-/// reset that arrives within the debounce would otherwise leave the chart
-/// zoomed (no option changes) and the stale event would re-apply the zoom
-/// right after. The `datazoom` event this action fires describes the full
-/// span, which the Rust side already ignores.
-fn reset_zoom_script(chart_id: &str) -> String {
-    let chart_id = serde_json::to_string(chart_id).unwrap_or_else(|_| "\"\"".to_string());
-    format!(
-        r#"
-(() => {{
-  const registry = globalThis.__addressExplorerECharts;
-  if (!registry) {{
-    return;
-  }}
-
-  const id = {chart_id};
-
-  if (registry.debounces && registry.debounces[id]) {{
-    clearTimeout(registry.debounces[id]);
-    delete registry.debounces[id];
-  }}
-
-  const chart = registry.charts[id];
-  if (!chart) {{
-    return;
-  }}
-  chart.dispatchAction({{ type: "dataZoom", start: 0, end: 100 }});
 }})();
 "#,
     )
@@ -634,15 +589,5 @@ mod tests {
         assert!(script.contains("clearTimeout(registry.debounces[id])"));
         assert!(script.contains("registry.debounces[id] = setTimeout("));
         assert!(script.contains("await new Promise(() => {});"));
-    }
-    #[test]
-    fn reset_zoom_script_cancels_pending_gestures_and_restores_the_full_span() {
-        let script = reset_zoom_script("echarts-9");
-        assert!(script.contains(r#"const id = "echarts-9";"#));
-        assert!(script.contains("clearTimeout(registry.debounces[id])"));
-        assert!(script.contains("delete registry.debounces[id]"));
-        assert!(
-            script.contains(r#"chart.dispatchAction({ type: "dataZoom", start: 0, end: 100 });"#,),
-        );
     }
 }

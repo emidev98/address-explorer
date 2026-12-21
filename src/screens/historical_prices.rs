@@ -2,10 +2,11 @@ use crate::api::prices::{
     delete_prices_api, ensure_currency_history_api, list_prices_api, price_conversions_api,
     price_series_api,
 };
+use crate::api::settings::save_default_fiat_currency_api;
 use crate::components::format::format_fiat;
 use crate::components::{
     use_fiat_currency, use_interface_settings, use_table_selection, use_table_state, use_toast,
-    ConfirmDialog, DatePicker, EditPriceDialog, Icon, IconName, PageHeader, PriceTrendChart,
+    ConfirmDialog, DatePicker, EditPriceDialog, Icon, IconName, Modal, PageHeader, PriceTrendChart,
     SortableHeader, SyncPricesDialog, TableMessageRow, TablePagination, TableSelection,
     TableSelectionCell, TableSelectionHeader, TableState, Toast,
 };
@@ -13,7 +14,7 @@ use crate::domain::civil_time::{end_of_day, format_datetime, start_of_day};
 use crate::domain::date_selection::{DateSelection, IsoDate};
 use crate::domain::price::{
     CurrencyHistorySummary, Price, PricePage, PriceSeries, PriceSyncSummary, PriceTableQuery,
-    USD_SYMBOL,
+    FIAT_CURRENCIES, USD_SYMBOL,
 };
 use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
 use dioxus::prelude::*;
@@ -36,9 +37,6 @@ struct DateRangeState {
     chart_window: Signal<(i64, i64)>,
     full_span: Signal<(i64, i64)>,
     table_selection: TableSelection<i64>,
-    /// One-shot token the Reset action bumps so the chart restores its
-    /// visible window even when the requested window does not change.
-    zoom_reset: Signal<u64>,
 }
 /// Fetch state of the other-symbol conversions of one close time, loaded the
 /// first time a row's info button is hovered or focused.
@@ -50,9 +48,10 @@ enum ConversionState {
 }
 /// Historical Prices screen: the zoomable trend chart of the stored history
 /// at the top, and below it the paginated content of the `historical_prices`
-/// table for the default fiat currency configured in Settings (USD until
-/// changed). Opening the screen prepares the stored USD history in that
-/// currency first, so the table and chart show the same default everywhere.
+/// table for the app-wide default fiat currency (USD until changed through
+/// the header's currency dialog). Opening the screen prepares the stored USD
+/// history in that currency first, so the table and chart show the same
+/// default everywhere.
 ///
 /// The table follows the shared pattern of the shared table contract:
 /// backend-driven pagination with an editable page index and backend sorting
@@ -93,6 +92,7 @@ pub fn HistoricalPrices() -> Element {
     let mut conversions = use_signal(BTreeMap::<i64, ConversionState>::new);
     let mut edit_target = use_signal(|| Option::<Price>::None);
     let mut sync_open = use_signal(|| false);
+    let mut currency_open = use_signal(|| false);
     let mut selection = use_table_selection::<i64>();
     let mut delete_target = use_signal(|| Option::<Vec<i64>>::None);
     let deleting = use_signal(|| false);
@@ -101,7 +101,6 @@ pub fn HistoricalPrices() -> Element {
     let mut applied_window = use_signal(|| (0_i64, 0_i64));
     let mut zoom_in_flight = use_signal(|| false);
     let mut full_span = use_signal(|| (0_i64, 0_i64));
-    let zoom_reset = use_signal(|| 0_u64);
     let date_filter = DateRangeState {
         selection: date_selection,
         from_time,
@@ -111,7 +110,6 @@ pub fn HistoricalPrices() -> Element {
         chart_window,
         full_span,
         table_selection: selection,
-        zoom_reset,
     };
     let mut prices = use_resource(move || {
         let ready = prepared().is_some();
@@ -160,6 +158,7 @@ pub fn HistoricalPrices() -> Element {
     let selection_symbol = fiat.code();
     use_effect(use_reactive((&selection_symbol,), move |(_symbol,)| {
         selection.clear();
+        conversions.write().clear();
     }));
     use_effect(move || {
         if let Some(Ok(Some(data))) = prices() {
@@ -179,7 +178,6 @@ pub fn HistoricalPrices() -> Element {
             chart_window,
             full_span,
             mut table_selection,
-            zoom_reset: _,
         } = date_filter;
         let window = chart_window();
         let (span_first, span_last) = full_span();
@@ -243,9 +241,8 @@ pub fn HistoricalPrices() -> Element {
                     button {
                         r#type: "button",
                         class: "md3-button-tonal",
-                        disabled: full_span().0 <= 0,
-                        onclick: move |_| reset_date_filter(date_filter),
-                        "Reset"
+                        onclick: move |_| currency_open.set(true),
+                        "Default currency: {symbol}"
                     }
                     button {
                         r#type: "button",
@@ -281,7 +278,6 @@ pub fn HistoricalPrices() -> Element {
                             applied_window,
                             chart_window,
                             zoom_in_flight,
-                            zoom_reset,
                             preparing,
                         )
                     }
@@ -579,6 +575,117 @@ pub fn HistoricalPrices() -> Element {
                     },
                 }
             }
+            if currency_open() {
+                DefaultFiatCurrencyDialog {
+                    current: symbol.clone(),
+                    on_close: move |_| currency_open.set(false),
+                    on_saved: move |saved: String| {
+                        currency_open.set(false);
+                        fiat.set(saved);
+                        toast.success("Default fiat currency saved.");
+                    },
+                }
+            }
+        }
+    }
+}
+/// Modal for the app-wide default fiat currency. The preference is persisted
+/// before the shared context changes so history preparation starts after save.
+#[component]
+fn DefaultFiatCurrencyDialog(
+    current: String,
+    on_close: EventHandler<()>,
+    on_saved: EventHandler<String>,
+) -> Element {
+    let mut selected = use_signal(|| current.clone());
+    let mut saving = use_signal(|| false);
+    let mut error = use_signal(|| Option::<String>::None);
+    let current_for_save = current.clone();
+    let save = move |_| {
+        if *saving.read() {
+            return;
+        }
+        let next = selected();
+        if next == current_for_save {
+            return;
+        }
+        saving.set(true);
+        error.set(None);
+        spawn(async move {
+            let result = save_default_fiat_currency_api(next).await;
+            saving.set(false);
+            match result {
+                Ok(saved) => on_saved.call(saved),
+                Err(save_error) => error.set(Some(format!(
+                    "Could not save the default fiat currency: {save_error}"
+                ))),
+            }
+        });
+    };
+    let selected_code = selected();
+    let saving_now = *saving.read();
+    let save_label = if saving_now { "Saving..." } else { "Save" };
+    let unchanged = selected_code == current;
+    rsx! {
+        Modal {
+            title: "Default fiat currency".to_string(),
+            title_id: "default-fiat-currency-title".to_string(),
+            dismissible: !saving_now,
+            on_close: move |_| on_close.call(()),
+            p { class: "text-body-medium text-on-surface-variant",
+                "Fiat prices across the app are displayed in this currency. Selecting a currency also converts the stored BTC price history into it and saves the result for later use."
+            }
+            label {
+                class: "text-body-medium text-on-surface-variant", r#for: "default-fiat-currency",
+                "Currency"
+            }
+            div { class: "md3-text-field",
+                select {
+                    id: "default-fiat-currency",
+                    class: "md3-input",
+                    autofocus: true,
+                    disabled: saving_now,
+                    onchange: move |event| {
+                        selected.set(event.value());
+                        error.set(None);
+                    },
+                    for code in FIAT_CURRENCIES.iter().copied() {
+                        option {
+                            value: "{code}", selected: selected_code.as_str() == code, "{code}"
+                        }
+                    }
+                    if !FIAT_CURRENCIES.contains(&selected_code.as_str()) {
+                        option { value: "{selected_code}", selected: true, "{selected_code}" }
+                    }
+                }
+            }
+            if let Some(message) = error() {
+                p {
+                    class: "text-body-small", style: "color: var(--md-sys-color-error);", role: "alert",
+                    "{message}"
+                }
+            } else if saving_now {
+                p {
+                    class: "text-body-small text-on-surface-variant", role: "status", aria_live: "polite",
+                    "Saving the default fiat currency…"
+                }
+            }
+            div { class: "md3-dialog-actions",
+                button {
+                    r#type: "button",
+                    class: "md3-button-text",
+                    onclick: move |_| on_close.call(()),
+                    disabled: saving_now,
+                    "Cancel"
+                }
+                button {
+                    r#type: "button",
+                    class: "md3-button-filled",
+                    onclick: save,
+                    disabled: saving_now || unchanged,
+                    "{save_label}"
+                }
+            }
         }
     }
 }
@@ -641,7 +748,6 @@ fn chart_content(
     applied_window: Signal<(i64, i64)>,
     chart_window: Signal<(i64, i64)>,
     zoom_in_flight: Signal<bool>,
-    zoom_reset: Signal<u64>,
     preparing: bool,
 ) -> Element {
     match series() {
@@ -688,7 +794,6 @@ fn chart_content(
                     window_start,
                     window_end,
                     symbol,
-                    reset_zoom: zoom_reset(),
                     on_zoom: move |(start_pct, end_pct)| {
                         handle_chart_zoom(
                             chart_window,
@@ -708,8 +813,7 @@ fn chart_content(
 /// Map a zoom gesture (axis percentages) onto the window the chart currently
 /// displays and request the finer series for it. Events describing the full
 /// span are ignored: they fire programmatically after every option replace,
-/// and zooming all the way back out is what the calendar's Reset button
-/// does.
+/// so they do not represent a user narrowing the range.
 fn handle_chart_zoom(
     mut chart_window: Signal<(i64, i64)>,
     applied_window: Signal<(i64, i64)>,
@@ -753,7 +857,6 @@ fn apply_date_filter(filter: DateRangeState) {
         mut chart_window,
         full_span,
         mut table_selection,
-        zoom_reset: _,
     } = filter;
     touched.set(true);
     let (from, to) = selection().epoch_bounds();
@@ -777,39 +880,6 @@ fn apply_date_filter(filter: DateRangeState) {
             chart_window.set((window_from, window_to));
         }
     }
-}
-/// Restore the full range: the calendar shows the first and last stored
-/// prices again, the table restarts from the first page, and the chart
-/// reopens to the full span. A no-op until the span is known. The
-/// `zoom_reset` bump matters when the requested window already is the full
-/// span: a zoom ECharts applied client-side may never have reached Rust, so
-/// only the chart itself can restore the visible window.
-fn reset_date_filter(filter: DateRangeState) {
-    let DateRangeState {
-        mut selection,
-        mut from_time,
-        mut to_time,
-        table,
-        mut chart_window,
-        full_span,
-        mut table_selection,
-        mut zoom_reset,
-        ..
-    } = filter;
-    let (span_first, span_last) = full_span();
-    if span_first <= 0 {
-        return;
-    }
-    selection.set(DateSelection::from_epoch_bounds(
-        Some(span_first),
-        Some(span_last),
-    ));
-    from_time.set(start_of_day(span_first));
-    to_time.set(end_of_day(span_last));
-    table.reset_page();
-    table_selection.clear();
-    chart_window.set((0, 0));
-    zoom_reset.set(zoom_reset() + 1);
 }
 /// Tooltip body for the current fetch state of one close time's conversions.
 fn conversion_tooltip(state: Option<ConversionState>) -> Element {

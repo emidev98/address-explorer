@@ -32,10 +32,6 @@ pub fn PriceTrendChart(
     window_end: i64,
     symbol: String,
     #[props(default)] on_zoom: EventHandler<(f64, f64)>,
-    /// One-shot zoom restore token: bumping it returns the visible window to
-    /// the full span even when the option itself does not change.
-    #[props(default)]
-    reset_zoom: u64,
     #[props(default = "Price trend".to_string())] aria_label: String,
 ) -> Element {
     let option = build_option(&points, &markers, window_start, window_end, &symbol).to_string();
@@ -44,7 +40,6 @@ pub fn PriceTrendChart(
             option,
             aria_label,
             on_datazoom: on_zoom,
-            reset_zoom,
         }
     }
 }

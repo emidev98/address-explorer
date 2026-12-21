@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 /// all other symbols derive from. It is also the fallback of the
 /// `default_fiat_currency` setting.
 pub const USD_SYMBOL: &str = "USD";
-/// Fiat currencies offered as the default display currency in Settings and
-/// resolved by `application::prices` conversions. The codes match the
+/// Fiat currencies offered as the default display currency and resolved by
+/// `application::prices` conversions. The codes match the
 /// catalogue of the Frankfurter instance that supplies the `USD → symbol`
 /// rates.
 pub const FIAT_CURRENCIES: &[&str] = &[
