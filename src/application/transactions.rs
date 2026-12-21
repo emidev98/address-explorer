@@ -10,6 +10,7 @@
 //! too — see
 //! `data::repositories::transactions::mirror_related_transactions_for_provider`.
 use crate::application::addresses::listed_addresses_for_scope;
+use crate::application::ProgressReporter;
 use crate::clients::mempool::{
     bitcoin::types::Tx, config::MempoolConfig, error::MempoolError, Mempool,
 };
@@ -17,7 +18,7 @@ use crate::data::repositories::{
     addresses as address_repository, transactions as transaction_repository,
 };
 use crate::data::{Database, DatabaseError};
-use crate::domain::address::AddressBulkTarget;
+use crate::domain::address::{AddressBulkTarget, StoredAddress};
 use crate::domain::transaction::{
     TransactionInput, TransactionOutput, TransactionRecord, TransactionStatus,
     TransactionSyncBatchSummary, TransactionSyncFailure, TransactionSyncSummary,
@@ -44,6 +45,7 @@ const MAX_LINK_GAP_PAGES: usize = 100;
 pub struct TransactionService {
     database: Database,
     mempool: Mempool,
+    progress: ProgressReporter,
 }
 impl TransactionService {
     /// Connect the mempool client with the timeout used for sync walks.
@@ -58,7 +60,13 @@ impl TransactionService {
                     as usize,
                 ..MempoolConfig::default()
             }),
+            progress: ProgressReporter::none(),
         }
+    }
+
+    pub(crate) fn with_progress(mut self, progress: ProgressReporter) -> Self {
+        self.progress = progress;
+        self
     }
     /// Fetch and persist the transaction history for one stored address.
     ///
@@ -81,13 +89,52 @@ impl TransactionService {
         &self,
         address: &str,
     ) -> Result<TransactionSyncSummary, TransactionSyncError> {
+        self.sync_address_transactions_with_progress(address, self.progress.clone())
+            .await
+    }
+
+    async fn sync_address_transactions_with_progress(
+        &self,
+        address: &str,
+        progress: ProgressReporter,
+    ) -> Result<TransactionSyncSummary, TransactionSyncError> {
+        let addresses = self.mempool.bitcoin.addresses.clone();
+        let request_address = address.to_string();
+        let page_source = move |after: Option<String>| {
+            let addresses = addresses.clone();
+            let request_address = request_address.clone();
+            async move {
+                addresses
+                    .get_address_txs(&request_address, after.as_deref())
+                    .await
+            }
+        };
+        self.sync_address_transactions_with_pages(address, progress, page_source)
+            .await
+    }
+
+    async fn sync_address_transactions_with_pages<F, Fut>(
+        &self,
+        address: &str,
+        progress: ProgressReporter,
+        mut page_source: F,
+    ) -> Result<TransactionSyncSummary, TransactionSyncError>
+    where
+        F: FnMut(Option<String>) -> Fut,
+        Fut: Future<Output = Result<Vec<Tx>, MempoolError>>,
+    {
         let stored_address = address_repository::get_address(&self.database, address)?
             .ok_or(TransactionSyncError::AddressNotFound)?;
         if let Some(provider_id) = stored_address.exchange_id {
-            let mut summary = transaction_repository::mirror_related_transactions_for_provider(
-                &self.database,
-                provider_id,
-            )?;
+            progress.indeterminate();
+            let mut summary =
+                transaction_repository::mirror_related_transactions_for_provider_with_progress(
+                    &self.database,
+                    provider_id,
+                    |processed, total| progress.determinate(processed, total),
+                )?;
+            let units = (summary.fetched as u64).max(1);
+            progress.determinate(units, units);
             summary.address = address.to_string();
             return Ok(summary);
         }
@@ -96,7 +143,22 @@ impl TransactionService {
         } else {
             None
         };
-        let (transactions, stop) = self.fetch_address_transactions(address, after_txid).await?;
+        let expected_total = expected_transaction_count(&stored_address);
+        match expected_total {
+            Some(total) => progress.determinate(0, total),
+            None => progress.indeterminate(),
+        }
+        let (transactions, stop) = fetch_address_transactions_with(
+            expected_total,
+            &progress,
+            &mut page_source,
+            after_txid,
+        )
+        .await?;
+        let fetched = transactions.len() as u64;
+        if expected_total.is_none() {
+            progress.determinate(fetched, fetched.saturating_add(1));
+        }
         let records = transactions
             .iter()
             .map(transaction_record)
@@ -113,6 +175,8 @@ impl TransactionService {
             address,
             summary.rate_limited,
         )?;
+        let units = fetched.max(1);
+        progress.determinate(units, units);
         Ok(summary)
     }
     /// Fetch one uncached transaction exactly and store it under its first
@@ -123,31 +187,37 @@ impl TransactionService {
     ) -> Result<TransactionSyncSummary, TransactionSyncError> {
         let txid = crate::domain::exchange::matching::normalize_txid(txid)
             .ok_or(TransactionSyncError::NoAddress)?;
+        self.progress.indeterminate();
         let transaction = self.mempool.bitcoin.transactions.get_tx(&txid).await?;
         let anchor = transaction_anchor(&transaction).ok_or(TransactionSyncError::NoAddress)?;
         address_repository::insert_address_if_missing(&self.database, &anchor)?;
-        transaction_repository::sync_transactions(
+        let record = transaction_record(&transaction);
+        let summary = transaction_repository::sync_transactions(
             &self.database,
             &anchor,
-            std::slice::from_ref(&transaction_record(&transaction)),
+            std::slice::from_ref(&record),
             false,
-        )
-        .map_err(Into::into)
+        )?;
+        self.progress.determinate(1, 1);
+        Ok(summary)
     }
     /// Height of the best-chain block nearest to `timestamp`.
     ///
     /// Ties choose the lower height. The search reads fifteen-block pages
     /// newest-first and never probes above the current tip.
     pub async fn nearest_block_height(&self, timestamp: i64) -> Result<i64, TransactionSyncError> {
+        self.progress.indeterminate();
         let tip = self.mempool.bitcoin.blocks.get_blocks_tip_height().await?;
-        nearest_block_height_with(timestamp, tip, |height| async move {
+        let height = nearest_block_height_with(timestamp, tip, |height| async move {
             let page = self.mempool.bitcoin.blocks.get_blocks(Some(height)).await?;
             Ok(page
                 .into_iter()
                 .map(|block| (block.height, block.timestamp))
                 .collect())
         })
-        .await
+        .await?;
+        self.progress.determinate(1, 1);
+        Ok(height)
     }
     /// Fetch the history of `address` and store the confirmed transactions
     /// whose block height falls inside the inclusive window.
@@ -160,19 +230,47 @@ impl TransactionService {
         from_height: i64,
         to_height: i64,
     ) -> Result<TransactionSyncSummary, TransactionSyncError> {
+        let addresses = self.mempool.bitcoin.addresses.clone();
+        let request_address = address.to_string();
+        let page_source = move |after: Option<String>| {
+            let addresses = addresses.clone();
+            let request_address = request_address.clone();
+            async move {
+                addresses
+                    .get_address_txs(&request_address, after.as_deref())
+                    .await
+            }
+        };
+        self.sync_address_window_with_pages(
+            address,
+            from_height,
+            to_height,
+            self.progress.clone(),
+            page_source,
+        )
+        .await
+    }
+
+    async fn sync_address_window_with_pages<F, Fut>(
+        &self,
+        address: &str,
+        from_height: i64,
+        to_height: i64,
+        progress: ProgressReporter,
+        mut page_source: F,
+    ) -> Result<TransactionSyncSummary, TransactionSyncError>
+    where
+        F: FnMut(Option<String>) -> Fut,
+        Fut: Future<Output = Result<Vec<Tx>, MempoolError>>,
+    {
+        progress.indeterminate();
         let mut selected = Vec::new();
         let mut seen_txids = HashSet::new();
         let mut after_txid: Option<String> = None;
         let mut rate_limited = false;
         let mut more_may_exist = false;
         for _ in 0..MAX_LINK_GAP_PAGES {
-            let page = match self
-                .mempool
-                .bitcoin
-                .addresses
-                .get_address_txs(address, after_txid.as_deref())
-                .await
-            {
+            let page = match page_source(after_txid.clone()).await {
                 Ok(page) => page,
                 Err(MempoolError::RateLimited) => {
                     rate_limited = true;
@@ -201,8 +299,11 @@ impl TransactionService {
         }
         let truncated = more_may_exist && !rate_limited;
         if selected.is_empty() {
+            progress.determinate(1, 1);
             return Ok(empty_window_summary(address));
         }
+        let units = selected.len() as u64;
+        progress.determinate(units, units.saturating_add(1));
         let anchor = selected
             .iter()
             .find_map(transaction_anchor)
@@ -217,6 +318,7 @@ impl TransactionService {
         )?;
         summary.address = address.to_string();
         summary.rate_limited = rate_limited;
+        progress.determinate(units, units);
         Ok(summary)
     }
     /// Sync the transaction histories of several stored addresses.
@@ -257,69 +359,94 @@ impl TransactionService {
             return Ok(TransactionSyncBatchSummary::default());
         }
         let (ordinary, exchanges) = partition_by_exchange_ownership(&self.database, &addresses)?;
+        let total = (ordinary.len() + exchanges.len()) as u64;
+        self.progress.determinate(0, total);
+        let mut completed = 0u64;
         let mut summary = TransactionSyncBatchSummary::default();
         for address in ordinary.iter().chain(exchanges.iter()) {
-            match self.sync_address_transactions(address).await {
+            match self
+                .sync_address_transactions_with_progress(address, ProgressReporter::none())
+                .await
+            {
                 Ok(result) => summary.synced.push(result),
                 Err(error) => summary.failed.push(TransactionSyncFailure {
                     address: address.clone(),
                     error: error.to_string(),
                 }),
             }
+            completed += 1;
+            if completed < total {
+                self.progress.determinate(completed, total);
+            }
         }
+        self.progress.determinate(total, total);
         Ok(summary)
     }
-    /// Read every transaction page exposed by the mempool address endpoint,
-    /// optionally resuming from `after_txid`.
-    ///
-    /// The endpoint returns a bounded first page and accepts the last seen
-    /// txid as `after_txid`. A seen-txid set protects against an API that
-    /// repeats mempool transactions on later pages or ignores the cursor.
-    /// A rate-limited response ends the walk without discarding the pages
-    /// already fetched, so the caller can persist the progress.
-    async fn fetch_address_transactions(
-        &self,
-        address: &str,
-        after_txid: Option<String>,
-    ) -> Result<(Vec<Tx>, FetchStop), MempoolError> {
-        let mut transactions = Vec::new();
-        let mut seen_txids = HashSet::new();
-        let mut after_txid = after_txid;
-        for _ in 0..MAX_ADDRESS_SYNC_PAGES {
-            let page = match self
-                .mempool
-                .bitcoin
-                .addresses
-                .get_address_txs(address, after_txid.as_deref())
-                .await
-            {
-                Ok(page) => page,
-                Err(MempoolError::RateLimited) => {
-                    return Ok((transactions, FetchStop::RateLimited));
-                }
-                Err(error) => return Err(error),
-            };
-            if page.is_empty() {
-                return Ok((transactions, FetchStop::Complete));
+}
+/// Expected history size from the stored mempool address stats, when known.
+fn expected_transaction_count(address: &StoredAddress) -> Option<u64> {
+    let confirmed = address.chain_tx_count.max(0) as u64;
+    let pending = address.mempool_tx_count.max(0) as u64;
+    let total = confirmed + pending;
+    (total > 0).then_some(total)
+}
+/// Read every transaction page exposed by the mempool address endpoint,
+/// optionally resuming from `after_txid`.
+///
+/// The endpoint returns a bounded first page and accepts the last seen
+/// txid as `after_txid`. A seen-txid set protects against an API that
+/// repeats mempool transactions on later pages or ignores the cursor.
+/// A rate-limited response ends the walk without discarding the pages
+/// already fetched, so the caller can persist the progress.
+async fn fetch_address_transactions_with<F, Fut>(
+    expected_total: Option<u64>,
+    progress: &ProgressReporter,
+    page_source: &mut F,
+    after_txid: Option<String>,
+) -> Result<(Vec<Tx>, FetchStop), MempoolError>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<Vec<Tx>, MempoolError>>,
+{
+    let mut transactions = Vec::new();
+    let mut seen_txids = HashSet::new();
+    let mut after_txid = after_txid;
+    for _ in 0..MAX_ADDRESS_SYNC_PAGES {
+        let page = match page_source(after_txid.clone()).await {
+            Ok(page) => page,
+            Err(MempoolError::RateLimited) => {
+                return Ok((transactions, FetchStop::RateLimited));
             }
-            let next_after_txid = page.last().map(|transaction| transaction.txid.clone());
-            let mut found_new_transaction = false;
-            for transaction in page {
-                if seen_txids.insert(transaction.txid.clone()) {
-                    transactions.push(transaction);
-                    found_new_transaction = true;
-                }
-            }
-            if !found_new_transaction {
-                return Ok((transactions, FetchStop::Complete));
-            }
-            if next_after_txid == after_txid {
-                return Ok((transactions, FetchStop::Complete));
-            }
-            after_txid = next_after_txid;
+            Err(error) => return Err(error),
+        };
+        if page.is_empty() {
+            return Ok((transactions, FetchStop::Complete));
         }
-        Ok((transactions, FetchStop::PageLimit))
+        let next_after_txid = page.last().map(|transaction| transaction.txid.clone());
+        let mut found_new_transaction = false;
+        for transaction in page {
+            if seen_txids.insert(transaction.txid.clone()) {
+                transactions.push(transaction);
+                found_new_transaction = true;
+            }
+        }
+        let processed = transactions.len() as u64;
+        match expected_total {
+            Some(total) => {
+                let total = total.max(processed.saturating_add(1));
+                progress.determinate(processed, total);
+            }
+            None => progress.indeterminate(),
+        }
+        if !found_new_transaction {
+            return Ok((transactions, FetchStop::Complete));
+        }
+        if next_after_txid == after_txid {
+            return Ok((transactions, FetchStop::Complete));
+        }
+        after_txid = next_after_txid;
     }
+    Ok((transactions, FetchStop::PageLimit))
 }
 /// Map one mempool transaction into the persisted domain record.
 pub(crate) fn transaction_record(transaction: &Tx) -> TransactionRecord {
@@ -560,6 +687,8 @@ enum FetchStop {
 mod tests {
     use super::*;
     use crate::domain::address::StoredAddress;
+    use crate::domain::ProgressUpdate;
+    use std::sync::{Arc, Mutex};
     /// Drive a future to completion without an async runtime. The empty
     /// selection resolves before any network request is started.
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
@@ -580,6 +709,34 @@ mod tests {
             std::task::Poll::Ready(output) => output,
             std::task::Poll::Pending => panic!("test future unexpectedly yielded"),
         }
+    }
+    fn collecting_reporter() -> (ProgressReporter, Arc<Mutex<Vec<ProgressUpdate>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let reporter = ProgressReporter::new(move |update| {
+            sink.lock().unwrap().push(update); // allow-unwrap: test setup.
+        });
+        (reporter, seen)
+    }
+    fn progress_updates(seen: &Arc<Mutex<Vec<ProgressUpdate>>>) -> Vec<ProgressUpdate> {
+        seen.lock().unwrap().clone() // allow-unwrap: test setup.
+    }
+    fn insert_stored(
+        database: &Database,
+        address: &str,
+        exchange_id: Option<i64>,
+        chain_tx_count: i64,
+    ) {
+        address_repository::insert_address(
+            database,
+            &StoredAddress {
+                address: address.to_string(),
+                exchange_id,
+                chain_tx_count,
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
     }
     fn page_tx(txid: &str, block_height: Option<i64>, confirmed: bool) -> Tx {
         Tx {
@@ -866,5 +1023,198 @@ mod tests {
                     .tx_index_rate_limited,
             );
         }
+    }
+    #[test]
+    fn address_sync_reports_page_increments_and_final_store_completion() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        insert_stored(&database, "bc1qwallet", None, 2);
+        let (reporter, seen) = collecting_reporter();
+        let service = TransactionService::connect(database);
+        let mut pages = vec![
+            vec![
+                page_tx("tx-one", Some(1), true),
+                page_tx("tx-two", Some(2), true),
+            ],
+            Vec::new(),
+        ]
+        .into_iter();
+        let source = move |_: Option<String>| {
+            let page = pages.next().unwrap_or_default();
+            async move { Ok(page) }
+        };
+        let summary =
+            block_on(service.sync_address_transactions_with_pages("bc1qwallet", reporter, source))
+                .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.fetched, 2);
+        assert_eq!(summary.inserted, 2);
+        assert_eq!(summary.stored, 2);
+        assert_eq!(
+            progress_updates(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 2),
+                ProgressUpdate::determinate(2, 3),
+                ProgressUpdate::determinate(2, 2),
+            ]
+        );
+    }
+    #[test]
+    fn address_sync_rate_limit_keeps_partial_summary_and_finishes_progress() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        insert_stored(&database, "bc1qwallet", None, 5);
+        let (reporter, seen) = collecting_reporter();
+        let service = TransactionService::connect(database.clone());
+        let mut calls = 0;
+        let source = move |_: Option<String>| {
+            calls += 1;
+            let result = if calls == 1 {
+                Ok(vec![page_tx("tx-one", Some(1), true)])
+            } else {
+                Err(MempoolError::RateLimited)
+            };
+            async move { result }
+        };
+        let summary =
+            block_on(service.sync_address_transactions_with_pages("bc1qwallet", reporter, source))
+                .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.fetched, 1);
+        assert_eq!(summary.stored, 1);
+        assert!(summary.rate_limited);
+        assert!(
+            address_repository::get_address(&database, "bc1qwallet")
+                .unwrap() // allow-unwrap: test setup.
+                .unwrap() // allow-unwrap: test setup.
+                .tx_index_rate_limited
+        );
+        assert_eq!(
+            progress_updates(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 5),
+                ProgressUpdate::determinate(1, 5),
+                ProgressUpdate::determinate(1, 1),
+            ]
+        );
+    }
+    #[test]
+    fn address_sync_unknown_stats_stays_indeterminate_until_counts_are_known() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        insert_stored(&database, "bc1qwallet", None, 0);
+        let (reporter, seen) = collecting_reporter();
+        let service = TransactionService::connect(database);
+        let mut pages = vec![vec![page_tx("tx-one", Some(1), true)], Vec::new()].into_iter();
+        let source = move |_: Option<String>| {
+            let page = pages.next().unwrap_or_default();
+            async move { Ok(page) }
+        };
+        let summary =
+            block_on(service.sync_address_transactions_with_pages("bc1qwallet", reporter, source))
+                .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.fetched, 1);
+        let updates = progress_updates(&seen);
+        assert_eq!(
+            updates,
+            vec![
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(1, 2),
+                ProgressUpdate::determinate(1, 1),
+            ]
+        );
+    }
+    #[test]
+    fn bulk_sync_reports_resolved_address_total_and_increments() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        for (address, exchange_id) in [("bc1qexchangea", 1), ("bc1qexchangeother", 2)] {
+            insert_stored(&database, address, Some(exchange_id), 0);
+        }
+        let (reporter, seen) = collecting_reporter();
+        let service = TransactionService::connect(database).with_progress(reporter);
+        let summary = block_on(service.sync_addresses_transactions(
+            &AddressBulkTarget::Selection {
+                addresses: vec![
+                    "bc1qexchangea".to_string(),
+                    "bc1qexchangeother".to_string(),
+                    "bc1qexchangea".to_string(),
+                ],
+            },
+        ))
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.synced.len(), 2);
+        assert!(summary.failed.is_empty());
+        assert_eq!(
+            progress_updates(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 2),
+                ProgressUpdate::determinate(1, 2),
+                ProgressUpdate::determinate(2, 2),
+            ]
+        );
+    }
+    #[test]
+    fn exchange_mirror_reports_pair_increments_and_final_counts() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        insert_stored(&database, "bc1qwallet", None, 0);
+        insert_stored(&database, "bc1qexchangeanchor", Some(1), 0);
+        insert_stored(&database, "bc1qexchangesibling", Some(1), 0);
+        insert_wallet_transaction(&database, "bc1qwallet", "tx-one", "bc1qexchangesibling");
+        insert_wallet_transaction(&database, "bc1qwallet", "tx-two", "bc1qexchangesibling");
+        let (reporter, seen) = collecting_reporter();
+        let service = TransactionService::connect(database).with_progress(reporter);
+        let summary = block_on(service.sync_address_transactions("bc1qexchangeanchor")).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.fetched, 2);
+        assert_eq!(summary.inserted, 2);
+        assert_eq!(
+            progress_updates(&seen),
+            vec![
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(1, 2),
+                ProgressUpdate::determinate(2, 2),
+            ]
+        );
+    }
+    #[test]
+    fn window_sync_reports_indeterminate_walk_and_final_store_completion() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = TransactionService::connect(database);
+        let mut calls = 0;
+        let source = move |_: Option<String>| {
+            calls += 1;
+            let result = if calls == 1 {
+                let mut tx = page_tx("tx-window", Some(101), true);
+                tx.vout.push(crate::clients::mempool::bitcoin::types::Vout {
+                    scriptpubkey: "0014abcd".to_string(),
+                    scriptpubkey_asm: "OP_0 OP_PUSHBYTES_20 abcd".to_string(),
+                    scriptpubkey_type: "v0_p2wpkh".to_string(),
+                    scriptpubkey_address: Some(
+                        "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq".to_string(),
+                    ),
+                    value: 1000,
+                });
+                Ok(vec![tx])
+            } else {
+                Err(MempoolError::RateLimited)
+            };
+            async move { result }
+        };
+        let summary = block_on(service.sync_address_window_with_pages(
+            "bc1qwallet",
+            100,
+            102,
+            reporter,
+            source,
+        ))
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.address, "bc1qwallet");
+        assert_eq!(summary.fetched, 1);
+        assert_eq!(summary.inserted, 1);
+        assert!(summary.rate_limited);
+        assert_eq!(
+            progress_updates(&seen),
+            vec![
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(1, 2),
+                ProgressUpdate::determinate(1, 1),
+            ]
+        );
     }
 }

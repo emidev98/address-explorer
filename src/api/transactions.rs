@@ -12,8 +12,16 @@ use dioxus::prelude::*;
 pub async fn sync_address_transactions_api(
     address: String,
 ) -> Result<TransactionSyncSummary, ServerFnError> {
-    remote_post!("/api/addresses/{}/transactions/sync", [address], [], []);
+    remote_post!(
+        __api_activity,
+        "/api/addresses/{}/transactions/sync",
+        [address],
+        [],
+        []
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     TransactionService::connect(open_database()?)
+        .with_progress(progress)
         .sync_address_transactions(&address)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -29,8 +37,16 @@ pub async fn sync_address_transactions_api(
 pub async fn sync_addresses_transactions_api(
     target: AddressBulkTarget,
 ) -> Result<TransactionSyncBatchSummary, ServerFnError> {
-    remote_post!("/api/addresses/transactions/sync", [], [], [target]);
+    remote_post!(
+        __api_activity,
+        "/api/addresses/transactions/sync",
+        [],
+        [],
+        [target]
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     TransactionService::connect(open_database()?)
+        .with_progress(progress)
         .sync_addresses_transactions(&target)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))

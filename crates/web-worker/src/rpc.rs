@@ -56,10 +56,10 @@ pub async fn dispatch(
         }
         "addresses.validate" => {
             let address: String = arg(&payload, "address")?;
-            encode(
-                application::addresses::validate_address(&address)
-                    .map_err(|error| error.to_string())?,
-            )
+            let validated = application::addresses::validate_address(&address)
+                .map_err(|error| error.to_string())?;
+            _progress.determinate(1, 1);
+            encode(validated)
         }
         "addresses.save" => {
             let address: String = arg(&payload, "address")?;
@@ -67,6 +67,7 @@ pub async fn dispatch(
             let exchange_id: Option<i64> = arg(&payload, "exchange_id")?;
             let wallet_id: Option<i64> = arg(&payload, "wallet_id")?;
             let result = application::addresses::AddressService::connect(database.clone())
+                .with_progress(_progress.clone())
                 .import_address_and_sync(&address, description.as_deref(), exchange_id, wallet_id)
                 .await;
             match result {
@@ -86,6 +87,7 @@ pub async fn dispatch(
             let wallet_id: Option<i64> = arg(&payload, "wallet_id")?;
             encode(
                 application::addresses::AddressService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .update_address(&address, description.as_deref(), exchange_id, wallet_id)
                     .map_err(|error| error.to_string())?,
             )
@@ -94,6 +96,7 @@ pub async fn dispatch(
             let target: domain::address::AddressBulkTarget = arg(&payload, "target")?;
             encode(
                 application::addresses::AddressService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .delete_addresses(&target)
                     .map_err(|error| error.to_string())?,
             )
@@ -597,6 +600,7 @@ pub async fn dispatch(
             let address: String = arg(&payload, "address")?;
             encode(
                 application::transactions::TransactionService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .sync_address_transactions(&address)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -606,6 +610,7 @@ pub async fn dispatch(
             let target: domain::address::AddressBulkTarget = arg(&payload, "target")?;
             encode(
                 application::transactions::TransactionService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .sync_addresses_transactions(&target)
                     .await
                     .map_err(|error| error.to_string())?,

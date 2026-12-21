@@ -43,8 +43,12 @@ pub async fn addresses_overview_api(
 #[server]
 #[post("/api/addresses/validate")]
 pub async fn validate_address_api(address: String) -> Result<String, ServerFnError> {
-    remote_post!("/api/addresses/validate", [], [], [address]);
-    addresses::validate_address(&address).map_err(|error| ServerFnError::new(error.to_string()))
+    remote_post!(__api_activity, "/api/addresses/validate", [], [], [address]);
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
+    let validated = addresses::validate_address(&address)
+        .map_err(|error| ServerFnError::new(error.to_string()))?;
+    progress.determinate(1, 1);
+    Ok(validated)
 }
 /// Import an address and index its transaction history.
 ///
@@ -61,12 +65,15 @@ pub async fn save_address_api(
     wallet_id: Option<i64>,
 ) -> Result<AddressSaveOutcome, ServerFnError> {
     remote_post!(
+        __api_activity,
         "/api/addresses",
         [],
         [],
         [address, description, exchange_id, wallet_id]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     let result = AddressService::connect(open_database()?)
+        .with_progress(progress)
         .import_address_and_sync(&address, description.as_deref(), exchange_id, wallet_id)
         .await;
     match result {
@@ -91,12 +98,15 @@ pub async fn update_address_api(
     wallet_id: Option<i64>,
 ) -> Result<StoredAddress, ServerFnError> {
     remote_put!(
+        __api_activity,
         "/api/addresses/{}",
         [address],
         [],
         [description, exchange_id, wallet_id]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     AddressService::connect(open_database()?)
+        .with_progress(progress)
         .update_address(&address, description.as_deref(), exchange_id, wallet_id)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -105,8 +115,10 @@ pub async fn update_address_api(
 #[server]
 #[post("/api/addresses/delete")]
 pub async fn delete_addresses_api(target: AddressBulkTarget) -> Result<usize, ServerFnError> {
-    remote_post!("/api/addresses/delete", [], [], [target]);
+    remote_post!(__api_activity, "/api/addresses/delete", [], [], [target]);
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     AddressService::connect(open_database()?)
+        .with_progress(progress)
         .delete_addresses(&target)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }

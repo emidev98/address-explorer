@@ -53,20 +53,36 @@ pub fn sync_transactions(
 /// address are left untouched. The returned summary describes the provider,
 /// not a single address; the caller sets `address` to the row that started
 /// the sync.
+#[allow(dead_code)] // No-progress entry point kept for callers and repository tests.
 pub fn mirror_related_transactions_for_provider(
     database: &Database,
     provider_id: i64,
 ) -> Result<TransactionSyncSummary, DatabaseError> {
+    mirror_related_transactions_for_provider_with_progress(database, provider_id, |_, _| {})
+}
+/// Mirror provider relations while reporting each processed pair before the
+/// commit barrier; the final item is reported by the caller after commit.
+pub(crate) fn mirror_related_transactions_for_provider_with_progress(
+    database: &Database,
+    provider_id: i64,
+    mut on_progress: impl FnMut(u64, u64),
+) -> Result<TransactionSyncSummary, DatabaseError> {
     let related = related_transactions_for_provider(database, provider_id)?;
+    let total = related.len() as u64;
     let mut connection = database.connection()?;
     let db_transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut inserted_txids = HashSet::new();
     let mut unique_txids = HashSet::new();
+    let mut processed = 0u64;
     for (address, txid) in &related {
         if mirror_stored_transaction(&db_transaction, address, txid)? == 1 {
             inserted_txids.insert(txid.as_str());
         }
         unique_txids.insert(txid.as_str());
+        processed += 1;
+        if processed < total {
+            on_progress(processed, total);
+        }
     }
     let stored: i64 = db_transaction.query_row(
         "SELECT COUNT(DISTINCT t.txid)

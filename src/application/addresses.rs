@@ -5,6 +5,7 @@
 //! imported address. SQL stays in `data::repositories::addresses`; the
 //! mempool wire model is mapped to the domain entity at this boundary.
 use crate::application::transactions::TransactionService;
+use crate::application::ProgressReporter;
 use crate::clients::mempool::bitcoin::types::Address as MempoolAddress;
 use crate::clients::mempool::error::MempoolError;
 use crate::clients::mempool::{config::MempoolConfig, Mempool};
@@ -17,6 +18,7 @@ use crate::domain::address::{
 };
 use crate::domain::civil_time::{self, SECONDS_PER_DAY};
 use crate::domain::table::TablePage;
+use std::future::Future;
 /// Largest table page the addresses overview may return.
 const MAX_PAGE_SIZE: u32 = 500;
 /// Failures of the address service.
@@ -65,6 +67,7 @@ pub fn listed_addresses_for_scope(
 pub struct AddressService {
     database: Database,
     mempool: Mempool,
+    progress: ProgressReporter,
 }
 impl AddressService {
     /// Connect the mempool client with its default configuration.
@@ -79,7 +82,13 @@ impl AddressService {
                     as usize,
                 ..MempoolConfig::default()
             }),
+            progress: ProgressReporter::none(),
         }
+    }
+
+    pub(crate) fn with_progress(mut self, progress: ProgressReporter) -> Self {
+        self.progress = progress;
+        self
     }
     /// Addresses overview: the table page, all rows for the charts, and the
     /// KPI totals.
@@ -167,10 +176,16 @@ impl AddressService {
             }
             AddressBulkTarget::All { scope } => listed_addresses_for_scope(&self.database, *scope)?,
         };
-        Ok(address_repository::delete_addresses(
-            &self.database,
-            &addresses,
-        )?)
+        let total = addresses.len() as u64;
+        if total > 0 {
+            self.progress.determinate(0, total);
+        } else {
+            self.progress.indeterminate();
+        }
+        let deleted = address_repository::delete_addresses(&self.database, &addresses)?;
+        let units = total.max(1);
+        self.progress.determinate(units, units);
+        Ok(deleted)
     }
     /// Import an address and index its transaction history.
     ///
@@ -192,17 +207,56 @@ impl AddressService {
         exchange_id: Option<i64>,
         wallet_id: Option<i64>,
     ) -> Result<AddressImportResult, AddressServiceError> {
+        let addresses = self.mempool.bitcoin.addresses.clone();
+        self.import_address_and_sync_with(
+            address,
+            description,
+            exchange_id,
+            wallet_id,
+            self.progress.clone(),
+            move |address| async move { addresses.get_address(&address).await },
+        )
+        .await
+    }
+
+    async fn import_address_and_sync_with<F, Fut>(
+        &self,
+        address: &str,
+        description: Option<&str>,
+        exchange_id: Option<i64>,
+        wallet_id: Option<i64>,
+        progress: ProgressReporter,
+        fetch_stats: F,
+    ) -> Result<AddressImportResult, AddressServiceError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<MempoolAddress, MempoolError>>,
+    {
         let canonical = validate_bitcoin_address(address)?;
         if address_repository::get_address(&self.database, &canonical)?.is_some() {
             return Err(AddressServiceError::AlreadyExists);
         }
         let entity = self
-            .import_address(&canonical, description, exchange_id, wallet_id)
+            .import_address_with(
+                &canonical,
+                description,
+                exchange_id,
+                wallet_id,
+                &progress,
+                fetch_stats,
+            )
             .await?;
         let sync = TransactionService::connect(self.database.clone())
+            .with_progress(progress.clone())
             .sync_address_transactions(&entity.address)
             .await;
-        let sync_error = sync.err().map(|error| error.to_string());
+        let sync_error = match sync {
+            Ok(_) => None,
+            Err(error) => {
+                progress.determinate(1, 1);
+                Some(error.to_string())
+            }
+        };
         let address = address_repository::get_address(&self.database, &entity.address)?
             .ok_or(AddressServiceError::NotStored)?;
         Ok(AddressImportResult {
@@ -225,6 +279,7 @@ impl AddressService {
         exchange_id: Option<i64>,
         wallet_id: Option<i64>,
     ) -> Result<StoredAddress, AddressServiceError> {
+        self.progress.indeterminate();
         let address = validate_bitcoin_address(address)?;
         let description = normalize_description(description)?;
         validate_owner(&self.database, exchange_id, wallet_id)
@@ -238,14 +293,17 @@ impl AddressService {
         )? {
             return Err(AddressServiceError::NotFound);
         }
-        address_repository::get_address(&self.database, &address)?
-            .ok_or(AddressServiceError::NotStored)
+        let stored = address_repository::get_address(&self.database, &address)?
+            .ok_or(AddressServiceError::NotStored)?;
+        self.progress.determinate(1, 1);
+        Ok(stored)
     }
     /// Validate, fetch, and store an address with its optional classification.
     ///
     /// Returns the stored row so the caller observes the persisted
     /// description and owner reference, including preserved values on
     /// re-import of an already-classified address.
+    #[allow(dead_code)] // Public import-only workflow; dialogs import and sync together.
     pub async fn import_address(
         &self,
         address: &str,
@@ -253,11 +311,40 @@ impl AddressService {
         exchange_id: Option<i64>,
         wallet_id: Option<i64>,
     ) -> Result<StoredAddress, AddressServiceError> {
+        let addresses = self.mempool.bitcoin.addresses.clone();
+        let stored = self
+            .import_address_with(
+                address,
+                description,
+                exchange_id,
+                wallet_id,
+                &self.progress,
+                move |address| async move { addresses.get_address(&address).await },
+            )
+            .await?;
+        self.progress.determinate(1, 1);
+        Ok(stored)
+    }
+
+    async fn import_address_with<F, Fut>(
+        &self,
+        address: &str,
+        description: Option<&str>,
+        exchange_id: Option<i64>,
+        wallet_id: Option<i64>,
+        progress: &ProgressReporter,
+        fetch_stats: F,
+    ) -> Result<StoredAddress, AddressServiceError>
+    where
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<MempoolAddress, MempoolError>>,
+    {
         let address = validate_bitcoin_address(address)?;
         let description = normalize_description(description)?;
         validate_owner(&self.database, exchange_id, wallet_id)
             .map_err(AddressServiceError::Validation)?;
-        let mempool_address = self.mempool.bitcoin.addresses.get_address(&address).await?;
+        progress.indeterminate();
+        let mempool_address = fetch_stats(address.clone()).await?;
         let mut entity = entity_from_mempool(mempool_address);
         entity.description = description;
         entity.exchange_id = exchange_id;
@@ -402,6 +489,31 @@ mod tests {
     use crate::domain::address::AddressScopeFilter;
     use crate::domain::civil_time::epoch_seconds;
     use crate::domain::table::TableQuery;
+    use crate::domain::ProgressUpdate;
+    use std::sync::{Arc, Mutex};
+
+    fn collecting_reporter() -> (ProgressReporter, Arc<Mutex<Vec<ProgressUpdate>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        let reporter = ProgressReporter::new(move |update| {
+            sink.lock().unwrap().push(update); // allow-unwrap: test setup.
+        });
+        (reporter, seen)
+    }
+
+    fn progress_updates(seen: &Arc<Mutex<Vec<ProgressUpdate>>>) -> Vec<ProgressUpdate> {
+        seen.lock().unwrap().clone() // allow-unwrap: test setup.
+    }
+
+    fn stats(tx_count: i64) -> StatsInfo {
+        StatsInfo {
+            funded_txo_count: 0,
+            funded_txo_sum: 0,
+            spent_txo_count: 0,
+            spent_txo_sum: 0,
+            tx_count,
+        }
+    }
     #[test]
     fn overview_item_maps_the_repository_row() {
         let mut entity = StoredAddress {
@@ -670,6 +782,78 @@ mod tests {
         assert_eq!(
             activity_window(Some((future, future)), NOW),
             (epoch_seconds(2026, 1, 1, 0, 0, 0), NOW),
+        );
+    }
+    #[tokio::test]
+    async fn import_and_sync_reports_stats_and_mirror_stages() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = AddressService::connect(database).with_progress(reporter.clone());
+        let address = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        let result = service
+            .import_address_and_sync_with(
+                address,
+                None,
+                Some(1),
+                None,
+                reporter,
+                |address| async move {
+                    Ok(MempoolAddress {
+                        address,
+                        chain_stats: stats(1),
+                        mempool_stats: stats(0),
+                    })
+                },
+            )
+            .await
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(result.address.address, address);
+        assert!(result.sync_error.is_none());
+        assert_eq!(
+            progress_updates(&seen),
+            vec![
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(1, 1),
+            ]
+        );
+    }
+    #[test]
+    fn update_and_delete_report_completion() {
+        let address = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: address.to_string(),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = AddressService::connect(database.clone()).with_progress(reporter);
+        service.update_address(address, None, None, None).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            progress_updates(&seen),
+            vec![
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(1, 1),
+            ]
+        );
+        let (reporter, seen) = collecting_reporter();
+        let service = AddressService::connect(database).with_progress(reporter);
+        let deleted = service
+            .delete_addresses(&AddressBulkTarget::Selection {
+                addresses: vec![address.to_string()],
+            })
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(deleted, 1);
+        assert_eq!(
+            progress_updates(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 1),
+                ProgressUpdate::determinate(1, 1),
+            ]
         );
     }
 }
