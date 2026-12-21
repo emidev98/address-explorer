@@ -3,7 +3,7 @@ use crate::api::settings::save_side_nav_collapsed_api;
 use crate::app::Route;
 use crate::components::{
     use_encryption, use_interface_settings, use_toast, EncryptionContext, Icon, IconName,
-    InterfaceSettingsContext, Toast,
+    InterfaceSettingsContext, PageTransitionLayer, Toast,
 };
 use crate::navigation::Destination;
 use crate::request_activity::{self, ProgressMode, RequestPhase, RequestSnapshot};
@@ -624,7 +624,7 @@ pub fn AppShell() -> Element {
                     }
                 }
             }
-            main { id: "screens", Outlet::<Route> {} }
+            main { id: "screens", PageTransitionLayer {} }
         }
         if mobile_menu_open() {
             div {

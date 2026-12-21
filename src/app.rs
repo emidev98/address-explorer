@@ -6,8 +6,8 @@ use crate::components::theme::{
     apply as apply_theme, attribute_script, default_attribute_script, FontFaces,
 };
 use crate::components::{
-    use_toast, use_toast_provider, AppShell, BackendSettingsContext, FiatCurrency,
-    InterfaceSettingsContext, ToastHost, VaultGate,
+    use_page_transition_listener, use_toast, use_toast_provider, AppShell, BackendSettingsContext,
+    FiatCurrency, InterfaceSettingsContext, ToastHost, VaultGate,
 };
 use crate::domain::interface_settings::InterfaceSettings;
 use crate::domain::price::USD_SYMBOL;
@@ -375,6 +375,7 @@ pub fn App() -> Element {
             }
         }
     });
+    use_page_transition_listener();
     rsx! {
         document::Script { "{attribute_script(initial_theme)}" }
         Router::<Route> {}
@@ -389,6 +390,12 @@ mod tests {
         assert!(TAILWIND_CSS.contains("--md-sys-color-primary"));
         assert!(TAILWIND_CSS.contains(".md3-checkbox"));
         assert!(TAILWIND_CSS.contains(".md3-table"));
+        assert!(TAILWIND_CSS.contains(".md3-screen-stage"));
+        let css = TAILWIND_CSS;
+        assert!(css.contains("scale-up-scale-up") && css.contains("scale-down-scale-down"));
+        assert!(css.contains("scale-down-from-bottom") && css.contains("scale-down-from-top"));
+        assert!(css.contains("md3-page-scale-up") && css.contains("md3-page-move-from-bottom"));
+        assert!(TAILWIND_CSS.contains("prefers-reduced-motion: reduce"));
         assert!(!TAILWIND_CSS.contains("</style"));
     }
 

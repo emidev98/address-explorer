@@ -338,6 +338,33 @@ WASM must not link `rusqlite`, SQLite C, the application layer, the data layer,
 or the external API clients. `crates/core` owns the worker envelope and
 protocol version.
 
+### Page transitions
+
+Destination changes inside `<main id="screens">` use four directional
+transitions derived from the navigation manifest. `PageTransition::between` in
+`src/navigation.rs` classifies the pair from `Destination::menu_group` and the
+position in `Destination::PRIMARY` / `Destination::SETTINGS`:
+
+| From | To | Transition |
+| --- | --- | --- |
+| Primary menu | Settings menu | Scale up / scale up |
+| Settings menu | Primary menu | Scale down / scale down |
+| Earlier item in a menu array | Later item | Scale down / from bottom |
+| Later item in a menu array | Earlier item | Scale down / from top |
+
+Only the stage inside `#screens` moves. `PageTransitionLayer` wraps the outlet
+in `.md3-screen-live`; a pre-router listener snapshots the outgoing live layer
+into an inert, `aria-hidden` `.md3-page-exit-layer` before the live page
+enters. Shell chrome, loaders, drawers, dialogs, and toasts stay fixed.
+
+The manifest is the only source of group and order: adding, removing, or
+reordering a `Destination` in `PRIMARY` or `SETTINGS` changes the transition
+automatically; never add per-page animation hooks or script mappings. Initial
+load, same-destination navigation (including `ExchangeAccountDetail` and
+`transaction_id` query updates), and canceled navigation do not animate. The
+animation never delays routing and is skipped when its bridge is unavailable or
+`prefers-reduced-motion: reduce` is active.
+
 ## 6. Version contracts
 
 | Contract | Current value | Source of truth | Bump when |
