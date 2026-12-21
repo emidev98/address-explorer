@@ -1,5 +1,6 @@
 //! Catalog service: CRUD, the category taxonomy, cascade deletion, and the
 //! create-only CSV import for the exchange and wallet provider catalogs.
+use crate::application::ProgressReporter;
 use crate::data::repositories::catalogs as catalog_repository;
 use crate::data::repositories::catalogs::{CatalogListParams, CatalogTypeSortColumn};
 use crate::data::{Database, DatabaseError};
@@ -30,10 +31,18 @@ pub enum CatalogServiceError {
 /// Use cases of the provider catalogs of both kinds.
 pub struct CatalogService {
     database: Database,
+    progress: ProgressReporter,
 }
 impl CatalogService {
     pub fn connect(database: Database) -> Self {
-        Self { database }
+        Self {
+            database,
+            progress: ProgressReporter::none(),
+        }
+    }
+    pub(crate) fn with_progress(mut self, progress: ProgressReporter) -> Self {
+        self.progress = progress;
+        self
     }
     /// One page of providers plus the global KPI totals.
     pub fn list_types(
@@ -241,8 +250,12 @@ impl CatalogService {
         if let Some(error) = &plan.preview.fatal_error {
             return Err(CatalogServiceError::Validation(error.clone()));
         }
+        let total_rows = plan.preview.total_rows as u64;
         let created =
             catalog_repository::insert_imported_types(&self.database, kind, &plan.drafts)?;
+        if total_rows > 0 {
+            self.progress.determinate(total_rows, total_rows);
+        }
         Ok(CatalogImportSummary {
             created,
             skipped_duplicates: plan.preview.duplicate_rows,
@@ -255,6 +268,7 @@ impl CatalogService {
         kind: CatalogKind,
         csv_text: &str,
     ) -> Result<catalog_csv::CatalogImportPlan, CatalogServiceError> {
+        self.progress.indeterminate();
         let identities = catalog_repository::list_identities(&self.database, kind)?;
         let mut existing_names = HashSet::new();
         let mut existing_slugs = HashSet::new();
@@ -263,12 +277,17 @@ impl CatalogService {
             existing_slugs.insert(slug);
         }
         let categories = catalog_repository::list_categories(&self.database, kind)?;
-        Ok(catalog_csv::plan_import(
+        Ok(catalog_csv::plan_import_with_progress(
             kind,
             csv_text,
             &existing_names,
             &existing_slugs,
             &categories,
+            |processed, total| {
+                if total > 0 {
+                    self.progress.determinate(processed, total);
+                }
+            },
         ))
     }
     fn get_category(
@@ -610,5 +629,64 @@ mod tests {
             .find(|item| item.name == "Acme")
             .unwrap();
         assert_eq!(acme.category_id, None);
+    }
+    fn collecting_reporter() -> (
+        crate::application::ProgressReporter,
+        std::sync::Arc<std::sync::Mutex<Vec<crate::domain::ProgressUpdate>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&seen);
+        let reporter = crate::application::ProgressReporter::new(move |update| {
+            if let Ok(mut updates) = sink.lock() {
+                updates.push(update);
+            }
+        });
+        (reporter, seen)
+    }
+    fn collected(
+        seen: &std::sync::Arc<std::sync::Mutex<Vec<crate::domain::ProgressUpdate>>>,
+    ) -> Vec<crate::domain::ProgressUpdate> {
+        seen.lock()
+            .map(|updates| updates.clone())
+            .unwrap_or_default()
+    }
+    #[test]
+    fn csv_import_and_preview_report_row_progress() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = CatalogService::connect(database).with_progress(reporter);
+        let csv = "name,category,custody_model,platform,brand_color\n\
+                   Acme,Unknown category,self-custody,hardware,#abc\n\
+                   Beta,Hardware wallet,self-custody,hardware,\n\
+                   Acme,Unknown category,,\n";
+        let preview = service.preview_import(CatalogKind::Wallet, csv).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(preview.total_rows, 3);
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(0, 3),
+                ProgressUpdate::determinate(1, 3),
+                ProgressUpdate::determinate(2, 3),
+                ProgressUpdate::determinate(3, 3),
+            ]
+        );
+        if let Ok(mut updates) = seen.lock() {
+            updates.clear();
+        }
+        let summary = service.import_csv(CatalogKind::Wallet, csv).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.created, 2);
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(0, 3),
+                ProgressUpdate::determinate(1, 3),
+                ProgressUpdate::determinate(2, 3),
+                ProgressUpdate::determinate(3, 3),
+                ProgressUpdate::determinate(3, 3),
+            ]
+        );
     }
 }

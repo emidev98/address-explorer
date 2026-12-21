@@ -3,6 +3,7 @@
 use crate::application::exchange_fiat::{ExchangeFiatService, FiatValue};
 use crate::application::prices::PriceService;
 use crate::application::transactions::{block_window, TransactionService, TransactionSyncError};
+use crate::application::ProgressReporter;
 use crate::clients::mempool::error::MempoolError;
 use crate::data::repositories::{
     addresses as address_repository, catalogs as catalog_repository,
@@ -52,13 +53,20 @@ pub enum ExchangeServiceError {
 pub struct ExchangeService {
     database: Database,
     fiat: ExchangeFiatService,
+    progress: ProgressReporter,
 }
 impl ExchangeService {
     pub fn connect(database: Database) -> Self {
         Self {
             fiat: ExchangeFiatService::connect(database.clone()),
             database,
+            progress: ProgressReporter::none(),
         }
+    }
+    pub(crate) fn with_progress(mut self, progress: ProgressReporter) -> Self {
+        self.fiat = self.fiat.with_progress(progress.clone());
+        self.progress = progress;
+        self
     }
     pub async fn list_accounts(
         &self,
@@ -108,7 +116,8 @@ impl ExchangeService {
             warnings.push(warning);
         }
         let prices = PriceService::connect(self.database.clone());
-        let (btc_prices, price_warning) = btc_prices(&prices, transactions, &target).await;
+        let (btc_prices, price_warning) =
+            btc_prices(&prices, transactions, &target, &self.progress).await;
         if let Some(warning) = price_warning {
             warnings.push(warning);
         }
@@ -284,6 +293,8 @@ impl ExchangeService {
                 conversion_warning: None,
             });
         }
+        let row_total = btc_rows.len() as u64;
+        self.progress.determinate(0, row_total);
         let exchange_repository::ExistingIdentities {
             fingerprints: mut existing_fingerprints,
             linked_txids,
@@ -300,12 +311,14 @@ impl ExchangeService {
         let mut auto_linked = 0;
         let mut batch_counterparties: HashMap<(String, String), u32> = HashMap::new();
         let now = civil_time::now_epoch_seconds();
-        for mut parsed in btc_rows {
+        for (index, mut parsed) in btc_rows.into_iter().enumerate() {
             if existing_fingerprints.contains(&parsed.fingerprint) {
                 duplicates += 1;
+                self.progress.determinate((index + 1) as u64, row_total);
                 continue;
             }
             if status_is_failed(&parsed.raw_data) || !network_is_onchain(&parsed.raw_data) {
+                self.progress.determinate((index + 1) as u64, row_total);
                 continue;
             }
             if parsed.tx_hash.is_none() {
@@ -392,6 +405,7 @@ impl ExchangeService {
                 auto_linked += 1;
             }
             writes.push(write);
+            self.progress.determinate((index + 1) as u64, row_total);
         }
         exchange_repository::insert_imported_transactions(
             &self.database,
@@ -399,6 +413,7 @@ impl ExchangeService {
             &writes,
             now,
         )?;
+        self.progress.determinate(row_total, row_total);
         let inserted = writes.len();
         Ok(ImportDataSummary {
             exchange_id: account.id,
@@ -574,6 +589,12 @@ impl ExchangeService {
         };
         let scoring = settings_repository::load_on_chain_link_scoring(&self.database)?;
         let scoring = scoring.normalized();
+        let total = ids.len() as u64;
+        if total > 0 {
+            self.progress.determinate(0, total);
+        }
+        let no_progress = ProgressReporter::none();
+        let mut completed = 0u64;
         let mut summary = ExchangeReconcileBatchSummary::default();
         for exchange_id in ids {
             let account = match self.get_account(exchange_id) {
@@ -584,12 +605,19 @@ impl ExchangeService {
                         name: None,
                         error: "exchange account not found".to_string(),
                     });
+                    completed += 1;
+                    self.progress.determinate(completed, total);
                     continue;
                 }
                 Err(error) => return Err(error),
             };
             let name = account.name;
-            match self.reconcile_account(exchange_id, account.provider_id, &scoring) {
+            match self.reconcile_account_with_progress(
+                exchange_id,
+                account.provider_id,
+                &scoring,
+                &no_progress,
+            ) {
                 Ok(()) => summary.reconciled += 1,
                 Err(error) => summary.failed.push(ExchangeReconcileFailure {
                     exchange_id,
@@ -597,6 +625,11 @@ impl ExchangeService {
                     error: error.to_string(),
                 }),
             }
+            completed += 1;
+            self.progress.determinate(completed, total);
+        }
+        if total > 0 {
+            self.progress.determinate(total, total);
         }
         Ok(summary)
     }
@@ -606,6 +639,16 @@ impl ExchangeService {
         provider_id: Option<i64>,
         scoring: &OnChainLinkScoringSettings,
     ) -> Result<(), ExchangeServiceError> {
+        self.reconcile_account_with_progress(exchange_id, provider_id, scoring, &self.progress)
+    }
+    fn reconcile_account_with_progress(
+        &self,
+        exchange_id: i64,
+        provider_id: Option<i64>,
+        scoring: &OnChainLinkScoringSettings,
+        progress: &ProgressReporter,
+    ) -> Result<(), ExchangeServiceError> {
+        progress.indeterminate();
         let transactions =
             exchange_repository::list_account_transactions(&self.database, exchange_id)?;
         let (from_time, to_time) = match (
@@ -635,10 +678,15 @@ impl ExchangeService {
                 }
             }
         }
+        let total = transactions.len() as u64;
+        if total > 0 {
+            progress.determinate(0, total);
+        }
         let now = civil_time::now_epoch_seconds();
         let mut updates = Vec::new();
-        for transaction in transactions {
+        for (index, transaction) in transactions.into_iter().enumerate() {
             if transaction.match_state == MatchState::ManualMatch {
+                progress.determinate((index + 1) as u64, total);
                 continue;
             }
             let context = exchange_repository::load_match_context(&self.database, transaction.id)?;
@@ -680,8 +728,12 @@ impl ExchangeService {
                     result.on_chain_link,
                 ));
             }
+            progress.determinate((index + 1) as u64, total);
         }
         exchange_repository::update_match_states(&self.database, exchange_id, &updates)?;
+        if total > 0 {
+            progress.determinate(total, total);
+        }
         Ok(())
     }
     pub fn candidates(
@@ -768,6 +820,7 @@ impl ExchangeService {
                 "Only withdrawals and deposits can index an on-chain window.".to_string(),
             ));
         }
+        self.progress.indeterminate();
         let transactions = TransactionService::connect(self.database.clone());
         let mut summary = ExchangeGapIndexSummary {
             source: ExchangeGapIndexSource::Exact,
@@ -862,7 +915,12 @@ impl ExchangeService {
         to_height: i64,
         summary: &mut ExchangeGapIndexSummary,
     ) {
-        for address in addresses {
+        let total = addresses.len() as u64;
+        if total == 0 {
+            return;
+        }
+        self.progress.determinate(0, total);
+        for (index, address) in addresses.into_iter().enumerate() {
             summary.addresses += 1;
             match transactions
                 .sync_address_window(&address, from_height, to_height)
@@ -879,6 +937,7 @@ impl ExchangeService {
                     error: error.to_string(),
                 }),
             }
+            self.progress.determinate((index + 1) as u64, total);
         }
     }
     /// Addresses a gap walk may visit: the validated counterparty first,
@@ -1326,6 +1385,7 @@ async fn btc_prices(
     prices: &PriceService,
     transactions: &[ExchangeKpiTransaction],
     target: &str,
+    progress: &ProgressReporter,
 ) -> (BTreeMap<i64, f64>, Option<String>) {
     let mut timestamps_by_day = BTreeMap::<i64, Vec<i64>>::new();
     for transaction in transactions
@@ -1341,12 +1401,16 @@ async fn btc_prices(
     if timestamps_by_day.is_empty() {
         return (BTreeMap::new(), None);
     }
+    let total_days = timestamps_by_day.len() as u64;
+    progress.determinate(0, total_days);
     let mut warning = prepare_currency_history(prices, target).await;
     let mut values = BTreeMap::new();
-    for timestamps in timestamps_by_day.values() {
+    for (index, timestamps) in timestamps_by_day.values().enumerate() {
         let Some(&representative) = timestamps.first() else {
+            progress.determinate((index + 1) as u64, total_days);
             continue;
         };
+        progress.indeterminate();
         match prices.get_price(target, representative).await {
             Ok(price) => {
                 for timestamp in timestamps {
@@ -1361,6 +1425,7 @@ async fn btc_prices(
                 }
             }
         }
+        progress.determinate((index + 1) as u64, total_days);
     }
     (values, warning)
 }
@@ -2159,5 +2224,192 @@ mod tests {
         assert_eq!(summary.fetched, 1);
         assert_eq!(summary.inserted, 0);
         assert!(summary.failures.is_empty());
+    }
+    fn collecting_reporter() -> (
+        ProgressReporter,
+        std::sync::Arc<std::sync::Mutex<Vec<crate::domain::ProgressUpdate>>>,
+    ) {
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = std::sync::Arc::clone(&seen);
+        let reporter = ProgressReporter::new(move |update| {
+            if let Ok(mut updates) = sink.lock() {
+                updates.push(update);
+            }
+        });
+        (reporter, seen)
+    }
+    fn collected(
+        seen: &std::sync::Arc<std::sync::Mutex<Vec<crate::domain::ProgressUpdate>>>,
+    ) -> Vec<crate::domain::ProgressUpdate> {
+        seen.lock()
+            .map(|updates| updates.clone())
+            .unwrap_or_default()
+    }
+    #[test]
+    fn reconcile_many_reports_account_progress_including_missing_accounts() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        seed_on_chain_transaction(
+            &database,
+            on_chain_tx("batch-progress", 100_250, TEST_BLOCK_TIME),
+        );
+        let setup = ExchangeService::connect(database.clone());
+        set_loose_minimum(&setup);
+        let first = setup.create_account("First", None).unwrap(); // allow-unwrap: test setup.
+        let second = setup.create_account("Second", None).unwrap(); // allow-unwrap: test setup.
+        save_withdrawal(&setup, first.id, TEST_BLOCK_TIME);
+        save_withdrawal(&setup, second.id, TEST_BLOCK_TIME);
+        let (reporter, seen) = collecting_reporter();
+        let service = ExchangeService::connect(database).with_progress(reporter);
+        let summary = service
+            .reconcile_many(&ExchangeAccountBulkTarget::Selection {
+                ids: vec![first.id, second.id, first.id, 999_999],
+            })
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.reconciled, 2);
+        assert_eq!(summary.failed.len(), 1);
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 3),
+                ProgressUpdate::determinate(1, 3),
+                ProgressUpdate::determinate(2, 3),
+                ProgressUpdate::determinate(3, 3),
+                ProgressUpdate::determinate(3, 3),
+            ]
+        );
+    }
+    #[test]
+    fn reconcile_account_reports_transaction_progress_including_manual_skips() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        seed_on_chain_transaction(
+            &database,
+            on_chain_tx("account-progress", 100_250, TEST_BLOCK_TIME),
+        );
+        let setup = ExchangeService::connect(database.clone());
+        set_loose_minimum(&setup);
+        let account = setup.create_account("Test", None).unwrap(); // allow-unwrap: test setup.
+        let first = save_withdrawal(&setup, account.id, TEST_BLOCK_TIME);
+        save_withdrawal(&setup, account.id, TEST_BLOCK_TIME + 1);
+        exchange_repository::set_link(
+            &database,
+            account.id,
+            first.id,
+            MatchState::ManualMatch,
+            Some("manual-progress-tx"),
+            Some(&OnChainLink {
+                txid: "manual-progress-tx".to_string(),
+                local_addresses: Vec::new(),
+                source: OnChainLinkSource::Manual,
+                linked_at: 1,
+            }),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = ExchangeService::connect(database).with_progress(reporter);
+        block_on(service.reconcile(account.id)).unwrap(); // allow-unwrap: test setup.
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(0, 2),
+                ProgressUpdate::determinate(1, 2),
+                ProgressUpdate::determinate(2, 2),
+                ProgressUpdate::determinate(2, 2),
+            ]
+        );
+    }
+    #[test]
+    fn csv_import_reports_row_progress_and_finishes_after_commit() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = ExchangeService::connect(database).with_progress(reporter);
+        set_loose_minimum(&service);
+        let mapping = import_mapping();
+        let csv = "Date,Amount,Currency,Type,Status\n\
+                   2023-11-14 22:13:20,0.001,BTC,Withdrawal,Completed\n\
+                   2023-11-14 22:13:20,0.001,BTC,Withdrawal,Completed\n\
+                   2023-11-14 22:13:21,0.002,BTC,Withdrawal,Failed\n";
+        let summary =
+            block_on(service.import_data(None, Some("Progress"), None, csv, Some(&mapping)))
+                .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(summary.inserted, 1);
+        assert_eq!(summary.duplicates, 1);
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 3),
+                ProgressUpdate::determinate(1, 3),
+                ProgressUpdate::determinate(2, 3),
+                ProgressUpdate::determinate(3, 3),
+                ProgressUpdate::determinate(3, 3),
+            ]
+        );
+    }
+    #[test]
+    fn csv_preview_reports_conversion_value_progress() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        settings_repository::save_default_fiat_currency(&database, "USD").unwrap(); // allow-unwrap: test setup.
+        let (reporter, seen) = collecting_reporter();
+        let service = ExchangeService::connect(database).with_progress(reporter);
+        let mut mapping = import_mapping();
+        mapping.fiat_amount = "Fiat Amount".into();
+        mapping.fiat_currency = "Fiat Currency".into();
+        let csv = "Date,Amount,Currency,Type,Fiat Amount,Fiat Currency\n\
+                   2023-11-14 22:13:20,0.001,BTC,Withdrawal,100,USD\n\
+                   2023-11-14 22:13:21,0.002,BTC,Deposit,200,USD\n";
+        let preview = block_on(service.preview_import_data(csv, Some(&mapping))).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(preview.parsed_count, 2);
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 2),
+                ProgressUpdate::determinate(1, 2),
+                ProgressUpdate::determinate(2, 2),
+                ProgressUpdate::determinate(2, 2),
+            ]
+        );
+    }
+    #[test]
+    fn kpi_btc_price_lookup_reports_day_progress_without_network() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let timestamp = civil_time::epoch_seconds(2026, 7, 1, 12, 0, 0);
+        let close_time = crate::domain::price::daily_close_time(timestamp);
+        crate::data::repositories::prices::store_price(
+            &database,
+            &crate::domain::price::Price {
+                symbol: "USD".to_string(),
+                close_time,
+                close: 60_000.0,
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let prices = PriceService::connect(database);
+        let transactions = vec![kpi_transaction(
+            ExchangeTxType::Buy,
+            100_000_000,
+            timestamp,
+            None,
+            None,
+            None,
+            None,
+            MatchState::Unmatched,
+        )];
+        let (reporter, seen) = collecting_reporter();
+        let (values, warning) = block_on(btc_prices(&prices, &transactions, "USD", &reporter));
+        assert_eq!(warning, None);
+        assert_eq!(values.get(&timestamp), Some(&60_000.0));
+        use crate::domain::ProgressUpdate;
+        assert_eq!(
+            collected(&seen),
+            vec![
+                ProgressUpdate::determinate(0, 1),
+                ProgressUpdate::indeterminate(),
+                ProgressUpdate::determinate(1, 1),
+            ]
+        );
     }
 }

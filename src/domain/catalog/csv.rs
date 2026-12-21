@@ -49,6 +49,7 @@ impl CatalogImportPlan {
 /// `existing_names` and `existing_slugs` must be normalized (lowercase names,
 /// lowercase slugs). Unknown categories do not fail a row: the row imports as
 /// Uncategorized and the category name is reported in `unknown_categories`.
+#[allow(dead_code)] // Retained as the callback-free entry point for plain planning.
 pub fn plan_import(
     kind: CatalogKind,
     text: &str,
@@ -56,6 +57,28 @@ pub fn plan_import(
     existing_slugs: &HashSet<String>,
     categories: &[CatalogCategory],
 ) -> CatalogImportPlan {
+    plan_import_with_progress(
+        kind,
+        text,
+        existing_names,
+        existing_slugs,
+        categories,
+        |_, _| {},
+    )
+}
+/// Same as [`plan_import`], reporting the total row count before processing
+/// and one completed-row count after each row.
+pub(crate) fn plan_import_with_progress<F>(
+    kind: CatalogKind,
+    text: &str,
+    existing_names: &HashSet<String>,
+    existing_slugs: &HashSet<String>,
+    categories: &[CatalogCategory],
+    mut on_progress: F,
+) -> CatalogImportPlan
+where
+    F: FnMut(u64, u64),
+{
     if text.len() > MAX_IMPORT_BYTES {
         return CatalogImportPlan::fatal("The CSV file is too large.");
     }
@@ -97,6 +120,10 @@ pub fn plan_import(
     let mut seen_names = HashSet::new();
     let mut seen_slugs = HashSet::new();
     let mut unknown_categories = BTreeSet::new();
+    let total_rows = document.rows.len() as u64;
+    if total_rows > 0 {
+        on_progress(0, total_rows);
+    }
     for (index, row) in document.rows.iter().enumerate() {
         let row_number = index + 1;
         let raw_name = value(row, &Some(name_header.clone()));
@@ -116,6 +143,7 @@ pub fn plan_import(
                     category: non_empty(raw_category),
                     status: CatalogImportRowStatus::Invalid(error.message),
                 });
+                on_progress(row_number as u64, total_rows);
                 continue;
             }
         };
@@ -131,6 +159,7 @@ pub fn plan_import(
                         category: non_empty(raw_category),
                         status: CatalogImportRowStatus::Invalid(error.message),
                     });
+                    on_progress(row_number as u64, total_rows);
                     continue;
                 }
             },
@@ -147,6 +176,7 @@ pub fn plan_import(
                             "Enter a slug using letters, numbers, and hyphens.".to_string(),
                         ),
                     });
+                    on_progress(row_number as u64, total_rows);
                     continue;
                 }
                 derived
@@ -166,6 +196,7 @@ pub fn plan_import(
                             "Unknown custody model `{raw}`."
                         )),
                     });
+                    on_progress(row_number as u64, total_rows);
                     continue;
                 }
             },
@@ -185,6 +216,7 @@ pub fn plan_import(
                             "Platform applies only to wallet types.".to_string(),
                         ),
                     });
+                    on_progress(row_number as u64, total_rows);
                     continue;
                 }
                 None => {
@@ -198,6 +230,7 @@ pub fn plan_import(
                             "Unknown platform `{raw}`."
                         )),
                     });
+                    on_progress(row_number as u64, total_rows);
                     continue;
                 }
             },
@@ -214,6 +247,7 @@ pub fn plan_import(
                     category: non_empty(raw_category),
                     status: CatalogImportRowStatus::Invalid(error.message),
                 });
+                on_progress(row_number as u64, total_rows);
                 continue;
             }
         };
@@ -247,6 +281,7 @@ pub fn plan_import(
                     category: non_empty(raw_category),
                     status: CatalogImportRowStatus::Invalid(error.message),
                 });
+                on_progress(row_number as u64, total_rows);
                 continue;
             }
         };
@@ -262,6 +297,7 @@ pub fn plan_import(
                     "A type with this name already exists.".to_string(),
                 ),
             });
+            on_progress(row_number as u64, total_rows);
             continue;
         }
         let slug_key = normalized.slug.clone();
@@ -276,6 +312,7 @@ pub fn plan_import(
                     "A type with this slug already exists.".to_string(),
                 ),
             });
+            on_progress(row_number as u64, total_rows);
             continue;
         }
         preview.valid_rows += 1;
@@ -290,6 +327,7 @@ pub fn plan_import(
             status: CatalogImportRowStatus::Create,
         });
         drafts.push(normalized);
+        on_progress(row_number as u64, total_rows);
     }
     preview.unknown_categories = unknown_categories.into_iter().collect();
     preview.rows_truncated = preview.rows.len() > MAX_PREVIEW_ROWS;

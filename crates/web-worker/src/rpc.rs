@@ -41,6 +41,7 @@ pub async fn dispatch(
             let query: domain::cost_basis::AddressCostBasisQuery = arg(&payload, "query")?;
             encode(
                 application::cost_basis::AddressCostBasisService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .cost_basis(&query)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -105,6 +106,7 @@ pub async fn dispatch(
             let query: domain::table::TableQuery = arg(&payload, "query")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .list_types(parse_kind(&kind)?, &query)
                     .map_err(|error| error.to_string())?,
             )
@@ -114,6 +116,7 @@ pub async fn dispatch(
             let draft: domain::catalog::CatalogTypeDraft = arg(&payload, "draft")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .create_type(parse_kind(&kind)?, draft)
                     .map_err(|error| error.to_string())?,
             )
@@ -124,6 +127,7 @@ pub async fn dispatch(
             let draft: domain::catalog::CatalogTypeDraft = arg(&payload, "draft")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .update_type(parse_kind(&kind)?, id, draft)
                     .map_err(|error| error.to_string())?,
             )
@@ -133,6 +137,7 @@ pub async fn dispatch(
             let target: domain::catalog::CatalogBulkTarget = arg(&payload, "target")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .delete_preview(parse_kind(&kind)?, &target)
                     .map_err(|error| error.to_string())?,
             )
@@ -143,6 +148,7 @@ pub async fn dispatch(
             let cascade: bool = arg(&payload, "cascade")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .delete_types(parse_kind(&kind)?, &target, cascade)
                     .map_err(|error| error.to_string())?,
             )
@@ -151,6 +157,7 @@ pub async fn dispatch(
             let kind: String = arg(&payload, "kind")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .list_categories(parse_kind(&kind)?)
                     .map_err(|error| error.to_string())?,
             )
@@ -160,6 +167,7 @@ pub async fn dispatch(
             let name: String = arg(&payload, "name")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .create_category(parse_kind(&kind)?, &name)
                     .map_err(|error| error.to_string())?,
             )
@@ -170,6 +178,7 @@ pub async fn dispatch(
             let name: String = arg(&payload, "name")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .rename_category(parse_kind(&kind)?, id, &name)
                     .map_err(|error| error.to_string())?,
             )
@@ -179,6 +188,7 @@ pub async fn dispatch(
             let id: i64 = arg(&payload, "id")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .delete_category_preview(parse_kind(&kind)?, id)
                     .map_err(|error| error.to_string())?,
             )
@@ -189,6 +199,7 @@ pub async fn dispatch(
             let cascade: bool = arg(&payload, "cascade")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .delete_category(parse_kind(&kind)?, id, cascade)
                     .map_err(|error| error.to_string())?,
             )
@@ -198,6 +209,7 @@ pub async fn dispatch(
             let csv_text: String = arg(&payload, "csv_text")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .preview_import(parse_kind(&kind)?, &csv_text)
                     .map_err(|error| error.to_string())?,
             )
@@ -207,6 +219,7 @@ pub async fn dispatch(
             let csv_text: String = arg(&payload, "csv_text")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .import_csv(parse_kind(&kind)?, &csv_text)
                     .map_err(|error| error.to_string())?,
             )
@@ -215,6 +228,7 @@ pub async fn dispatch(
             let kind: String = arg(&payload, "kind")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .options(parse_kind(&kind)?)
                     .map_err(|error| error.to_string())?,
             )
@@ -225,6 +239,7 @@ pub async fn dispatch(
             let query = arg(&payload, "query")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .list_accounts(&query)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -234,6 +249,7 @@ pub async fn dispatch(
             let id: i64 = arg(&payload, "id")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .detail(id)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -244,6 +260,7 @@ pub async fn dispatch(
             let provider_id: Option<i64> = arg(&payload, "provider_id")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .create_account(&name, provider_id)
                     .map_err(|error| error.to_string())?,
             )
@@ -254,6 +271,7 @@ pub async fn dispatch(
             let provider_id: Option<i64> = arg(&payload, "provider_id")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .update_account(id, &name, provider_id)
                     .map_err(|error| error.to_string())?,
             )
@@ -262,6 +280,7 @@ pub async fn dispatch(
             let target: domain::exchange::ExchangeAccountBulkTarget = arg(&payload, "target")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .delete_accounts(&target)
                     .map_err(|error| error.to_string())?,
             )
@@ -271,6 +290,7 @@ pub async fn dispatch(
             let mapping: Option<domain::exchange::ImportDataMapping> = arg(&payload, "mapping")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .preview_import_data(&csv_text, mapping.as_ref())
                     .await
                     .map_err(|error| error.to_string())?,
@@ -284,6 +304,7 @@ pub async fn dispatch(
             let mapping: Option<domain::exchange::ImportDataMapping> = arg(&payload, "mapping")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .import_data(
                         exchange_id,
                         name.as_deref(),
@@ -299,6 +320,7 @@ pub async fn dispatch(
             let query = arg(&payload, "query")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .list_transactions(&query)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -309,6 +331,7 @@ pub async fn dispatch(
             let transaction_id: i64 = arg(&payload, "transaction_id")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .get_transaction(account_id, transaction_id)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -319,6 +342,7 @@ pub async fn dispatch(
                 arg(&payload, "request")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .save_transaction(&request)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -329,6 +353,7 @@ pub async fn dispatch(
             let target: domain::exchange::ExchangeTransactionBulkTarget = arg(&payload, "target")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .delete_transactions(account_id, &target)
                     .map_err(|error| error.to_string())?,
             )
@@ -337,6 +362,7 @@ pub async fn dispatch(
             let account_id: i64 = arg(&payload, "account_id")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .reconcile(account_id)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -346,6 +372,7 @@ pub async fn dispatch(
             let target: domain::exchange::ExchangeAccountBulkTarget = arg(&payload, "target")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .reconcile_many(&target)
                     .map_err(|error| error.to_string())?,
             )
@@ -355,6 +382,7 @@ pub async fn dispatch(
             let search: String = arg(&payload, "search")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .candidates(transaction_id, &search)
                     .map_err(|error| error.to_string())?,
             )
@@ -365,6 +393,7 @@ pub async fn dispatch(
             let allow_duplicate: bool = arg(&payload, "allow_duplicate")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .link(transaction_id, &txid, allow_duplicate)
                     .map_err(|error| error.to_string())?,
             )
@@ -373,6 +402,7 @@ pub async fn dispatch(
             let transaction_id: i64 = arg(&payload, "transaction_id")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .clear_link(transaction_id)
                     .map_err(|error| error.to_string())?,
             )
@@ -381,6 +411,7 @@ pub async fn dispatch(
             let transaction_id: i64 = arg(&payload, "transaction_id")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .index_link_gap(transaction_id)
                     .await
                     .map_err(|error| error.to_string())?,

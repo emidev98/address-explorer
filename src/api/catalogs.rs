@@ -28,8 +28,16 @@ pub async fn list_catalog_types_api(
     kind: String,
     query: TableQuery,
 ) -> Result<CatalogTypePage, ServerFnError> {
-    remote_post!("/api/settings/catalogs/{}/types/list", [kind], [], [query]);
+    remote_post!(
+        __api_activity,
+        "/api/settings/catalogs/{}/types/list",
+        [kind],
+        [],
+        [query]
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .list_types(parse_kind(&kind)?, &query)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -39,8 +47,16 @@ pub async fn create_catalog_type_api(
     kind: String,
     draft: CatalogTypeDraft,
 ) -> Result<CatalogType, ServerFnError> {
-    remote_post!("/api/settings/catalogs/{}/types", [kind], [], [draft]);
+    remote_post!(
+        __api_activity,
+        "/api/settings/catalogs/{}/types",
+        [kind],
+        [],
+        [draft]
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .create_type(parse_kind(&kind)?, draft)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -52,12 +68,15 @@ pub async fn update_catalog_type_api(
     draft: CatalogTypeDraft,
 ) -> Result<CatalogType, ServerFnError> {
     remote_put!(
+        __api_activity,
         "/api/settings/catalogs/{}/types/{}",
         [kind, id],
         [],
         [draft]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .update_type(parse_kind(&kind)?, id, draft)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -68,12 +87,15 @@ pub async fn catalog_types_delete_preview_api(
     target: CatalogBulkTarget,
 ) -> Result<CatalogDeletePreview, ServerFnError> {
     remote_post!(
+        __api_activity,
         "/api/settings/catalogs/{}/types/delete-preview",
         [kind],
         [],
         [target]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .delete_preview(parse_kind(&kind)?, &target)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -85,12 +107,15 @@ pub async fn delete_catalog_types_api(
     cascade: bool,
 ) -> Result<CatalogDeleteOutcome, ServerFnError> {
     remote_post!(
+        __api_activity,
         "/api/settings/catalogs/{}/types/delete",
         [kind],
         [],
         [target, cascade]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .delete_types(parse_kind(&kind)?, &target, cascade)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -99,8 +124,15 @@ pub async fn delete_catalog_types_api(
 pub async fn list_catalog_categories_api(
     kind: String,
 ) -> Result<Vec<CatalogCategory>, ServerFnError> {
-    remote_get!("/api/settings/catalogs/{}/categories", [kind], []);
+    remote_get!(
+        __api_activity,
+        "/api/settings/catalogs/{}/categories",
+        [kind],
+        []
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .list_categories(parse_kind(&kind)?)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -110,8 +142,16 @@ pub async fn create_catalog_category_api(
     kind: String,
     name: String,
 ) -> Result<CatalogCategory, ServerFnError> {
-    remote_post!("/api/settings/catalogs/{}/categories", [kind], [], [name]);
+    remote_post!(
+        __api_activity,
+        "/api/settings/catalogs/{}/categories",
+        [kind],
+        [],
+        [name]
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .create_category(parse_kind(&kind)?, &name)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -123,12 +163,15 @@ pub async fn rename_catalog_category_api(
     name: String,
 ) -> Result<CatalogCategory, ServerFnError> {
     remote_put!(
+        __api_activity,
         "/api/settings/catalogs/{}/categories/{}",
         [kind, id],
         [],
         [name]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .rename_category(parse_kind(&kind)?, id, &name)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -139,12 +182,15 @@ pub async fn catalog_category_delete_preview_api(
     id: i64,
 ) -> Result<CatalogDeletePreview, ServerFnError> {
     remote_post!(
+        __api_activity,
         "/api/settings/catalogs/{}/categories/delete-preview",
         [kind],
         [],
         [id]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .delete_category_preview(parse_kind(&kind)?, id)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -156,12 +202,15 @@ pub async fn delete_catalog_category_api(
     cascade: bool,
 ) -> Result<CatalogDeleteOutcome, ServerFnError> {
     remote_post!(
+        __api_activity,
         "/api/settings/catalogs/{}/categories/delete",
         [kind],
         [],
         [id, cascade]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .delete_category(parse_kind(&kind)?, id, cascade)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -172,12 +221,15 @@ pub async fn catalog_import_preview_api(
     csv_text: String,
 ) -> Result<CatalogImportPreview, ServerFnError> {
     remote_post!(
+        __api_activity,
         "/api/settings/catalogs/{}/import/preview",
         [kind],
         [],
         [csv_text]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .preview_import(parse_kind(&kind)?, &csv_text)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -187,8 +239,16 @@ pub async fn catalog_import_api(
     kind: String,
     csv_text: String,
 ) -> Result<CatalogImportSummary, ServerFnError> {
-    remote_post!("/api/settings/catalogs/{}/import", [kind], [], [csv_text]);
+    remote_post!(
+        __api_activity,
+        "/api/settings/catalogs/{}/import",
+        [kind],
+        [],
+        [csv_text]
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .import_csv(parse_kind(&kind)?, &csv_text)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
@@ -196,8 +256,15 @@ pub async fn catalog_import_api(
 #[server]
 #[get("/api/settings/catalogs/:kind/options")]
 pub async fn catalog_options_api(kind: String) -> Result<Vec<CatalogEntry>, ServerFnError> {
-    remote_get!("/api/settings/catalogs/{}/options", [kind], []);
+    remote_get!(
+        __api_activity,
+        "/api/settings/catalogs/{}/options",
+        [kind],
+        []
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     CatalogService::connect(open_database()?)
+        .with_progress(progress)
         .options(parse_kind(&kind)?)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
