@@ -18,73 +18,78 @@ pub fn SettingsGeneral() -> Element {
         PageHeader { title: "Settings".to_string() }
         div { class: "md3-settings-grid",
             section { class: "md3-settings-section md3-settings-span",
-                div {
-                    h3 { class: "text-title-medium leading-title-medium text-on-surface",
-                        "Theme"
-                    }
-                    p { class: "text-body-medium text-on-surface-variant",
-                        "Choose a Material 3 color palette and appearance. Your selection is saved automatically."
-                    }
-                }
-                div { class: "md3-theme-controls",
-                    ThemePaletteSelect {
-                        value: theme().palette,
-                        disabled: *saving.read(),
-                        on_select: move |palette| {
-                            let next = ThemePreference {
-                                palette,
-                                ..theme()
-                            };
-                            persist_theme(theme, saving, toast, next);
-                        },
-                    }
+                div { class: "md3-settings-grid",
                     div {
-                        class: "md3-chip-group",
-                        role: "group",
-                        aria_label: "Appearance mode",
-                        for mode in ThemeMode::ALL {
-                            button {
-                                r#type: "button",
-                                class: if theme().mode == mode { "md3-chip md3-chip-selected" } else { "md3-chip" },
-                                aria_pressed: (theme().mode == mode).to_string(),
+                        div {
+                            h3 { class: "text-title-medium leading-title-medium text-on-surface",
+                                "Theme"
+                            }
+                            p { class: "text-body-medium text-on-surface-variant",
+                                "Choose a Material 3 color palette and appearance. Your selection is saved automatically."
+                            }
+                        }
+                        div { class: "md3-theme-controls",
+                            ThemePaletteSelect {
+                                value: theme().palette,
                                 disabled: *saving.read(),
-                                onclick: move |_| {
-                                    let next = ThemePreference { mode, ..theme() };
+                                on_select: move |palette| {
+                                    let next = ThemePreference {
+                                        palette,
+                                        ..theme()
+                                    };
                                     persist_theme(theme, saving, toast, next);
                                 },
-                                "{mode.label()}"
+                            }
+                            div {
+                                class: "md3-chip-group",
+                                role: "group",
+                                aria_label: "Appearance mode",
+                                for mode in ThemeMode::ALL {
+                                    button {
+                                        r#type: "button",
+                                        class: if theme().mode == mode { "md3-chip md3-chip-selected" } else { "md3-chip" },
+                                        aria_pressed: (theme().mode == mode).to_string(),
+                                        disabled: *saving.read(),
+                                        onclick: move |_| {
+                                            let next = ThemePreference { mode, ..theme() };
+                                            persist_theme(theme, saving, toast, next);
+                                        },
+                                        "{mode.label()}"
+                                    }
+                                }
                             }
                         }
                     }
-                }
-                hr { class: "md3-divider" }
-                div {
-                    h4 { class: "text-title-small leading-title-small text-on-surface",
-                        "Navigation"
-                    }
-                    p { class: "text-body-medium text-on-surface-variant",
-                        "Choose where primary navigation appears on tablet and wider windows. Auto keeps the top app bar until wide windows, then moves to the side panel. Top always keeps the top app bar; Side uses the side panel from tablet widths. On phones, every option uses the menu button and slide-in drawer."
-                    }
-                }
-                div {
-                    class: "md3-chip-group",
-                    role: "group",
-                    aria_label: "Navigation position",
-                    for position in NavigationPosition::ALL {
-                        button {
-                            r#type: "button",
-                            class: if interface_settings.get().navigation_position == position { "md3-chip md3-chip-selected" } else { "md3-chip" },
-                            aria_pressed: (interface_settings.get().navigation_position == position).to_string(),
-                            disabled: *navigation_saving.read(),
-                            onclick: move |_| {
-                                persist_navigation_position(
-                                    interface_settings,
-                                    navigation_saving,
-                                    toast,
-                                    position,
-                                );
-                            },
-                            "{position.label()}"
+                    div {
+                        div {
+                            h3 { class: "text-title-medium leading-title-medium text-on-surface",
+                                "Navigation"
+                            }
+                            p { class: "text-body-medium text-on-surface-variant",
+                                "Choose where primary navigation appears on tablet and wider windows. Auto switches to the side panel on wide windows; phones always use the menu button and drawer."
+                            }
+                        }
+                        div {
+                            class: "md3-chip-group",
+                            role: "group",
+                            aria_label: "Navigation position",
+                            for position in NavigationPosition::ALL {
+                                button {
+                                    r#type: "button",
+                                    class: if interface_settings.get().navigation_position == position { "md3-chip md3-chip-selected" } else { "md3-chip" },
+                                    aria_pressed: (interface_settings.get().navigation_position == position).to_string(),
+                                    disabled: *navigation_saving.read(),
+                                    onclick: move |_| {
+                                        persist_navigation_position(
+                                            interface_settings,
+                                            navigation_saving,
+                                            toast,
+                                            position,
+                                        );
+                                    },
+                                    "{position.label()}"
+                                }
+                            }
                         }
                     }
                 }
