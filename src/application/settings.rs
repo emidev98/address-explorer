@@ -1,7 +1,6 @@
 //! Settings service: load and persist the user's preferences — the theme
 //! palette and appearance mode, the default fiat currency prices are displayed
-//! in, exchange safety/scoring settings, interface hints, and the primary
-//! navigation placement.
+//! in, exchange safety/scoring settings, and the primary navigation placement.
 use crate::data::repositories::settings as settings_repository;
 use crate::data::{Database, DatabaseError};
 use crate::domain::exchange::OnChainLinkScoringSettings;
@@ -68,12 +67,6 @@ pub fn save_on_chain_link_scoring(
 }
 pub fn load_interface_settings(database: &Database) -> Result<InterfaceSettings, DatabaseError> {
     settings_repository::load_interface_settings(database)
-}
-pub fn save_show_date_range_support(
-    database: &Database,
-    enabled: bool,
-) -> Result<(), DatabaseError> {
-    settings_repository::save_show_date_range_support(database, enabled)
 }
 pub fn save_navigation_position(
     database: &Database,

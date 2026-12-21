@@ -69,21 +69,12 @@ pub async fn save_on_chain_link_scoring_api(
     settings::save_on_chain_link_scoring(&open_database()?, &settings)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
-/// Read interface preferences such as date-range support-text visibility and
-/// the primary-navigation placement.
+/// Read interface preferences such as the primary-navigation placement.
 #[server]
 #[get("/api/settings/interface")]
 pub async fn get_interface_settings_api() -> Result<InterfaceSettings, ServerFnError> {
     remote_get!("/api/settings/interface", [], []);
     settings::load_interface_settings(&open_database()?)
-        .map_err(|error| ServerFnError::new(error.to_string()))
-}
-/// Persist the date-range support-text visibility.
-#[server]
-#[post("/api/settings/date-range-support")]
-pub async fn save_show_date_range_support_api(enabled: bool) -> Result<(), ServerFnError> {
-    remote_post!("/api/settings/date-range-support", [], [], [enabled]);
-    settings::save_show_date_range_support(&open_database()?, enabled)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 /// Persist the primary-navigation placement.
