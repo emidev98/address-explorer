@@ -7,7 +7,6 @@
 //! anatomy, with quick preset chips above the calendar, while the compact field
 //! shows both endpoints in one input.
 use super::icon::{Icon, IconName};
-use super::interface_settings::use_interface_settings;
 use crate::domain::calendar::{
     clamp_day, first_selectable_in_month, full_date_label, month_grid, month_has_selectable,
     month_label, month_length, shift_month, shift_year, year_options, CalendarDay, MONTH_NAMES,
@@ -584,9 +583,8 @@ pub(crate) fn current_utc_date() -> IsoDate {
 /// typed input, and when the field is cleared. Clearing resets to the
 /// configured bounds when they exist.
 ///
-/// Supporting text follows the app-wide
-/// `InterfaceSettings::show_date_range_support` preference. It is hidden by
-/// default but remains available to assistive technology.
+/// Supporting text is visually hidden but remains available to assistive
+/// technology.
 #[component]
 pub fn DatePicker(
     /// DOM id of the single text input.
@@ -617,7 +615,6 @@ pub fn DatePicker(
     #[props(default)]
     compact: bool,
 ) -> Element {
-    let show_support = use_interface_settings().show_date_range_support();
     let bounds = DateBounds::new(min_date, max_date);
     let today_value = current_utc_date();
     let (initial_view, initial_focus) = initial_view_focus(&value, &bounds, &today_value);
@@ -712,7 +709,7 @@ pub fn DatePicker(
     .or_else(|| (!bounds.is_valid()).then_some(DateSelectionError::InvalidBounds));
     let error_text = display_error.as_ref().map(ToString::to_string);
     let helper = match mode {
-        DateSelectionMode::Range => "YYYY-MM-DD – YYYY-MM-DD · either side can be open",
+        DateSelectionMode::Range => "YYYY-MM-DD – YYYY-MM-DD",
         DateSelectionMode::Single => "YYYY-MM-DD",
     };
     let input_aria_label = format!("{label}, {}", DateSelection::placeholder(mode));
@@ -923,26 +920,11 @@ pub fn DatePicker(
                 }
             }
             if let Some(error) = error_text {
-                if show_support {
-                    p {
-                        id: "{id}-error",
-                        class: "md3-date-picker-support md3-date-picker-error text-body-small",
-                        role: "alert",
-                        "{error}"
-                    }
-                } else {
-                    span {
-                        id: "{id}-error",
-                        class: "md3-date-picker-error md3-visually-hidden",
-                        role: "alert",
-                        "{error}"
-                    }
-                }
-            } else if show_support {
-                p {
-                    id: "{id}-helper",
-                    class: "md3-date-picker-support md3-date-picker-helper text-body-small",
-                    "{helper}"
+                span {
+                    id: "{id}-error",
+                    class: "md3-date-picker-error md3-visually-hidden",
+                    role: "alert",
+                    "{error}"
                 }
             } else {
                 span {

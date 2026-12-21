@@ -62,6 +62,8 @@ pub async fn get_interface_settings_api() -> Result<InterfaceSettings, ServerFnE
     crate::web_get_query!("settings.get_interface", "/api/settings/interface", {})
 }
 
+// Retained until the obsolete date-range setting plumbing is removed.
+#[allow(dead_code)]
 pub async fn save_show_date_range_support_api(enabled: bool) -> Result<(), ServerFnError> {
     crate::web_post_body!(
         "settings.save_show_date_range_support",

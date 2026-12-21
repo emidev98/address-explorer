@@ -1,21 +1,18 @@
-use crate::api::settings::{
-    save_navigation_position_api, save_show_date_range_support_api, save_theme_api,
-};
+use crate::api::settings::{save_navigation_position_api, save_theme_api};
 use crate::components::{
-    use_interface_settings, use_toast, BackendSettingsSection, Checkbox, DataSettingsSection,
+    use_interface_settings, use_toast, BackendSettingsSection, DataSettingsSection,
     InterfaceSettingsContext, PageHeader, Toast,
 };
 use crate::domain::interface_settings::NavigationPosition;
 use crate::domain::theme::{ThemeMode, ThemePalette, ThemePreference};
 use dioxus::prelude::*;
-/// General settings: theme, interface hints, backend, and data.
+/// General settings: theme, navigation, backend, and data.
 #[component]
 pub fn SettingsGeneral() -> Element {
     let toast = use_toast();
     let theme = use_context::<Signal<ThemePreference>>();
     let saving = use_signal(|| false);
     let interface_settings = use_interface_settings();
-    let support_saving = use_signal(|| false);
     let navigation_saving = use_signal(|| false);
     rsx! {
         PageHeader { title: "General".to_string() }
@@ -90,23 +87,6 @@ pub fn SettingsGeneral() -> Element {
                             "{position.label()}"
                         }
                     }
-                }
-                hr { class: "md3-divider" }
-                div {
-                    h4 { class: "text-title-small leading-title-small text-on-surface",
-                        "Date range"
-                    }
-                    p { class: "text-body-medium text-on-surface-variant",
-                        "Show the YYYY-MM-DD – YYYY-MM-DD hint and validation message below date range fields across the application. Supporting text is hidden by default."
-                    }
-                }
-                Checkbox {
-                    checked: interface_settings.get().show_date_range_support,
-                    disabled: *support_saving.read(),
-                    label: "Show date range support text".to_string(),
-                    on_change: move |enabled| {
-                        persist_date_range_support(interface_settings, support_saving, toast, enabled);
-                    },
                 }
             }
             BackendSettingsSection {}
@@ -209,40 +189,6 @@ fn persist_navigation_position(
                     .error(
                         format!(
                             "Could not save the navigation position: {error}. The previous value was restored.",
-                        ),
-                    );
-            }
-        }
-        saving.set(false);
-    });
-}
-/// Apply the new date-range support preference immediately, then persist it.
-/// If the write fails, restore the previous value so the checkbox never
-/// presents an uncommitted setting as saved.
-fn persist_date_range_support(
-    interface_settings: InterfaceSettingsContext,
-    mut saving: Signal<bool>,
-    mut toast: Toast,
-    enabled: bool,
-) {
-    let previous = interface_settings.get();
-    let mut next = previous;
-    next.show_date_range_support = enabled;
-    interface_settings.set(next);
-    saving.set(true);
-    spawn(async move {
-        match save_show_date_range_support_api(enabled).await {
-            Ok(()) => toast.success(if enabled {
-                "Date range support text shown."
-            } else {
-                "Date range support text hidden."
-            }),
-            Err(error) => {
-                interface_settings.set(previous);
-                toast
-                    .error(
-                        format!(
-                            "Could not save the date range support setting: {error}. The previous value was restored.",
                         ),
                     );
             }
