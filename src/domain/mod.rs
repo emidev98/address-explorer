@@ -23,11 +23,13 @@ pub mod table;
 pub mod theme;
 pub mod transaction;
 
+use serde::{Deserialize, Serialize};
+
 /// One progress report from a service workflow.
 ///
 /// `total == None` (or `Some(0)`) means the work is not measurable yet.
 #[allow(dead_code)] // Consumed by the linked workflow and transport slices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct ProgressUpdate {
     pub completed: u64,
     pub total: Option<u64>,

@@ -18,6 +18,8 @@ const UNLOCK_BACKOFF_SECS: u64 = 30;
 const UNLOCK_BACKOFF_MAX_SECS: u64 = 300;
 const API_RATE_BURST: u32 = 50;
 const API_REQUESTS_PER_MINUTE: u32 = 60;
+const PROGRESS_RATE_BURST: u32 = 20;
+const PROGRESS_REQUESTS_PER_SECOND: f64 = 10.0;
 
 struct Bucket {
     tokens: f64,
@@ -25,6 +27,8 @@ struct Bucket {
 }
 
 static BUCKETS: LazyLock<Mutex<HashMap<IpAddr, Bucket>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static PROGRESS_BUCKETS: LazyLock<Mutex<HashMap<IpAddr, Bucket>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
 static UNLOCK: LazyLock<Mutex<UnlockState>> = LazyLock::new(|| Mutex::new(UnlockState::default()));
@@ -57,9 +61,17 @@ pub async fn layer(request: Request, next: Next) -> Response {
         // A missing extension shares a distinct bucket instead of pretending
         // to be loopback, so local traffic keeps its own identity.
         .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
-    let capacity = API_RATE_BURST as f64;
-    let refill_per_second = refill_per_second();
-    if !allow(ip, capacity, refill_per_second) {
+    let allowed = if path.contains("/api/progress/") {
+        allow_in(
+            &PROGRESS_BUCKETS,
+            ip,
+            PROGRESS_RATE_BURST as f64,
+            PROGRESS_REQUESTS_PER_SECOND,
+        )
+    } else {
+        allow_in(&BUCKETS, ip, API_RATE_BURST as f64, refill_per_second())
+    };
+    if !allowed {
         let body = Json(serde_json::json!({
             "message": "too many requests; retry shortly",
             "code": StatusCode::TOO_MANY_REQUESTS.as_u16(),
@@ -128,9 +140,14 @@ fn refill_per_second() -> f64 {
     API_REQUESTS_PER_MINUTE as f64 / 60.0
 }
 
-fn allow(ip: IpAddr, capacity: f64, refill_per_second: f64) -> bool {
+fn allow_in(
+    buckets: &Mutex<HashMap<IpAddr, Bucket>>,
+    ip: IpAddr,
+    capacity: f64,
+    refill_per_second: f64,
+) -> bool {
     let now = Instant::now();
-    let mut buckets = match BUCKETS.lock() {
+    let mut buckets = match buckets.lock() {
         Ok(buckets) => buckets,
         Err(poisoned) => poisoned.into_inner(),
     };
@@ -172,6 +189,8 @@ mod tests {
         assert_eq!(UNLOCK_BACKOFF_MAX_SECS, 300);
         assert_eq!(API_RATE_BURST, 50);
         assert_eq!(API_REQUESTS_PER_MINUTE, 60);
+        assert_eq!(PROGRESS_RATE_BURST, 20);
+        assert_eq!(PROGRESS_REQUESTS_PER_SECOND, 10.0);
         assert_eq!(refill_per_second(), 1.0);
     }
 
@@ -204,9 +223,32 @@ mod tests {
         let _guard = TEST_LOCK.lock().expect("rate test lock"); // allow-unwrap: test setup.
         let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 10));
         for _ in 0..50 {
-            assert!(allow(ip, API_RATE_BURST as f64, 0.0));
+            assert!(allow_in(&BUCKETS, ip, API_RATE_BURST as f64, 0.0));
         }
-        assert!(!allow(ip, API_RATE_BURST as f64, 0.0));
+        assert!(!allow_in(&BUCKETS, ip, API_RATE_BURST as f64, 0.0));
+    }
+
+    #[test]
+    fn progress_budget_is_separate_and_bounded() {
+        let _guard = TEST_LOCK.lock().expect("rate test lock"); // allow-unwrap: test setup.
+        let ip = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 20));
+        for _ in 0..PROGRESS_RATE_BURST {
+            assert!(allow_in(
+                &PROGRESS_BUCKETS,
+                ip,
+                PROGRESS_RATE_BURST as f64,
+                0.0
+            ));
+        }
+        assert!(!allow_in(
+            &PROGRESS_BUCKETS,
+            ip,
+            PROGRESS_RATE_BURST as f64,
+            0.0
+        ));
+        for _ in 0..API_RATE_BURST {
+            assert!(allow_in(&BUCKETS, ip, API_RATE_BURST as f64, 0.0));
+        }
     }
 
     #[test]

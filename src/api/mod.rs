@@ -57,6 +57,8 @@ pub mod health;
     path = "web/prices.rs"
 )]
 pub mod prices;
+#[cfg(feature = "server")]
+pub mod progress;
 #[cfg(any(
     all(feature = "remote-backend", not(target_arch = "wasm32")),
     all(feature = "web-client", target_arch = "wasm32")
