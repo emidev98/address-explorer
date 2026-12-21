@@ -46,7 +46,7 @@ specific topics instead of duplicating them here:
 - **Charts:** Apache ECharts, vendored in `assets/vendor/echarts/`, is the default and only charting library. Section 5.10 describes the required chart component boundaries.
 - **Persistence:** SQLite through `rusqlite`. Native builds open a platform database file. The web Local backend opens a virtual SQLite database through `sqlite-wasm-vfs` `relaxed-idb` inside the SharedWorker. Browser/WASM code **MUST NOT** use native filesystem paths, `dirs`, or `std::fs`, and **MUST NOT** assume the database is a file on disk; the browser database leaves the VFS only as an encrypted backup.
 - **Targets:** Linux, macOS, Android, iOS, and the web PWA. Platform-specific APIs **SHOULD** be isolated behind narrow modules or target-specific compilation. The web target is a single deployable PWA directory, not one HTML file and not a native binary.
-- **Web backends:** one web build supports two runtime modes. **Local** uses the browser SQLite database; **Remote** uses any Address Explorer server over HTTP(S) with the server's explicit CORS allowlist. The mode is selected in **Settings → General**; Local is the first-run default.
+- **Web backends:** one web build supports two runtime modes. **Local** uses the browser SQLite database; **Remote** uses any Address Explorer server over HTTP(S) with the server's explicit CORS allowlist. The mode is selected in **Settings → Backend**; Local is the first-run default.
 - **Browser support:** latest 2026+ Chrome (desktop/Android), Edge, Firefox, and Safari (macOS/iOS) only. SharedWorker and service-worker support are required. Older browsers are unsupported; Local mode shows a clear incompatibility message and Remote remains available. No legacy polyfills are in scope.
 - **Currency:** Bitcoin is the base and accounting currency; fiat values are a derived display layer governed by the default-fiat rules in Section 3.1.
 - **Bundled data:** the packed BTC/USD history lives in `assets/pricing/btc_usd.bin`; the researched exchange-wallet catalog lives in `src/data/migrations/0019_addresses_data.sql`. Native builds import both through the seed migrations. The web PWA precaches the same price-pack asset; the worker fetches and imports it when the browser database is new or its `user_version` is below the price-seed migration. The pack **MUST NOT** be embedded in the main PWA WASM.
@@ -560,7 +560,7 @@ When fullstack/server functionality is intentionally enabled, server functions *
 Native builds in this repository are all-in-one: `desktop` and `mobile` include
 the `server` feature, so server-function bodies execute in-process when the
 active backend is the bundled local database. When the user selects a remote
-backend in **Settings → General**, the same functions forward to the remote
+backend in **Settings → Backend**, the same functions forward to the remote
 REST server instead. Contributors **MUST** treat that runtime choice as a real
 transport boundary:
 
@@ -1158,7 +1158,7 @@ The current `CURRENT_SCHEMA_VERSION` is `23`.
 
 #### 6.7 Database backup, import, and reset
 
-Settings → General → **Data** manages the **active backend**. The same
+**Settings → Data** manages the **active backend**. The same
 `export_encrypted_data_api`, `import_encrypted_data_api`, and `clear_data_api`
 names select worker RPC in web Local mode, an in-process server function in
 native Local mode, and the remote HTTP transport in Remote mode. Screens and
