@@ -1,4 +1,5 @@
 //! Exchanges list screen: provider KPIs, ledger accounts, and CSV import.
+use super::on_chain_linking::OnChainLinkingDialog;
 use crate::api::exchanges::{
     delete_exchange_accounts_api, list_exchange_accounts_api, reconcile_exchange_accounts_api,
 };
@@ -25,6 +26,7 @@ pub fn Exchanges() -> Element {
     let navigator = use_navigator();
     let mut table = use_table_state(SortDirection::Desc);
     let mut show_import_data = use_signal(|| false);
+    let mut show_on_chain_linking = use_signal(|| false);
     let mut edit_target = use_signal(|| Option::<ExchangeAccount>::None);
     let mut delete_target = use_signal(|| Option::<Vec<ExchangeAccountRow>>::None);
     let mut selection = use_table_selection::<i64>();
@@ -402,11 +404,19 @@ pub fn Exchanges() -> Element {
     rsx! {
         section { id: "exchanges", class: "md3-screen",
             PageHeader { title: "Exchanges".to_string(),
-                button {
-                    r#type: "button",
-                    class: "md3-button-filled",
-                    onclick: move |_| show_import_data.set(true),
-                    "Import Data"
+                div { class: "md3-page-actions",
+                    button {
+                        r#type: "button",
+                        class: "md3-button-tonal",
+                        onclick: move |_| show_on_chain_linking.set(true),
+                        "On-chain Linking"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "md3-button-filled",
+                        onclick: move |_| show_import_data.set(true),
+                        "Import Data"
+                    }
                 }
             }
             ExchangeKpiGrid { kpis, exchange_count, warnings: conversion_warnings, loading }
@@ -420,6 +430,15 @@ pub fn Exchanges() -> Element {
                     toast.success(import_data_summary_message(&summary));
                     show_import_data.set(false);
                     list.restart();
+                },
+            }
+        }
+        if show_on_chain_linking() {
+            OnChainLinkingDialog {
+                on_close: move |_| show_on_chain_linking.set(false),
+                on_saved: move |_| {
+                    show_on_chain_linking.set(false);
+                    toast.success("On-chain linking settings saved.");
                 },
             }
         }

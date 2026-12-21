@@ -10,16 +10,14 @@ pub enum Destination {
     HistoricalPrices,
     SettingsGeneral,
     SettingsSecurity,
-    SettingsOnChainLinking,
     SettingsWalletTypes,
     SettingsExchangeTypes,
 }
 impl Destination {
     pub const PRIMARY: [Self; 3] = [Self::Addresses, Self::FundsFlow, Self::Exchanges];
-    pub const SETTINGS: [Self; 6] = [
+    pub const SETTINGS: [Self; 5] = [
         Self::SettingsGeneral,
         Self::SettingsSecurity,
-        Self::SettingsOnChainLinking,
         Self::SettingsWalletTypes,
         Self::SettingsExchangeTypes,
         Self::HistoricalPrices,
@@ -32,7 +30,6 @@ impl Destination {
             Self::HistoricalPrices => "Historical Prices",
             Self::SettingsGeneral => "General",
             Self::SettingsSecurity => "Security",
-            Self::SettingsOnChainLinking => "On-chain Linking",
             Self::SettingsWalletTypes => "Wallet Types",
             Self::SettingsExchangeTypes => "Exchange Types",
         }
@@ -45,7 +42,6 @@ impl Destination {
             Self::HistoricalPrices => IconName::Prices,
             Self::SettingsGeneral
             | Self::SettingsSecurity
-            | Self::SettingsOnChainLinking
             | Self::SettingsWalletTypes
             | Self::SettingsExchangeTypes => IconName::Settings,
         }
@@ -58,7 +54,6 @@ impl Destination {
             Self::HistoricalPrices => Route::HistoricalPrices {},
             Self::SettingsGeneral => Route::SettingsGeneral {},
             Self::SettingsSecurity => Route::SettingsSecurity {},
-            Self::SettingsOnChainLinking => Route::SettingsOnChainLinking {},
             Self::SettingsWalletTypes => Route::SettingsWalletTypes {},
             Self::SettingsExchangeTypes => Route::SettingsExchangeTypes {},
         }
@@ -68,7 +63,6 @@ impl Destination {
             self,
             Self::SettingsGeneral
                 | Self::SettingsSecurity
-                | Self::SettingsOnChainLinking
                 | Self::SettingsWalletTypes
                 | Self::SettingsExchangeTypes
                 | Self::HistoricalPrices
@@ -83,7 +77,6 @@ impl Destination {
             Route::HistoricalPrices {} => Some(Self::HistoricalPrices),
             Route::SettingsGeneral {} => Some(Self::SettingsGeneral),
             Route::SettingsSecurity {} => Some(Self::SettingsSecurity),
-            Route::SettingsOnChainLinking {} => Some(Self::SettingsOnChainLinking),
             Route::SettingsWalletTypes {} => Some(Self::SettingsWalletTypes),
             Route::SettingsExchangeTypes {} => Some(Self::SettingsExchangeTypes),
         }
@@ -101,7 +94,7 @@ mod tests {
             .chain(Destination::SETTINGS)
             .map(Destination::label)
             .collect::<HashSet<_>>();
-        assert_eq!(labels.len(), 9);
+        assert_eq!(labels.len(), 8);
     }
     #[test]
     fn primary_navigation_excludes_historical_prices() {
@@ -121,7 +114,6 @@ mod tests {
             [
                 Destination::SettingsGeneral,
                 Destination::SettingsSecurity,
-                Destination::SettingsOnChainLinking,
                 Destination::SettingsWalletTypes,
                 Destination::SettingsExchangeTypes,
                 Destination::HistoricalPrices,
