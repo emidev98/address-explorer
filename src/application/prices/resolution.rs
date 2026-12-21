@@ -6,10 +6,12 @@ async fn usd_close_at(
     day_close_time: i64,
     date: &str,
     fetch_usd: &FetchUsdFn<'_>,
+    progress: &ProgressReporter,
 ) -> Result<f64, PriceServiceError> {
     if let Some(price) = price_repository::find_price(database, USD_SYMBOL, day_close_time)? {
         return Ok(price.close);
     }
+    progress.indeterminate();
     let close = fetch_usd(date.to_string()).await?;
     validate_price_value(close, USD_SYMBOL, "Coin Metrics PriceUSD")?;
     price_repository::store_price(
@@ -39,12 +41,13 @@ async fn usd_close_at(
 ///
 /// The storing step materializes an entry at the requested bucket as well, so
 /// repeated lookups of the same candle never leave the database.
-pub async fn resolve_price(
+pub(crate) async fn resolve_price(
     database: &Database,
     symbol: &str,
     timestamp: i64,
     fetch_usd: &FetchUsdFn<'_>,
     fetch_fx: &FetchFxFn<'_>,
+    progress: ProgressReporter,
 ) -> Result<Price, PriceServiceError> {
     let symbol = normalize_symbol(symbol)?;
     if timestamp <= 0 {
@@ -63,11 +66,13 @@ pub async fn resolve_price(
             timestamp,
         )? {
             if price.close_time != daily_close_time(price.close_time) {
+                progress.determinate(1, 1);
                 return Ok(price);
             }
         }
     }
     if let Some(price) = price_repository::find_price(database, &symbol, bucket)? {
+        progress.determinate(1, 1);
         return Ok(price);
     }
     let day_close_time = daily_close_time(timestamp);
@@ -79,13 +84,17 @@ pub async fn resolve_price(
                 ..price
             };
             price_repository::store_price(database, &price)?;
+            progress.determinate(1, 1);
             return Ok(price);
         }
     }
-    let usd_close = usd_close_at(database, day_close_time, &date, fetch_usd).await?;
+    progress.indeterminate();
+    let usd_close = usd_close_at(database, day_close_time, &date, fetch_usd, &progress).await?;
     let close = if symbol == USD_SYMBOL {
         usd_close
     } else {
+        progress.determinate(1, 2);
+        progress.indeterminate();
         let rate = fetch_fx(date.clone(), symbol.clone()).await?;
         validate_price_value(rate, &symbol, "Frankfurter USD rate")?;
         usd_close * rate
@@ -104,6 +113,8 @@ pub async fn resolve_price(
         close,
     };
     price_repository::store_price(database, &price)?;
+    let total = if price.symbol == USD_SYMBOL { 1 } else { 2 };
+    progress.determinate(total, total);
     Ok(price)
 }
 /// Largest page the listing endpoint serves; bigger requests are clamped
@@ -121,31 +132,37 @@ pub async fn resolve_price(
 /// the database holds. Its `close_time` tells the caller how old that price
 /// is. Only a symbol without any stored close still returns the original
 /// error.
-pub async fn latest_price_at(
+pub(crate) async fn latest_price_at(
     database: &Database,
     symbol: &str,
     now: i64,
     fetch_usd: &FetchUsdFn<'_>,
     fetch_fx: &FetchFxFn<'_>,
+    progress: ProgressReporter,
 ) -> Result<Price, PriceServiceError> {
-    let resolved = match resolve_price(database, symbol, now, fetch_usd, fetch_fx).await {
-        Ok(price) => return Ok(price),
-        Err(PriceServiceError::Price(PriceError::NotFound { .. })) => {
-            resolve_price(
-                database,
-                symbol,
-                now - LATEST_PRICE_FALLBACK_SECONDS,
-                fetch_usd,
-                fetch_fx,
-            )
-            .await
-        }
-        Err(error) => Err(error),
-    };
+    let resolved =
+        match resolve_price(database, symbol, now, fetch_usd, fetch_fx, progress.clone()).await {
+            Ok(price) => return Ok(price),
+            Err(PriceServiceError::Price(PriceError::NotFound { .. })) => {
+                resolve_price(
+                    database,
+                    symbol,
+                    now - LATEST_PRICE_FALLBACK_SECONDS,
+                    fetch_usd,
+                    fetch_fx,
+                    progress.clone(),
+                )
+                .await
+            }
+            Err(error) => Err(error),
+        };
     match resolved {
         Ok(price) => Ok(price),
         Err(error) => match price_repository::find_latest_price(database, symbol)? {
-            Some(price) => Ok(price),
+            Some(price) => {
+                progress.determinate(1, 1);
+                Ok(price)
+            }
             None => Err(error),
         },
     }

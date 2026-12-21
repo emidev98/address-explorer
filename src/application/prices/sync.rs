@@ -147,7 +147,10 @@ pub struct PriceSyncSources<'a> {
 /// Existing rows, including manual edits, are never overwritten. The daily
 /// stage is mandatory; a failing intraday or conversion stage is reported as a
 /// warning while the rest of the run stays stored.
-pub async fn sync_prices_range(
+// The workflow seam already carries the range, clock, plan and source
+// closures; the reporter is one additional transport parameter.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn sync_prices_range(
     database: &Database,
     symbol: &str,
     from_time: i64,
@@ -155,6 +158,7 @@ pub async fn sync_prices_range(
     now: i64,
     plan: PriceSyncPlan,
     sources: &PriceSyncSources<'_>,
+    progress: ProgressReporter,
 ) -> Result<PriceSyncSummary, PriceServiceError> {
     let symbol = normalize_symbol(symbol)?;
     if now <= 0 {
@@ -198,14 +202,29 @@ pub async fn sync_prices_range(
         conversion: None,
         warnings: Vec::new(),
     };
+    let expected_daily = count_daily_closes(range_start, range_end);
+    let mut last_total = expected_daily.saturating_add(1).max(1);
+    progress.determinate(0, last_total);
+    progress.indeterminate();
     let mut daily = (sources.daily)(range_start, range_end).await?;
     daily.retain(|price| {
         price.close_time >= daily_close_time(range_start)
             && price.close_time <= daily_close_time(range_end)
     });
+    let mut daily_progress = StageProgress::new(&progress, Some(daily.len() as u64));
+    last_total = daily_progress.total();
     for price in &mut daily {
+        let close = match validate_price_value(price.close, USD_SYMBOL, "Coin Metrics PriceUSD 1d")
+        {
+            Ok(close) => close,
+            Err(error) => {
+                daily_progress.processed_one();
+                return Err(error.into());
+            }
+        };
         price.symbol = USD_SYMBOL.to_string();
-        price.close = validate_price_value(price.close, USD_SYMBOL, "Coin Metrics PriceUSD 1d")?;
+        price.close = close;
+        daily_progress.processed_one();
     }
     daily.sort_by_key(|price| price.close_time);
     daily.dedup_by_key(|price| price.close_time);
@@ -223,18 +242,36 @@ pub async fn sync_prices_range(
             .granularity
             .source_frequency()
             .expect("an intraday plan carries a source frequency");
+        if let Some(expected) =
+            expected_reference_rows(plan.granularity, granular_from, granular_to)
+        {
+            last_total = expected.saturating_add(1).max(1);
+            progress.determinate(0, last_total);
+        }
+        progress.indeterminate();
         match (sources.reference)(frequency, granular_from, granular_to).await {
             Ok(rows) => {
                 let mut granular = reference_prices(plan.granularity, rows);
                 granular.retain(|price| {
                     price.close_time >= granular_from && price.close_time <= granular_to
                 });
+                let mut granular_progress =
+                    StageProgress::new(&progress, Some(granular.len() as u64));
+                last_total = granular_progress.total();
                 for price in &mut granular {
-                    price.close = validate_price_value(
+                    let close = match validate_price_value(
                         price.close,
                         USD_SYMBOL,
                         "Coin Metrics ReferenceRateUSD",
-                    )?;
+                    ) {
+                        Ok(close) => close,
+                        Err(error) => {
+                            granular_progress.processed_one();
+                            return Err(error.into());
+                        }
+                    };
+                    price.close = close;
+                    granular_progress.processed_one();
                 }
                 granular.sort_by_key(|price| price.close_time);
                 granular.dedup_by_key(|price| price.close_time);
@@ -256,7 +293,16 @@ pub async fn sync_prices_range(
         ));
     }
     if symbol != USD_SYMBOL {
-        match sync_prices_bulk(database, &symbol, range_start, range_end, sources.fx_series).await {
+        match sync_prices_bulk(
+            database,
+            &symbol,
+            range_start,
+            range_end,
+            sources.fx_series,
+            progress.clone(),
+        )
+        .await
+        {
             Ok(bulk) => {
                 if bulk.skipped > 0 {
                     summary.warnings.push(format!(
@@ -271,6 +317,9 @@ pub async fn sync_prices_range(
                 "Could not convert the stored prices into {symbol}: {error}",
             )),
         }
+    } else {
+        let total = last_total.max(1);
+        progress.determinate(total, total);
     }
     Ok(summary)
 }
@@ -297,7 +346,7 @@ pub(crate) fn reference_prices(granularity: SyncGranularity, rows: Vec<(i64, f64
 }
 /// Number of daily close times (`23:59:59` UTC) within `[from_time,
 /// through]`, counting the close of the day containing `from_time`.
-fn count_daily_closes(from_time: i64, through: i64) -> u64 {
+pub(crate) fn count_daily_closes(from_time: i64, through: i64) -> u64 {
     if through < from_time {
         return 0;
     }
@@ -306,4 +355,34 @@ fn count_daily_closes(from_time: i64, through: i64) -> u64 {
         return 0;
     }
     ((through - first) / civil_time::SECONDS_PER_DAY + 1) as u64
+}
+/// Number of interval-aligned timestamps within the inclusive range.
+pub(crate) fn count_aligned_intervals(interval: i64, from_time: i64, to_time: i64) -> u64 {
+    if interval <= 0 || from_time > to_time {
+        return 0;
+    }
+    let mut first = from_time.div_euclid(interval) * interval;
+    if first < from_time {
+        first = first.saturating_add(interval);
+    }
+    let last = to_time.div_euclid(interval) * interval;
+    if last < first {
+        0
+    } else {
+        ((last - first) / interval + 1) as u64
+    }
+}
+/// Expected stored observations of the intraday stage. `Daily` has no
+/// reference series to measure.
+fn expected_reference_rows(
+    granularity: SyncGranularity,
+    from_time: i64,
+    to_time: i64,
+) -> Option<u64> {
+    let interval = match granularity {
+        SyncGranularity::FifteenMinutes => FIFTEEN_MINUTES,
+        SyncGranularity::Hourly => 3_600,
+        SyncGranularity::Auto | SyncGranularity::Daily => return None,
+    };
+    Some(count_aligned_intervals(interval, from_time, to_time))
 }

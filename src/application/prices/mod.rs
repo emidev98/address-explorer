@@ -11,6 +11,7 @@
 //! history in whichever default currency is selected. SQL stays in
 //! `data::repositories::prices`; the external sources stay behind the
 //! `CoinMetrics` and `Frankfurter` clients.
+use crate::application::ProgressReporter;
 use crate::clients::coinmetrics::catalog::CatalogAssetMetricsQuery;
 use crate::clients::coinmetrics::params::{Page, TimeRange};
 use crate::clients::coinmetrics::timeseries::AssetMetricsQuery;
@@ -112,6 +113,61 @@ const FX_RATE_LOOKBACK_DAYS: i64 = 7;
 fn current_epoch_seconds() -> Result<i64, PriceServiceError> {
     Ok(civil_time::now_epoch_seconds())
 }
+/// Tracks one measurable stage of a price workflow. The total reserves one
+/// trailing step so a running bar never reaches completion before the store
+/// and workflow finish.
+struct StageProgress<'a> {
+    reporter: &'a ProgressReporter,
+    processed: u64,
+    total: u64,
+    measurable: bool,
+}
+impl<'a> StageProgress<'a> {
+    fn new(reporter: &'a ProgressReporter, expected_rows: Option<u64>) -> Self {
+        let measurable = expected_rows.is_some();
+        let total = expected_rows.map_or(0, |rows| rows.saturating_add(1));
+        let stage = Self {
+            reporter,
+            processed: 0,
+            total,
+            measurable,
+        };
+        if measurable {
+            reporter.determinate(0, total);
+        } else {
+            reporter.indeterminate();
+        }
+        stage
+    }
+    fn waiting(&self) {
+        self.reporter.indeterminate();
+    }
+    fn processed_one(&mut self) {
+        self.processed = self.processed.saturating_add(1);
+        self.measurable = true;
+        self.total = self.total.max(self.processed.saturating_add(1));
+        self.reporter.determinate(self.processed, self.total);
+    }
+    fn rescale_to_processed(&mut self) {
+        if !self.measurable && self.processed == 0 {
+            self.reporter.indeterminate();
+            return;
+        }
+        self.measurable = true;
+        self.total = self.processed.saturating_add(1);
+        self.reporter.determinate(self.processed, self.total);
+    }
+    fn total(&self) -> u64 {
+        self.total
+    }
+    fn complete(&self) {
+        if self.total == 0 {
+            self.reporter.indeterminate();
+        } else {
+            self.reporter.determinate(self.total, self.total);
+        }
+    }
+}
 /// Facade over the database and the external price sources. Every price
 /// requested through this service is checked against `historical_prices`
 /// first; API answers are stored before being returned.
@@ -119,6 +175,7 @@ pub struct PriceService {
     database: Database,
     coinmetrics: CoinMetrics,
     frankfurter: Frankfurter,
+    progress: ProgressReporter,
 }
 impl PriceService {
     /// Connect the clients with their default configurations (Coin Metrics
@@ -142,7 +199,12 @@ impl PriceService {
                     as usize,
                 ..FrankfurterConfig::default()
             }),
+            progress: ProgressReporter::none(),
         }
+    }
+    pub(crate) fn with_progress(mut self, progress: ProgressReporter) -> Self {
+        self.progress = progress;
+        self
     }
     /// Resolve the BTC price in `symbol` at `timestamp`; see
     /// [`resolve_price`] for the storage behaviour.
@@ -151,30 +213,52 @@ impl PriceService {
         symbol: &str,
         timestamp: i64,
     ) -> Result<Price, PriceServiceError> {
+        let progress = self.progress.clone();
         let fetch_usd = |date: String| -> FetchFuture {
             let timeseries = self.coinmetrics.timeseries.clone();
-            Box::pin(async move { fetch_btc_usd_close(&timeseries, &date).await })
+            let progress = progress.clone();
+            Box::pin(async move { fetch_btc_usd_close(&timeseries, &date, &progress).await })
         };
         let fetch_fx = |date: String, quote: String| -> FetchFuture {
             let rates = self.frankfurter.rates.clone();
-            Box::pin(async move { fetch_usd_fx_rate(&rates, &date, &quote).await })
+            let progress = progress.clone();
+            Box::pin(async move { fetch_usd_fx_rate(&rates, &date, &quote, &progress).await })
         };
-        resolve_price(&self.database, symbol, timestamp, &fetch_usd, &fetch_fx).await
+        resolve_price(
+            &self.database,
+            symbol,
+            timestamp,
+            &fetch_usd,
+            &fetch_fx,
+            self.progress.clone(),
+        )
+        .await
     }
     /// Resolve the most recent BTC price in `symbol` at the server's clock,
     /// falling back one day when today's close is not published yet; see
     /// [`latest_price_at`].
     pub async fn latest_price(&self, symbol: &str) -> Result<Price, PriceServiceError> {
         let now = current_epoch_seconds()?;
+        let progress = self.progress.clone();
         let fetch_usd = |date: String| -> FetchFuture {
             let timeseries = self.coinmetrics.timeseries.clone();
-            Box::pin(async move { fetch_btc_usd_close(&timeseries, &date).await })
+            let progress = progress.clone();
+            Box::pin(async move { fetch_btc_usd_close(&timeseries, &date, &progress).await })
         };
         let fetch_fx = |date: String, quote: String| -> FetchFuture {
             let rates = self.frankfurter.rates.clone();
-            Box::pin(async move { fetch_usd_fx_rate(&rates, &date, &quote).await })
+            let progress = progress.clone();
+            Box::pin(async move { fetch_usd_fx_rate(&rates, &date, &quote, &progress).await })
         };
-        latest_price_at(&self.database, symbol, now, &fetch_usd, &fetch_fx).await
+        latest_price_at(
+            &self.database,
+            symbol,
+            now,
+            &fetch_usd,
+            &fetch_fx,
+            self.progress.clone(),
+        )
+        .await
     }
     /// Synchronize the BTC/USD history of `[from_time, to_time]` and, when
     /// `symbol` is not USD, convert every stored USD close time of the range
@@ -189,25 +273,35 @@ impl PriceService {
     ) -> Result<PriceSyncSummary, PriceServiceError> {
         let symbol = normalize_symbol(symbol)?;
         let now = current_epoch_seconds()?;
+        self.progress.indeterminate();
         let (coverage, warning) = self.btc_usd_coverage(now).await;
         let plan = plan_price_sync(granularity, &coverage, from_time, to_time, now);
+        let progress = self.progress.clone();
         let fetch_daily = |from_time: i64, to_time: i64| -> FetchDailyFuture {
             let timeseries = self.coinmetrics.timeseries.clone();
-            Box::pin(async move { fetch_btc_usd_daily(&timeseries, from_time, to_time).await })
+            let progress = progress.clone();
+            Box::pin(async move {
+                fetch_btc_usd_daily(&timeseries, from_time, to_time, &progress).await
+            })
         };
         let fetch_reference =
             |frequency: &str, from_time: i64, to_time: i64| -> FetchReferenceFuture {
                 let timeseries = self.coinmetrics.timeseries.clone();
                 let frequency = frequency.to_string();
+                let progress = progress.clone();
                 Box::pin(async move {
-                    fetch_btc_usd_reference(&timeseries, &frequency, from_time, to_time).await
+                    fetch_btc_usd_reference(&timeseries, &frequency, from_time, to_time, &progress)
+                        .await
                 })
             };
         let quote = symbol.clone();
         let fetch_fx_series = |from_date: String, to_date: String| -> FetchSeriesFuture {
             let rates = self.frankfurter.rates.clone();
             let quote = quote.clone();
-            Box::pin(async move { fetch_usd_fx_series(&rates, &from_date, &to_date, &quote).await })
+            let progress = progress.clone();
+            Box::pin(async move {
+                fetch_usd_fx_series(&rates, &from_date, &to_date, &quote, &progress).await
+            })
         };
         let sources = PriceSyncSources {
             daily: &fetch_daily,
@@ -222,6 +316,7 @@ impl PriceService {
             now,
             plan,
             &sources,
+            self.progress.clone(),
         )
         .await?;
         if let Some(warning) = warning {
@@ -314,12 +409,22 @@ impl PriceService {
     ) -> Result<CurrencyHistorySummary, PriceServiceError> {
         let symbol = normalize_symbol(symbol)?;
         let quote = symbol.clone();
+        let progress = self.progress.clone();
         let fetch_fx_series = |from_date: String, to_date: String| -> FetchSeriesFuture {
             let rates = self.frankfurter.rates.clone();
             let quote = quote.clone();
-            Box::pin(async move { fetch_usd_fx_series(&rates, &from_date, &to_date, &quote).await })
+            let progress = progress.clone();
+            Box::pin(async move {
+                fetch_usd_fx_series(&rates, &from_date, &to_date, &quote, &progress).await
+            })
         };
-        ensure_currency_history(&self.database, &symbol, &fetch_fx_series).await
+        ensure_currency_history(
+            &self.database,
+            &symbol,
+            &fetch_fx_series,
+            self.progress.clone(),
+        )
+        .await
     }
     /// List the currencies the Frankfurter catalogue offers for conversions,
     /// sorted by code. This is the catalogue the "add conversion" action of
@@ -345,6 +450,7 @@ impl PriceService {
 async fn fetch_btc_usd_close(
     timeseries: &Timeseries,
     date: &str,
+    progress: &ProgressReporter,
 ) -> Result<f64, PriceServiceError> {
     let query = AssetMetricsQuery {
         assets: vec!["btc".to_string()],
@@ -361,6 +467,7 @@ async fn fetch_btc_usd_close(
         },
         ..Default::default()
     };
+    progress.indeterminate();
     let response = timeseries.get_asset_metrics(query).await?;
     response
         .data
@@ -388,11 +495,14 @@ async fn fetch_btc_usd_daily(
     timeseries: &Timeseries,
     from_time: i64,
     to_time: i64,
+    progress: &ProgressReporter,
 ) -> Result<Vec<Price>, PriceServiceError> {
     let start_date = civil_time::format_date(from_time);
     let end_date = civil_time::format_date(to_time);
     let mut prices = Vec::new();
     let mut next_page_token = None;
+    let mut stage =
+        StageProgress::new(progress, Some(sync::count_daily_closes(from_time, to_time)));
     loop {
         let query = AssetMetricsQuery {
             assets: vec!["btc".to_string()],
@@ -410,8 +520,10 @@ async fn fetch_btc_usd_daily(
             },
             ..Default::default()
         };
+        stage.waiting();
         let response = timeseries.get_asset_metrics(query).await?;
         for row in &response.data {
+            stage.processed_one();
             let Some(close) = row.values.get("PriceUSD").and_then(json_number_f64) else {
                 continue;
             };
@@ -426,6 +538,7 @@ async fn fetch_btc_usd_daily(
             _ => break,
         }
     }
+    stage.rescale_to_processed();
     Ok(prices)
 }
 /// Fetch `ReferenceRateUSD` observations of `[from_time, to_time]` at
@@ -441,11 +554,18 @@ async fn fetch_btc_usd_reference(
     frequency: &str,
     from_time: i64,
     to_time: i64,
+    progress: &ProgressReporter,
 ) -> Result<Vec<(i64, f64)>, PriceServiceError> {
     let start_time = civil_time::format_iso_timestamp(from_time);
     let end_time = civil_time::format_iso_timestamp(to_time);
     let mut observations = Vec::new();
     let mut next_page_token = None;
+    let expected = match frequency {
+        "1m" => Some(sync::count_aligned_intervals(60, from_time, to_time)),
+        "1h" => Some(sync::count_aligned_intervals(3_600, from_time, to_time)),
+        _ => None,
+    };
+    let mut stage = StageProgress::new(progress, expected);
     loop {
         let query = AssetMetricsQuery {
             assets: vec!["btc".to_string()],
@@ -463,8 +583,10 @@ async fn fetch_btc_usd_reference(
             },
             ..Default::default()
         };
+        stage.waiting();
         let response = timeseries.get_asset_metrics(query).await?;
         for row in &response.data {
+            stage.processed_one();
             let Some(close) = row.values.get("ReferenceRateUSD").and_then(json_number_f64) else {
                 continue;
             };
@@ -479,6 +601,7 @@ async fn fetch_btc_usd_reference(
             _ => break,
         }
     }
+    stage.rescale_to_processed();
     Ok(observations)
 }
 /// Map one Coin Metrics asset-metric row to the stored daily close.
@@ -500,7 +623,9 @@ async fn fetch_usd_fx_rate(
     rates: &Rates,
     date: &str,
     quote: &str,
+    progress: &ProgressReporter,
 ) -> Result<f64, PriceServiceError> {
+    progress.indeterminate();
     let rate = rates.get_rate(USD_SYMBOL, quote, Some(date), &[]).await?;
     Ok(rate.rate)
 }
@@ -518,6 +643,7 @@ async fn fetch_usd_fx_series(
     from_date: &str,
     to_date: &str,
     quote: &str,
+    progress: &ProgressReporter,
 ) -> Result<Vec<(String, f64)>, PriceServiceError> {
     let from_date = fx_series_start_date(from_date);
     let query = RatesQuery {
@@ -527,6 +653,7 @@ async fn fetch_usd_fx_series(
         quotes: vec![quote.to_string()],
         ..Default::default()
     };
+    progress.indeterminate();
     let series = rates.get_rates(query).await?;
     Ok(series
         .into_iter()
@@ -547,16 +674,15 @@ mod resolution;
 mod sync;
 #[cfg(test)]
 mod tests;
-pub use conversion::{ensure_currency_history, sync_prices_bulk};
+pub(crate) use conversion::{ensure_currency_history, sync_prices_bulk};
 pub use listing::{
     delete_stored_prices, list_price_conversions, list_price_page, price_series,
     update_stored_price,
 };
 #[cfg(test)]
 pub use listing::{MAX_PAGE_SIZE, SERIES_MAX_POINTS};
-pub use resolution::{latest_price_at, resolve_price};
+pub(crate) use resolution::{latest_price_at, resolve_price};
+pub(crate) use sync::sync_prices_range;
 #[cfg(test)]
 pub use sync::PriceSyncPlan;
-pub use sync::{
-    plan_price_sync, sync_prices_range, BtcUsdCoverage, PriceSyncSources, ReferenceCoverage,
-};
+pub use sync::{plan_price_sync, BtcUsdCoverage, PriceSyncSources, ReferenceCoverage};

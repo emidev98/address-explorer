@@ -426,6 +426,7 @@ pub async fn dispatch(
             let symbol: String = arg(&payload, "symbol")?;
             encode(
                 application::prices::PriceService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .latest_price(&symbol)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -451,6 +452,7 @@ pub async fn dispatch(
             let granularity: domain::price::SyncGranularity = arg(&payload, "granularity")?;
             encode(
                 application::prices::PriceService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .sync_prices(&symbol, from_time, to_time, granularity)
                     .await
                     .map_err(|error| error.to_string())?,
@@ -460,6 +462,7 @@ pub async fn dispatch(
             let symbol: String = arg(&payload, "symbol")?;
             encode(
                 application::prices::PriceService::connect(database.clone())
+                    .with_progress(_progress.clone())
                     .ensure_currency_history(&symbol)
                     .await
                     .map_err(|error| error.to_string())?,

@@ -14,8 +14,10 @@ use dioxus::prelude::*;
 #[server]
 #[get("/api/prices/latest?symbol")]
 pub async fn latest_price_api(symbol: String) -> Result<Price, ServerFnError> {
-    remote_get!("/api/prices/latest", [], [symbol]);
+    remote_get!(__api_activity, "/api/prices/latest", [], [symbol]);
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     PriceService::connect(open_database()?)
+        .with_progress(progress)
         .latest_price(&symbol)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -52,12 +54,15 @@ pub async fn sync_prices_api(
     granularity: SyncGranularity,
 ) -> Result<PriceSyncSummary, ServerFnError> {
     remote_post!(
+        __api_activity,
         "/api/prices/sync",
         [],
         [],
         [symbol, from_time, to_time, granularity]
     );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     PriceService::connect(open_database()?)
+        .with_progress(progress)
         .sync_prices(&symbol, from_time, to_time, granularity)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
@@ -73,8 +78,16 @@ pub async fn sync_prices_api(
 pub async fn ensure_currency_history_api(
     symbol: String,
 ) -> Result<CurrencyHistorySummary, ServerFnError> {
-    remote_post!("/api/prices/ensure-currency-history", [], [], [symbol]);
+    remote_post!(
+        __api_activity,
+        "/api/prices/ensure-currency-history",
+        [],
+        [],
+        [symbol]
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
     PriceService::connect(open_database()?)
+        .with_progress(progress)
         .ensure_currency_history(&symbol)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
