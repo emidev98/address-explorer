@@ -700,15 +700,13 @@ style a native `<input type="date">`, or implement their own calendar markup.
   control height.
 - **Accessibility.** The field has a visible label, supporting text for the
   format or a validation error, and an inline error state. Supporting text is
-  hidden by default across the application and is opted into through General
-  Settings; the persisted `InterfaceSettings::show_date_range_support` value is
-  loaded once by the app root and shared through context. Hidden supporting
-  text stays available to assistive technology, and the field keeps its
-  `aria-invalid` state. The dialog exposes grid and columnheader roles, full
-  `"Monday, January 5, 2026"` day labels, `aria-selected`, `aria-current`, and
-  `aria-disabled`. Arrow keys, Home/End, Page Up/Down, Shift+Page Up/Down,
-  Enter/Space, Escape, and Shift+M/Y are supported. Focus returns to the input
-  after closing, and range changes are announced through a polite live region.
+  visually hidden across the application but stays available to assistive
+  technology, and the field keeps its `aria-invalid` state. The dialog exposes
+  grid and columnheader roles, full `"Monday, January 5, 2026"` day labels,
+  `aria-selected`, `aria-current`, and `aria-disabled`. Arrow keys, Home/End,
+  Page Up/Down, Shift+Page Up/Down, Enter/Space, Escape, and Shift+M/Y are
+  supported. Focus returns to the input after closing, and range changes are
+  announced through a polite live region.
 - **Tests.** Pure parsing, bounds, ordering, open-ended states, selection
   transitions, calendar math, and preset periods live in
   `src/domain/date_selection.rs`, `src/domain/calendar.rs`, and
