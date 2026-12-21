@@ -914,8 +914,8 @@ The exchange ledger is independent from the on-chain transaction store.
   amount/date.
 - **Scoring.** Candidate likeliness is a rounded `0..=1` value built from
   amount, timestamp, flow, and counterparty evidence. The weights, tolerances,
-  and minimum match score are persisted through **Settings → On-chain
-  Linking**; exact hash matches bypass scoring and every gate. The minimum is
+  and minimum match score are edited in the **On-chain Linking** dialog on the
+  Exchanges screen; exact hash matches bypass scoring and every gate. The minimum is
   `0..=1` and defaults to `0.9`. Price deviations above `10 %` and fee ratios
   outside `0.25..=4.0` reject; missing price or fee is neutral. Pending and
   CoinJoin candidates need `0.05` above the minimum, clamped at `1.0`. Weights
