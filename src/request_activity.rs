@@ -251,9 +251,19 @@ fn with_state<T>(f: impl FnOnce(&mut ActivityState) -> T) -> T {
 #[derive(Debug)]
 pub(crate) struct RequestActivityGuard {
     id: u64,
+    #[cfg(feature = "server")]
+    progress_id: Option<String>,
 }
 
 impl RequestActivityGuard {
+    fn new(id: u64) -> Self {
+        Self {
+            id,
+            #[cfg(feature = "server")]
+            progress_id: None,
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) fn id(&self) -> u64 {
         self.id
@@ -264,6 +274,10 @@ impl Drop for RequestActivityGuard {
     fn drop(&mut self) {
         let now = now_ms();
         with_state(|state| state.finish(self.id, now));
+        #[cfg(feature = "server")]
+        if let Some(progress_id) = &self.progress_id {
+            crate::api::progress::finish(progress_id);
+        }
     }
 }
 
@@ -283,7 +297,7 @@ pub(crate) fn begin_worker(endpoint: &str) -> Option<RequestActivityGuard> {
         return None;
     }
     let id = with_state(|state| state.start());
-    Some(RequestActivityGuard { id })
+    Some(RequestActivityGuard::new(id))
 }
 
 #[cfg(any(
@@ -295,25 +309,37 @@ pub(crate) fn begin_remote(method: &str, path: &str) -> Option<RequestActivityGu
         return None;
     }
     let id = with_state(|state| state.start());
-    Some(RequestActivityGuard { id })
+    Some(RequestActivityGuard::new(id))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 pub(crate) fn begin_local(method: &str, path: &str) -> Option<RequestActivityGuard> {
     if !should_track_remote(method, path) {
         return None;
     }
     let id = with_state(|state| state.start());
-    Some(RequestActivityGuard { id })
+    let mut guard = RequestActivityGuard::new(id);
+    if let Some(progress_id) = crate::api::progress::current_progress_id() {
+        crate::api::progress::register(&progress_id);
+        guard.progress_id = Some(progress_id);
+    }
+    Some(guard)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "server", not(target_arch = "wasm32")))]
 #[allow(dead_code)]
 pub(crate) fn guard_reporter(guard: &Option<RequestActivityGuard>) -> ProgressReporter {
-    let Some(id) = guard.as_ref().map(RequestActivityGuard::id) else {
+    let Some(request_guard) = guard.as_ref() else {
         return ProgressReporter::none();
     };
-    ProgressReporter::new(move |update| update_request(id, update))
+    let id = request_guard.id;
+    let progress_id = request_guard.progress_id.clone();
+    ProgressReporter::new(move |update| {
+        update_request(id, update);
+        if let Some(progress_id) = &progress_id {
+            crate::api::progress::update(progress_id, update);
+        }
+    })
 }
 
 #[cfg(test)]
