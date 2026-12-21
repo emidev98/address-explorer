@@ -89,10 +89,6 @@ impl AddressesChartView {
 /// Presentation preferences shared by the application shell.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterfaceSettings {
-    /// Show the format hint and validation message below date-range fields
-    /// across the application. Hidden by default so compact filter layouts
-    /// stay uncluttered.
-    pub show_date_range_support: bool,
     /// Primary-navigation placement on tablet and wider screens.
     #[serde(default)]
     pub navigation_position: NavigationPosition,
@@ -112,7 +108,6 @@ fn default_confirm_destructive_actions() -> bool {
 impl Default for InterfaceSettings {
     fn default() -> Self {
         Self {
-            show_date_range_support: false,
             navigation_position: NavigationPosition::Auto,
             side_nav_collapsed: false,
             addresses_chart_view: AddressesChartView::Holdings,
@@ -124,9 +119,8 @@ impl Default for InterfaceSettings {
 mod tests {
     use super::*;
     #[test]
-    fn defaults_are_hidden_support_auto_navigation_and_expanded_side_panel() {
+    fn defaults_are_auto_navigation_expanded_side_panel_and_holdings() {
         let settings = InterfaceSettings::default();
-        assert!(!settings.show_date_range_support);
         assert_eq!(settings.navigation_position, NavigationPosition::Auto);
         assert!(!settings.side_nav_collapsed);
         assert_eq!(settings.addresses_chart_view, AddressesChartView::Holdings);
@@ -178,7 +172,6 @@ mod tests {
     fn missing_serialized_navigation_position_defaults_to_auto() {
         let settings: InterfaceSettings =
             serde_json::from_str(r#"{"show_date_range_support":true}"#).unwrap();
-        assert!(settings.show_date_range_support);
         assert_eq!(settings.navigation_position, NavigationPosition::Auto);
         assert!(!settings.side_nav_collapsed);
         assert!(settings.confirm_destructive_actions);

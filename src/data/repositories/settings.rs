@@ -14,16 +14,11 @@ const MODE_KEY: &str = "mode";
 const DEFAULT_FIAT_CURRENCY_KEY: &str = "default_fiat_currency";
 const CONFIRM_DESTRUCTIVE_KEY: &str = "confirm_destructive_actions";
 const ON_CHAIN_SCORING_KEY: &str = "on_chain_link_scoring";
-const SHOW_DATE_RANGE_SUPPORT_KEY: &str = "show_date_range_support";
 const NAVIGATION_POSITION_KEY: &str = "navigation_position";
 const SIDE_NAV_COLLAPSED_KEY: &str = "side_nav_collapsed";
 const ADDRESSES_CHART_VIEW_KEY: &str = "addresses_chart_view";
 const ENCRYPTION_IDLE_TIMEOUT_KEY: &str = "encryption_idle_timeout";
 const SECURITY_SETTINGS_KEY: &str = "security_settings";
-/// Key used by the earlier Flow-only helper preference. It is read as a
-/// fallback so an existing preference survives the generic rename; saves
-/// always write [`SHOW_DATE_RANGE_SUPPORT_KEY`].
-const LEGACY_SHOW_FLOW_DATE_RANGE_HELPER_KEY: &str = "show_flow_date_range_helper";
 /// Load the stored theme, falling back to defaults for missing or
 /// unrecognized values.
 pub fn load(database: &Database) -> Result<ThemePreference, DatabaseError> {
@@ -91,15 +86,9 @@ pub fn save_on_chain_link_scoring(
     Ok(settings)
 }
 /// Load interface preferences, falling back to their defaults for missing or
-/// malformed values (supporting text hidden, automatic navigation).
+/// malformed values.
 pub fn load_interface_settings(database: &Database) -> Result<InterfaceSettings, DatabaseError> {
     let connection = database.connection()?;
-    let show_date_range_support = match read_setting(&connection, SHOW_DATE_RANGE_SUPPORT_KEY)? {
-        Some(value) => value.parse::<bool>().ok().unwrap_or(false),
-        None => read_setting(&connection, LEGACY_SHOW_FLOW_DATE_RANGE_HELPER_KEY)?
-            .and_then(|value| value.parse::<bool>().ok())
-            .unwrap_or(false),
-    };
     let navigation_position = read_setting(&connection, NAVIGATION_POSITION_KEY)?
         .and_then(|value| NavigationPosition::from_value(&value))
         .unwrap_or_default();
@@ -113,24 +102,11 @@ pub fn load_interface_settings(database: &Database) -> Result<InterfaceSettings,
         .and_then(|value| value.parse::<bool>().ok())
         .unwrap_or(true);
     Ok(InterfaceSettings {
-        show_date_range_support,
         navigation_position,
         side_nav_collapsed,
         addresses_chart_view,
         confirm_destructive_actions,
     })
-}
-/// Persist the date-range support-text visibility.
-pub fn save_show_date_range_support(
-    database: &Database,
-    enabled: bool,
-) -> Result<(), DatabaseError> {
-    let connection = database.connection()?;
-    write_setting(
-        &connection,
-        SHOW_DATE_RANGE_SUPPORT_KEY,
-        if enabled { "true" } else { "false" },
-    )
 }
 /// Persist the primary-navigation placement.
 pub fn save_navigation_position(
@@ -379,25 +355,13 @@ mod tests {
         );
     }
     #[test]
-    fn interface_settings_default_to_hidden_and_round_trip() {
+    fn interface_settings_default_to_auto_navigation_and_holdings() {
         let database = Database::open_in_memory().unwrap();
         let defaults = load_interface_settings(&database).unwrap();
-        assert!(!defaults.show_date_range_support);
         assert_eq!(defaults.navigation_position, NavigationPosition::Auto);
         assert!(!defaults.side_nav_collapsed);
         assert_eq!(defaults.addresses_chart_view, AddressesChartView::Holdings);
-        save_show_date_range_support(&database, true).unwrap();
-        assert!(
-            load_interface_settings(&database)
-                .unwrap()
-                .show_date_range_support
-        );
-        save_show_date_range_support(&database, false).unwrap();
-        assert!(
-            !load_interface_settings(&database)
-                .unwrap()
-                .show_date_range_support
-        );
+        assert!(defaults.confirm_destructive_actions);
     }
     #[test]
     fn navigation_position_round_trips_and_rejects_unknown_values() {
@@ -505,46 +469,30 @@ mod tests {
         );
     }
     #[test]
-    fn legacy_flow_helper_setting_is_read_when_generic_setting_is_missing() {
-        let database = Database::open_in_memory().unwrap();
+    fn obsolete_date_range_support_rows_are_ignored_and_preserved() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
         database
             .connection()
-            .unwrap()
-            .execute(
+            .unwrap() // allow-unwrap: test setup.
+            .execute_batch(
                 "INSERT INTO setting (key, value)
-                 VALUES ('show_flow_date_range_helper', 'true')",
-                [],
+                 VALUES ('show_date_range_support', 'true'),
+                        ('show_flow_date_range_helper', 'true')",
             )
-            .unwrap();
-        assert!(
-            load_interface_settings(&database)
-                .unwrap()
-                .show_date_range_support
-        );
-        save_show_date_range_support(&database, false).unwrap();
-        assert!(
-            !load_interface_settings(&database)
-                .unwrap()
-                .show_date_range_support
-        );
-    }
-    #[test]
-    fn invalid_interface_setting_falls_back_to_hidden() {
-        let database = Database::open_in_memory().unwrap();
-        database
+            .unwrap(); // allow-unwrap: test setup.
+        let settings = load_interface_settings(&database).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(settings.navigation_position, NavigationPosition::Auto);
+        let stored: i64 = database
             .connection()
-            .unwrap()
-            .execute(
-                "INSERT INTO setting (key, value)
-                 VALUES ('show_date_range_support', 'not-a-bool')",
+            .unwrap() // allow-unwrap: test setup.
+            .query_row(
+                "SELECT COUNT(*) FROM setting
+                 WHERE key IN ('show_date_range_support', 'show_flow_date_range_helper')",
                 [],
+                |row| row.get(0),
             )
-            .unwrap();
-        assert!(
-            !load_interface_settings(&database)
-                .unwrap()
-                .show_date_range_support
-        );
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(stored, 2);
     }
     #[test]
     fn removed_stored_values_fall_back_to_defaults() {

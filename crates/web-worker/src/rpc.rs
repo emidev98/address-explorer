@@ -548,13 +548,6 @@ pub async fn dispatch(
             application::settings::load_interface_settings(database)
                 .map_err(|error| error.to_string())?,
         ),
-        "settings.save_show_date_range_support" => {
-            let enabled: bool = arg(&payload, "enabled")?;
-            encode(
-                application::settings::save_show_date_range_support(database, enabled)
-                    .map_err(|error| error.to_string())?,
-            )
-        }
         "settings.save_navigation_position" => {
             let position: domain::interface_settings::NavigationPosition =
                 arg(&payload, "position")?;

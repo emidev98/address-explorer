@@ -78,7 +78,6 @@ pub(crate) const ENDPOINTS: &[(&str, bool)] = &[
     ("settings.save_navigation_position", true),
     ("settings.save_on_chain_link_scoring", true),
     ("settings.save_security", true),
-    ("settings.save_show_date_range_support", true),
     ("settings.save_side_nav_collapsed", true),
     ("settings.save_theme", true),
     ("transactions.sync_address", true),
