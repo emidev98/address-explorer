@@ -16,14 +16,15 @@ use crate::domain::csv::CsvError;
 use crate::domain::exchange::{
     csv::{self, ParsedExchangeTx},
     matching::{self, MatchContext, OnChainClaims, OnChainLinkCandidate},
-    ExchangeAccount, ExchangeAccountDetail, ExchangeAccountList, ExchangeAccountTableQuery,
-    ExchangeDuplicateChoice, ExchangeDuplicateInfo, ExchangeGapIndexFailure,
-    ExchangeGapIndexSource, ExchangeGapIndexSummary, ExchangeKpiMetric, ExchangeKpiTransaction,
-    ExchangeKpis, ExchangeLinkOutcome, ExchangeReconcileBatchSummary, ExchangeReconcileFailure,
-    ExchangeTransaction, ExchangeTransactionDraft, ExchangeTransactionSaveOutcome,
-    ExchangeTransactionSaveRequest, ExchangeTransactionTableQuery, ExchangeTxType,
-    ImportDataMapping, ImportDataPreview, ImportDataPreviewRow, ImportDataSummary, MatchState,
-    OnChainLink, OnChainLinkCandidateView, OnChainLinkScoringSettings, OnChainLinkSource,
+    ExchangeAccount, ExchangeAccountBulkTarget, ExchangeAccountDetail, ExchangeAccountList,
+    ExchangeAccountTableQuery, ExchangeDuplicateChoice, ExchangeDuplicateInfo,
+    ExchangeGapIndexFailure, ExchangeGapIndexSource, ExchangeGapIndexSummary, ExchangeKpiMetric,
+    ExchangeKpiTransaction, ExchangeKpis, ExchangeLinkOutcome, ExchangeReconcileBatchSummary,
+    ExchangeReconcileFailure, ExchangeTransaction, ExchangeTransactionBulkTarget,
+    ExchangeTransactionDraft, ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest,
+    ExchangeTransactionTableQuery, ExchangeTxType, ImportDataMapping, ImportDataPreview,
+    ImportDataPreviewRow, ImportDataSummary, MatchState, OnChainLink, OnChainLinkCandidateView,
+    OnChainLinkScoringSettings, OnChainLinkSource,
 };
 use crate::domain::price::{fiat_to_sats, sats_to_fiat, USD_SYMBOL};
 use crate::domain::table::{SortDirection, TablePage};
@@ -31,8 +32,6 @@ use std::collections::{BTreeMap, HashMap};
 const MAX_CSV_BYTES: usize = 25 * 1024 * 1024;
 const MAX_CSV_ROWS: usize = 200_000;
 const MAX_PAGE_SIZE: u32 = 500;
-/// Largest number of rows one bulk action may address.
-const MAX_BULK_IDS: usize = 100;
 /// Provider addresses visited by one gap index run at most.
 const MAX_LINK_GAP_PROVIDER_ADDRESSES: usize = 20;
 #[derive(Debug, thiserror::Error)]
@@ -167,9 +166,19 @@ impl ExchangeService {
     }
     /// Delete several exchange accounts atomically; their ledger rows
     /// cascade and the affected provider balances are refreshed once.
-    pub fn delete_accounts(&self, ids: &[i64]) -> Result<usize, ExchangeServiceError> {
-        let ids = normalize_bulk_ids(ids, "exchange")?;
-        Ok(exchange_repository::delete_accounts(&self.database, &ids)?)
+    pub fn delete_accounts(
+        &self,
+        target: &ExchangeAccountBulkTarget,
+    ) -> Result<usize, ExchangeServiceError> {
+        match target {
+            ExchangeAccountBulkTarget::Selection { ids } => {
+                let ids = normalize_bulk_ids(ids, "exchange")?;
+                Ok(exchange_repository::delete_accounts(&self.database, &ids)?)
+            }
+            ExchangeAccountBulkTarget::All => {
+                Ok(exchange_repository::delete_listed_accounts(&self.database)?)
+            }
+        }
     }
     pub async fn preview_import_data(
         &self,
@@ -508,18 +517,25 @@ impl ExchangeService {
             .await;
         Ok(ExchangeTransactionSaveOutcome::Saved(Box::new(saved)))
     }
-    /// Delete several ledger transactions of one account atomically.
+    /// Delete ledger transactions of one account atomically.
     pub fn delete_transactions(
         &self,
         exchange_id: i64,
-        ids: &[i64],
+        target: &ExchangeTransactionBulkTarget,
     ) -> Result<usize, ExchangeServiceError> {
-        let ids = normalize_bulk_ids(ids, "transaction")?;
-        Ok(exchange_repository::delete_transactions(
-            &self.database,
-            exchange_id,
-            &ids,
-        )?)
+        match target {
+            ExchangeTransactionBulkTarget::Selection { ids } => {
+                let ids = normalize_bulk_ids(ids, "transaction")?;
+                Ok(exchange_repository::delete_transactions(
+                    &self.database,
+                    exchange_id,
+                    &ids,
+                )?)
+            }
+            ExchangeTransactionBulkTarget::All => Ok(
+                exchange_repository::delete_transactions_for_account(&self.database, exchange_id)?,
+            ),
+        }
     }
     pub async fn get_transaction(
         &self,
@@ -548,9 +564,14 @@ impl ExchangeService {
     /// reported for that account and the remaining accounts still run.
     pub fn reconcile_many(
         &self,
-        ids: &[i64],
+        target: &ExchangeAccountBulkTarget,
     ) -> Result<ExchangeReconcileBatchSummary, ExchangeServiceError> {
-        let ids = normalize_bulk_ids(ids, "exchange")?;
+        let ids = match target {
+            ExchangeAccountBulkTarget::Selection { ids } => normalize_bulk_ids(ids, "exchange")?,
+            ExchangeAccountBulkTarget::All => {
+                exchange_repository::list_listed_account_ids(&self.database)?
+            }
+        };
         let scoring = settings_repository::load_on_chain_link_scoring(&self.database)?;
         let scoring = scoring.normalized();
         let mut summary = ExchangeReconcileBatchSummary::default();
@@ -993,11 +1014,6 @@ fn normalize_bulk_ids(ids: &[i64], noun: &str) -> Result<Vec<i64>, ExchangeServi
     if ids.is_empty() {
         return Err(ExchangeServiceError::Validation(format!(
             "Select at least one {noun}."
-        )));
-    }
-    if ids.len() > MAX_BULK_IDS {
-        return Err(ExchangeServiceError::Validation(format!(
-            "Select at most {MAX_BULK_IDS} rows at once."
         )));
     }
     Ok(ids)
@@ -1557,8 +1573,15 @@ mod tests {
     #[test]
     fn deleting_an_empty_batch_is_rejected() {
         let service = ExchangeService::connect(Database::open_in_memory().unwrap());
-        assert!(service.delete_accounts(&[]).is_err());
-        assert!(service.delete_transactions(1, &[]).is_err());
+        assert!(service
+            .delete_accounts(&ExchangeAccountBulkTarget::Selection { ids: Vec::new() })
+            .is_err());
+        assert!(service
+            .delete_transactions(
+                1,
+                &ExchangeTransactionBulkTarget::Selection { ids: Vec::new() },
+            )
+            .is_err());
     }
     #[test]
     fn kpis_split_btc_movements_and_value_all_fees_in_the_default_currency() {
@@ -1782,7 +1805,9 @@ mod tests {
         save_withdrawal(&service, first.id, TEST_BLOCK_TIME);
         save_withdrawal(&service, second.id, TEST_BLOCK_TIME);
         let summary = service
-            .reconcile_many(&[first.id, second.id, first.id, 999_999])
+            .reconcile_many(&ExchangeAccountBulkTarget::Selection {
+                ids: vec![first.id, second.id, first.id, 999_999],
+            })
             .unwrap();
         assert_eq!(summary.reconciled, 2);
         assert_eq!(summary.failed.len(), 1);
@@ -1798,9 +1823,56 @@ mod tests {
         }
     }
     #[test]
+    fn bulk_all_targets_listed_accounts_and_account_transactions() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let service = ExchangeService::connect(database);
+        let listed = service.create_account("Listed", None).unwrap(); // allow-unwrap: test setup.
+        let unlisted = service.create_account("Unlisted", None).unwrap(); // allow-unwrap: test setup.
+        save_withdrawal(&service, listed.id, TEST_BLOCK_TIME);
+        let deleted = service
+            .delete_accounts(&ExchangeAccountBulkTarget::All)
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(deleted, 1);
+        assert!(
+            exchange_repository::get_account(&service.database, listed.id)
+                .unwrap() // allow-unwrap: test setup.
+                .is_none()
+        );
+        assert!(
+            exchange_repository::get_account(&service.database, unlisted.id)
+                .unwrap() // allow-unwrap: test setup.
+                .is_some()
+        );
+
+        let account = service.create_account("Transactions", None).unwrap(); // allow-unwrap: test setup.
+        save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        save_withdrawal(&service, account.id, TEST_BLOCK_TIME + 1);
+        let deleted = service
+            .delete_transactions(account.id, &ExchangeTransactionBulkTarget::All)
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(deleted, 2);
+        assert!(
+            exchange_repository::list_account_transactions(&service.database, account.id)
+                .unwrap() // allow-unwrap: test setup.
+                .is_empty()
+        );
+    }
+    #[test]
+    fn selection_batches_over_one_hundred_ids_are_not_rejected() {
+        let service = ExchangeService::connect(Database::open_in_memory().unwrap()); // allow-unwrap: test setup.
+        let deleted = service
+            .delete_accounts(&ExchangeAccountBulkTarget::Selection {
+                ids: (1..=101).collect(),
+            })
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(deleted, 0);
+    }
+    #[test]
     fn reconcile_many_rejects_an_empty_selection() {
         let service = ExchangeService::connect(Database::open_in_memory().unwrap());
-        assert!(service.reconcile_many(&[]).is_err());
+        assert!(service
+            .reconcile_many(&ExchangeAccountBulkTarget::Selection { ids: Vec::new() })
+            .is_err());
     }
     #[test]
     fn reconcile_preserves_an_unchanged_link_timestamp() {

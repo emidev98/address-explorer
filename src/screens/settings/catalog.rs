@@ -15,8 +15,8 @@ use crate::components::{
 };
 use crate::domain::address::AddressImportResult;
 use crate::domain::catalog::{
-    CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogKind, CatalogType,
-    CatalogTypePage,
+    CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogKind,
+    CatalogType, CatalogTypePage,
 };
 use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
@@ -35,7 +35,7 @@ pub fn SettingsExchangeTypes() -> Element {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DeleteRequest {
     title: String,
-    ids: Vec<i64>,
+    target: CatalogBulkTarget,
     preview: CatalogDeletePreview,
     bulk: bool,
 }
@@ -105,7 +105,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
     let selected_snapshot = selection.snapshot();
     let selected_count = selection.len();
     let delete_action_label = if selected_count == 0 {
-        format!("Select {} to delete", kind.plural_label())
+        format!("Delete all {}", kind.plural_label())
     } else {
         format!(
             "Delete {selected_count} {}",
@@ -121,7 +121,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
         if let Some(request) = delete_request() {
             perform_delete(
                 kind,
-                request.ids,
+                request.target,
                 request.bulk,
                 toast,
                 list,
@@ -153,22 +153,28 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                             button {
                                 r#type: "button",
                                 class: "md3-icon-button md3-icon-button-danger",
-                                disabled: selection.is_empty(),
                                 title: "{delete_action_label}",
                                 aria_label: "{delete_action_label}",
                                 onclick: move |_| {
                                     let ids = selection.selected_ids();
-                                    if ids.is_empty() {
-                                        return;
-                                    }
-                                    let count = ids.len();
-                                    let title = format!(
-                                        "Delete {count} selected {}",
-                                        if count == 1 { kind.singular_label() } else { kind.plural_label() },
-                                    );
+                                    let (target, title) = if ids.is_empty() {
+                                        (
+                                            CatalogBulkTarget::All,
+                                            format!("Delete all {}", kind.plural_label()),
+                                        )
+                                    } else {
+                                        let count = ids.len();
+                                        (
+                                            CatalogBulkTarget::Selection { ids },
+                                            format!(
+                                                "Delete {count} selected {}",
+                                                if count == 1 { kind.singular_label() } else { kind.plural_label() },
+                                            ),
+                                        )
+                                    };
                                     start_delete(
                                         kind,
-                                        ids,
+                                        target,
                                         true,
                                         title,
                                         confirm_destructive,
@@ -318,10 +324,12 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                                         title: "{title}",
                                                         aria_label: "{title}",
                                                         onclick: move |_| {
-                                                            let ids = vec![row_id];
+                                                            let target = CatalogBulkTarget::Selection {
+                                                                ids: vec![row_id],
+                                                            };
                                                             start_delete(
                                                                 kind,
-                                                                ids,
+                                                                target,
                                                                 false,
                                                                 title.clone(),
                                                                 confirm_destructive,
@@ -519,7 +527,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
 #[allow(clippy::too_many_arguments)]
 fn start_delete(
     kind: CatalogKind,
-    ids: Vec<i64>,
+    target: CatalogBulkTarget,
     bulk: bool,
     title: String,
     confirm_destructive: bool,
@@ -531,19 +539,19 @@ fn start_delete(
     deleting: Signal<bool>,
 ) {
     spawn(async move {
-        match catalog_types_delete_preview_api(kind.as_str().to_string(), ids.clone()).await {
+        match catalog_types_delete_preview_api(kind.as_str().to_string(), target.clone()).await {
             Ok(preview) => {
                 if preview.has_related_rows() || confirm_destructive {
                     delete_request.set(Some(DeleteRequest {
                         title,
-                        ids,
+                        target,
                         preview,
                         bulk,
                     }));
                 } else {
                     perform_delete(
                         kind,
-                        ids,
+                        target,
                         bulk,
                         toast,
                         list,
@@ -561,7 +569,7 @@ fn start_delete(
 #[allow(clippy::too_many_arguments)]
 fn perform_delete(
     kind: CatalogKind,
-    ids: Vec<i64>,
+    target: CatalogBulkTarget,
     bulk: bool,
     mut toast: Toast,
     mut list: Resource<Result<CatalogTypePage, String>>,
@@ -572,18 +580,23 @@ fn perform_delete(
 ) {
     deleting.set(true);
     spawn(async move {
-        match delete_catalog_types_api(kind.as_str().to_string(), ids.clone(), true).await {
+        let target_ids = match &target {
+            CatalogBulkTarget::Selection { ids } => ids.clone(),
+            CatalogBulkTarget::All => Vec::new(),
+        };
+        let target_for_retry = target.clone();
+        match delete_catalog_types_api(kind.as_str().to_string(), target, true).await {
             Ok(CatalogDeleteOutcome::Deleted(summary)) => {
                 toast.success(catalog_delete_summary_message(kind, &summary));
                 delete_request.set(None);
-                selection.finish_delete(true, bulk, &ids);
+                selection.finish_delete(true, bulk, &target_ids);
                 list.restart();
                 categories.restart();
             }
             Ok(CatalogDeleteOutcome::ConfirmationRequired(preview)) => {
                 delete_request.set(Some(DeleteRequest {
                     title: "Confirm deletion".to_string(),
-                    ids,
+                    target: target_for_retry,
                     preview: *preview,
                     bulk,
                 }));

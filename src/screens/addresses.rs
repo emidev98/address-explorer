@@ -15,8 +15,8 @@ use crate::components::{
     UnrealizedKpi,
 };
 use crate::domain::address::{
-    AddressActivityDetail, AddressImportResult, AddressOverview, AddressOverviewItem,
-    AddressOverviewQuery, AddressScope, AddressScopeFilter, StoredAddress,
+    AddressActivityDetail, AddressBulkTarget, AddressImportResult, AddressOverview,
+    AddressOverviewItem, AddressOverviewQuery, AddressScope, AddressScopeFilter, StoredAddress,
 };
 use crate::domain::civil_time::{
     format_datetime, format_day_month_datetime, now_epoch_seconds, start_of_day,
@@ -34,8 +34,24 @@ struct SyncState {
     loading: bool,
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum AddressDeleteTarget {
+    Selection(Vec<String>),
+    All {
+        scope: AddressScopeFilter,
+        count: u64,
+    },
+}
+impl AddressDeleteTarget {
+    fn into_bulk_target(self) -> AddressBulkTarget {
+        match self {
+            Self::Selection(addresses) => AddressBulkTarget::Selection { addresses },
+            Self::All { scope, .. } => AddressBulkTarget::All { scope },
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingAddressDelete {
-    addresses: Vec<String>,
+    target: AddressDeleteTarget,
     bulk: bool,
 }
 /// Addresses screen: KPIs, the holdings distribution treemap, and the
@@ -207,7 +223,7 @@ pub fn Addresses() -> Element {
     };
     let sync_busy = bulk_sync_loading() || selected_syncing;
     let bulk_sync_action_label = if selected_count == 0 {
-        "Select addresses to sync transactions".to_string()
+        "Sync all addresses".to_string()
     } else {
         format!(
             "Sync transactions for {selected_count} {}",
@@ -219,7 +235,7 @@ pub fn Addresses() -> Element {
         )
     };
     let delete_action_label = if selected_count == 0 {
-        "Select addresses to delete".to_string()
+        "Delete all addresses".to_string()
     } else {
         format!(
             "Delete {selected_count} {}",
@@ -251,12 +267,19 @@ pub fn Addresses() -> Element {
                                         button {
                                             r#type: "button",
                                             class: "md3-icon-button",
-                                            disabled: selection
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .is_empty() || sync_busy,
+                                            disabled: sync_busy,
                                             title: "{bulk_sync_action_label}",
                                             aria_label: "{bulk_sync_action_label}",
                                             onclick: move |_| {
-                                                let addresses = selection.selected_ids();
+                                                let target = if selection.is_empty() {
+                                                    AddressBulkTarget::All {
+                                                        scope: scope_filter(),
+                                                    }
+                                                } else {
+                                                    AddressBulkTarget::Selection {
+                                                        addresses: selection.selected_ids(),
+                                                    }
+                                                };
                                                 start_bulk_transaction_sync(
                                                     sync_states,
                                                     bulk_sync_loading,
@@ -264,7 +287,7 @@ pub fn Addresses() -> Element {
                                                     overview,
                                                     cost_basis,
                                                     selection,
-                                                    addresses,
+                                                    target,
                                                 );
                                             },
                                             if bulk_sync_loading() {
@@ -279,12 +302,20 @@ pub fn Addresses() -> Element {
                                         button {
                                             r#type: "button",
                                             class: "md3-icon-button md3-icon-button-danger",
-                                            disabled: selection.is_empty()
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    || sync_busy,
+                                            disabled: sync_busy,
                                             title: "{delete_action_label}",
                                             aria_label: "{delete_action_label}",
                                             onclick: move |_| {
-                                                let addresses = selection.selected_ids();
+                                                let target = if selection.is_empty() {
+                                                    AddressDeleteTarget::All {
+                                                        scope: scope_filter(),
+                                                        count: table_total,
+                                                    }
+                                                } else {
+                                                    AddressDeleteTarget::Selection(
+                                                        selection.selected_ids(),
+                                                    )
+                                                };
                                                 start_address_delete(
                                                     toast,
                                                     addresses_to_remove,
@@ -292,7 +323,7 @@ pub fn Addresses() -> Element {
                                                     cost_basis,
                                                     selection,
                                                     confirm_destructive,
-                                                    addresses,
+                                                    target,
                                                     true,
                                                 );
                                             },
@@ -494,7 +525,9 @@ pub fn Addresses() -> Element {
                                                                     cost_basis,
                                                                     selection,
                                                                     confirm_destructive,
-                                                                    vec![delete_address.clone()],
+                                                                    AddressDeleteTarget::Selection(vec![
+                                                                        delete_address.clone(),
+                                                                    ]),
                                                                     false,
                                                                 );
                                                             },
@@ -835,21 +868,32 @@ pub fn Addresses() -> Element {
             }
             if let Some(pending) = addresses_to_remove() {
                 {
-                    let title = if pending.addresses.len() == 1 {
-                        "Remove address".to_string()
-                    } else {
-                        "Remove addresses".to_string()
-                    };
-                    let message = if pending.addresses.len() == 1 {
-                        format!(
-                            "Are you sure you want to remove {}?",
-                            format_address(&pending.addresses[0]),
-                        )
-                    } else {
-                        format!(
-                            "Remove {} selected addresses? Their stored transactions will also be removed. This cannot be undone.",
-                            pending.addresses.len(),
-                        )
+                    let target = pending.target;
+                    let (title, message) = match &target {
+                        AddressDeleteTarget::Selection(addresses) if addresses.len() == 1 => (
+                            "Remove address".to_string(),
+                            format!(
+                                "Are you sure you want to remove {}?",
+                                format_address(&addresses[0]),
+                            ),
+                        ),
+                        AddressDeleteTarget::Selection(addresses) => (
+                            "Remove addresses".to_string(),
+                            format!(
+                                "Remove {} selected addresses? Their stored transactions will also be removed. This cannot be undone.",
+                                addresses.len(),
+                            ),
+                        ),
+                        AddressDeleteTarget::All { count, .. } if *count == 1 => (
+                            "Remove address".to_string(),
+                            "Remove the address matching the current scope? Its stored transactions will also be removed. This cannot be undone.".to_string(),
+                        ),
+                        AddressDeleteTarget::All { count, .. } => (
+                            "Remove addresses".to_string(),
+                            format!(
+                                "Remove all {count} addresses matching the current scope? Their stored transactions will also be removed. This cannot be undone.",
+                            ),
+                        ),
                     };
                     rsx! {
                         ConfirmDialog {
@@ -867,7 +911,7 @@ pub fn Addresses() -> Element {
                                         addresses_to_remove,
                                         overview,
                                         cost_basis,
-                                        pending.addresses,
+                                        pending.target,
                                         pending.bulk,
                                     );
                                 }
@@ -930,14 +974,16 @@ fn start_address_delete(
     cost_basis: Resource<Result<AddressCostBasis, String>>,
     selection: TableSelection<String>,
     confirm_destructive: bool,
-    addresses: Vec<String>,
+    target: AddressDeleteTarget,
     bulk: bool,
 ) {
-    if addresses.is_empty() {
+    let empty =
+        matches!(&target, AddressDeleteTarget::Selection(addresses) if addresses.is_empty());
+    if empty {
         return;
     }
     if confirm_destructive {
-        addresses_to_remove.set(Some(PendingAddressDelete { addresses, bulk }));
+        addresses_to_remove.set(Some(PendingAddressDelete { target, bulk }));
     } else {
         remove_addresses(
             toast,
@@ -945,7 +991,7 @@ fn start_address_delete(
             addresses_to_remove,
             overview,
             cost_basis,
-            addresses,
+            target,
             bulk,
         );
     }
@@ -960,19 +1006,23 @@ fn remove_addresses(
     mut addresses_to_remove: Signal<Option<PendingAddressDelete>>,
     mut overview: Resource<Result<AddressOverview, String>>,
     mut cost_basis: Resource<Result<AddressCostBasis, String>>,
-    addresses: Vec<String>,
+    target: AddressDeleteTarget,
     bulk: bool,
 ) {
-    let count = addresses.len();
+    let selected_addresses = match &target {
+        AddressDeleteTarget::Selection(addresses) => addresses.clone(),
+        AddressDeleteTarget::All { .. } => Vec::new(),
+    };
+    let count = selected_addresses.len();
     spawn(async move {
-        let result = delete_addresses_api(addresses.clone()).await;
+        let result = delete_addresses_api(target.into_bulk_target()).await;
         let succeeded = result.is_ok();
         match result {
             Ok(0) => toast.error("No addresses were found to remove."),
-            Ok(_) if addresses.len() == 1 => {
+            Ok(_) if count == 1 => {
                 toast.success(format!(
                     "Address {} removed successfully!",
-                    format_address(&addresses[0]),
+                    format_address(&selected_addresses[0]),
                 ));
             }
             Ok(deleted) => {
@@ -986,14 +1036,14 @@ fn remove_addresses(
                 if count == 1 {
                     toast.error(format!(
                         "Could not remove address {}: {error}",
-                        format_address(&addresses[0]),
+                        format_address(&selected_addresses[0]),
                     ));
                 } else {
                     toast.error(format!("Could not remove the addresses: {error}"));
                 }
             }
         }
-        selection.finish_delete(succeeded, bulk, &addresses);
+        selection.finish_delete(succeeded, bulk, &selected_addresses);
         addresses_to_remove.set(None);
         overview.restart();
         cost_basis.restart();
@@ -1132,18 +1182,24 @@ fn start_bulk_transaction_sync(
     mut overview: Resource<Result<AddressOverview, String>>,
     mut cost_basis: Resource<Result<AddressCostBasis, String>>,
     mut selection: TableSelection<String>,
-    addresses: Vec<String>,
+    target: AddressBulkTarget,
 ) {
     if bulk_sync_loading() {
         return;
     }
-    if addresses.is_empty() {
-        toast.error("Select at least one address.");
-        return;
-    }
+    let selected_addresses = match &target {
+        AddressBulkTarget::Selection { addresses } => {
+            if addresses.is_empty() {
+                toast.error("Select at least one address.");
+                return;
+            }
+            addresses.clone()
+        }
+        AddressBulkTarget::All { .. } => Vec::new(),
+    };
     let already_syncing = {
         let states = sync_states.read();
-        addresses
+        selected_addresses
             .iter()
             .any(|address| states.get(address).is_some_and(|state| state.loading))
     };
@@ -1157,12 +1213,12 @@ fn start_bulk_transaction_sync(
     bulk_sync_loading.set(true);
     {
         let mut states = sync_states.write();
-        for address in &addresses {
+        for address in &selected_addresses {
             states.insert(address.clone(), SyncState { loading: true });
         }
     }
     spawn(async move {
-        let all_synced = match sync_addresses_transactions_api(addresses.clone()).await {
+        let all_synced = match sync_addresses_transactions_api(target).await {
             Ok(summary) => {
                 let (kind, message) = bulk_sync_summary_toast(&summary);
                 toast.show(kind, message);
@@ -1175,7 +1231,7 @@ fn start_bulk_transaction_sync(
         };
         {
             let mut states = sync_states.write();
-            for address in &addresses {
+            for address in &selected_addresses {
                 states.insert(address.clone(), SyncState { loading: false });
             }
         }

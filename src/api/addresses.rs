@@ -6,7 +6,7 @@ use crate::application::addresses::{self, AddressService, AddressServiceError};
 #[cfg(feature = "server")]
 use crate::application::cost_basis::AddressCostBasisService;
 use crate::domain::address::{
-    AddressOverview, AddressOverviewQuery, AddressSaveOutcome, StoredAddress,
+    AddressBulkTarget, AddressOverview, AddressOverviewQuery, AddressSaveOutcome, StoredAddress,
 };
 use crate::domain::cost_basis::{AddressCostBasis, AddressCostBasisQuery};
 use dioxus::prelude::*;
@@ -104,9 +104,9 @@ pub async fn update_address_api(
 /// transaction. Returns the number of deleted rows.
 #[server]
 #[post("/api/addresses/delete")]
-pub async fn delete_addresses_api(addresses: Vec<String>) -> Result<usize, ServerFnError> {
-    remote_post!("/api/addresses/delete", [], [], [addresses]);
+pub async fn delete_addresses_api(target: AddressBulkTarget) -> Result<usize, ServerFnError> {
+    remote_post!("/api/addresses/delete", [], [], [target]);
     AddressService::connect(open_database()?)
-        .delete_addresses(&addresses)
+        .delete_addresses(&target)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }

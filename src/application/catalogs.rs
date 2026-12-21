@@ -5,7 +5,7 @@ use crate::data::repositories::catalogs::{CatalogListParams, CatalogTypeSortColu
 use crate::data::{Database, DatabaseError};
 use crate::domain::catalog::csv as catalog_csv;
 use crate::domain::catalog::{
-    CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
+    CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
     CatalogImportPreview, CatalogImportSummary, CatalogKind, CatalogType, CatalogTypeDraft,
     CatalogTypePage, NormalizedCatalogTypeDraft, MAX_NAME_LENGTH,
 };
@@ -13,8 +13,6 @@ use crate::domain::table::{SortDirection, TableQuery};
 use std::collections::HashSet;
 /// Largest page a listing may request.
 const MAX_PAGE_SIZE: u32 = 500;
-/// Largest number of providers one delete may address.
-const MAX_DELETE_IDS: usize = 100;
 /// Failures of the catalog service.
 #[derive(Debug, thiserror::Error)]
 pub enum CatalogServiceError {
@@ -111,9 +109,9 @@ impl CatalogService {
     pub fn delete_preview(
         &self,
         kind: CatalogKind,
-        ids: &[i64],
+        target: &CatalogBulkTarget,
     ) -> Result<CatalogDeletePreview, CatalogServiceError> {
-        let ids = normalize_ids(ids)?;
+        let ids = resolve_ids(&self.database, kind, target)?;
         let preview = catalog_repository::delete_preview(&self.database, kind, &ids)?;
         if preview.provider_count == 0 {
             return Err(CatalogServiceError::NotFound(format!(
@@ -128,10 +126,10 @@ impl CatalogService {
     pub fn delete_types(
         &self,
         kind: CatalogKind,
-        ids: &[i64],
+        target: &CatalogBulkTarget,
         cascade: bool,
     ) -> Result<CatalogDeleteOutcome, CatalogServiceError> {
-        let ids = normalize_ids(ids)?;
+        let ids = resolve_ids(&self.database, kind, target)?;
         let preview = catalog_repository::delete_preview(&self.database, kind, &ids)?;
         if preview.provider_count == 0 {
             return Err(CatalogServiceError::NotFound(format!(
@@ -332,7 +330,17 @@ fn normalize_draft(
         CatalogServiceError::Validation(format!("{}: {}", error.field.label(), error.message))
     })
 }
-/// Deduplicate and bound a delete id list.
+fn resolve_ids(
+    database: &Database,
+    kind: CatalogKind,
+    target: &CatalogBulkTarget,
+) -> Result<Vec<i64>, CatalogServiceError> {
+    match target {
+        CatalogBulkTarget::Selection { ids } => normalize_ids(ids),
+        CatalogBulkTarget::All => Ok(catalog_repository::list_type_ids(database, kind)?),
+    }
+}
+/// Deduplicate and validate a delete id list.
 fn normalize_ids(ids: &[i64]) -> Result<Vec<i64>, CatalogServiceError> {
     let mut unique = ids.to_vec();
     unique.sort_unstable();
@@ -341,11 +349,6 @@ fn normalize_ids(ids: &[i64]) -> Result<Vec<i64>, CatalogServiceError> {
         return Err(CatalogServiceError::Validation(
             "Select at least one type.".to_string(),
         ));
-    }
-    if unique.len() > MAX_DELETE_IDS {
-        return Err(CatalogServiceError::Validation(format!(
-            "Select at most {MAX_DELETE_IDS} types at once."
-        )));
     }
     Ok(unique)
 }
@@ -498,7 +501,13 @@ mod tests {
             .create_type(CatalogKind::Wallet, draft("Acme", Some(2)))
             .unwrap();
         let outcome = service
-            .delete_types(CatalogKind::Wallet, &[created.id], false)
+            .delete_types(
+                CatalogKind::Wallet,
+                &CatalogBulkTarget::Selection {
+                    ids: vec![created.id],
+                },
+                false,
+            )
             .unwrap();
         assert!(matches!(outcome, CatalogDeleteOutcome::Deleted(_)));
         address_repository::insert_address(
@@ -511,7 +520,11 @@ mod tests {
         )
         .unwrap();
         let seeded = service
-            .delete_types(CatalogKind::Exchange, &[1], false)
+            .delete_types(
+                CatalogKind::Exchange,
+                &CatalogBulkTarget::Selection { ids: vec![1] },
+                false,
+            )
             .unwrap();
         assert!(matches!(
             seeded,
@@ -542,6 +555,25 @@ mod tests {
             .delete_category(CatalogKind::Wallet, category.id, false)
             .unwrap();
         assert!(matches!(outcome, CatalogDeleteOutcome::Deleted(_)));
+    }
+    #[test]
+    fn delete_all_preview_and_delete_cover_every_provider_of_kind() {
+        let service = CatalogService::connect(Database::open_in_memory().unwrap()); // allow-unwrap: test setup.
+        let preview = service
+            .delete_preview(CatalogKind::Wallet, &CatalogBulkTarget::All)
+            .unwrap(); // allow-unwrap: test setup.
+        assert!(preview.provider_count >= 18);
+        let outcome = service
+            .delete_types(CatalogKind::Wallet, &CatalogBulkTarget::All, true)
+            .unwrap(); // allow-unwrap: test setup.
+        match outcome {
+            CatalogDeleteOutcome::Deleted(summary) => {
+                assert_eq!(summary.provider_count, preview.provider_count);
+            }
+            CatalogDeleteOutcome::ConfirmationRequired(_) => {
+                panic!("cascade delete must not require confirmation");
+            }
+        }
     }
     #[test]
     fn csv_preview_and_import_agree() {

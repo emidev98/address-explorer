@@ -130,6 +130,14 @@ impl AddressScopeFilter {
         }
     }
 }
+/// Target of a bulk address action: explicit selected addresses, or every
+/// listed address matching the requested scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum AddressBulkTarget {
+    Selection { addresses: Vec<String> },
+    All { scope: AddressScopeFilter },
+}
 /// One event of the addresses activity chart: a stored confirmed on-chain
 /// transaction or an imported exchange purchase.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

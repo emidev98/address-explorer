@@ -12,8 +12,8 @@ use crate::data::repositories::{addresses as address_repository, catalogs as cat
 use crate::data::{Database, DatabaseError};
 use crate::domain::address::{
     address_type_label, normalize_description, validate_bitcoin_address, AddressActivity,
-    AddressImportResult, AddressInputError, AddressOverview, AddressOverviewItem,
-    AddressOverviewQuery, AddressScope, AddressScopeFilter, StoredAddress,
+    AddressBulkTarget, AddressImportResult, AddressInputError, AddressOverview,
+    AddressOverviewItem, AddressOverviewQuery, AddressScope, AddressScopeFilter, StoredAddress,
 };
 use crate::domain::civil_time::{self, SECONDS_PER_DAY};
 use crate::domain::table::TablePage;
@@ -43,6 +43,23 @@ pub enum AddressServiceError {
     Database(#[from] DatabaseError),
     #[error("mempool request failed: {0}")]
     Mempool(#[from] MempoolError),
+}
+/// Listed addresses matching a table scope, using the same ordering and
+/// listed-row predicate as the overview.
+pub fn listed_addresses_for_scope(
+    database: &Database,
+    scope: AddressScopeFilter,
+) -> Result<Vec<String>, DatabaseError> {
+    let rows = address_repository::list_overview_rows(
+        database,
+        &address_repository::AddressOverviewFilter { sort: None, scope },
+    )?;
+    Ok(rows
+        .iter()
+        .map(overview_item)
+        .filter(AddressOverviewItem::is_listed)
+        .map(|item| item.address)
+        .collect())
 }
 /// Facade over the addresses repository and the mempool client.
 pub struct AddressService {
@@ -132,15 +149,24 @@ impl AddressService {
     /// Delete stored addresses; their transactions cascade away with them.
     /// Empty selections are rejected and duplicate addresses are collapsed
     /// before the atomic batch delete.
-    pub fn delete_addresses(&self, addresses: &[String]) -> Result<usize, AddressServiceError> {
-        let mut addresses = addresses.to_vec();
-        addresses.sort();
-        addresses.dedup();
-        if addresses.is_empty() {
-            return Err(AddressServiceError::Validation(
-                "Select at least one address.".to_string(),
-            ));
-        }
+    pub fn delete_addresses(
+        &self,
+        target: &AddressBulkTarget,
+    ) -> Result<usize, AddressServiceError> {
+        let addresses = match target {
+            AddressBulkTarget::Selection { addresses } => {
+                let mut addresses = addresses.clone();
+                addresses.sort();
+                addresses.dedup();
+                if addresses.is_empty() {
+                    return Err(AddressServiceError::Validation(
+                        "Select at least one address.".to_string(),
+                    ));
+                }
+                addresses
+            }
+            AddressBulkTarget::All { scope } => listed_addresses_for_scope(&self.database, *scope)?,
+        };
         Ok(address_repository::delete_addresses(
             &self.database,
             &addresses,
@@ -576,7 +602,11 @@ mod tests {
     #[test]
     fn deleting_no_addresses_is_rejected() {
         let service = AddressService::connect(Database::open_in_memory().unwrap());
-        assert!(service.delete_addresses(&[]).is_err());
+        assert!(service
+            .delete_addresses(&AddressBulkTarget::Selection {
+                addresses: Vec::new(),
+            })
+            .is_err());
     }
     const NOW: i64 = epoch_seconds(2026, 12, 7, 12, 0, 0);
     #[test]
@@ -586,6 +616,42 @@ mod tests {
         assert_eq!(
             activity_window(Some((first, last)), NOW),
             (first - 30 * SECONDS_PER_DAY, last + SECONDS_PER_DAY,),
+        );
+    }
+    #[test]
+    fn delete_all_scope_removes_only_listed_rows() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: "bc1qwalletall".to_string(),
+                wallet_id: Some(1),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: "bc1qunassignedall".to_string(),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let service = AddressService::connect(database.clone());
+        let deleted = service
+            .delete_addresses(&AddressBulkTarget::All {
+                scope: AddressScopeFilter::Wallets,
+            })
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(deleted, 1);
+        assert!(address_repository::get_address(&database, "bc1qwalletall")
+            .unwrap() // allow-unwrap: test setup.
+            .is_none());
+        assert!(
+            address_repository::get_address(&database, "bc1qunassignedall")
+                .unwrap() // allow-unwrap: test setup.
+                .is_some()
         );
     }
     #[test]

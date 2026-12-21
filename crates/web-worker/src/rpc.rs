@@ -90,10 +90,10 @@ pub async fn dispatch(
             )
         }
         "addresses.delete" => {
-            let addresses: Vec<String> = arg(&payload, "addresses")?;
+            let target: domain::address::AddressBulkTarget = arg(&payload, "target")?;
             encode(
                 application::addresses::AddressService::connect(database.clone())
-                    .delete_addresses(&addresses)
+                    .delete_addresses(&target)
                     .map_err(|error| error.to_string())?,
             )
         }
@@ -129,20 +129,20 @@ pub async fn dispatch(
         }
         "catalogs.types_delete_preview" => {
             let kind: String = arg(&payload, "kind")?;
-            let ids: Vec<i64> = arg(&payload, "ids")?;
+            let target: domain::catalog::CatalogBulkTarget = arg(&payload, "target")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
-                    .delete_preview(parse_kind(&kind)?, &ids)
+                    .delete_preview(parse_kind(&kind)?, &target)
                     .map_err(|error| error.to_string())?,
             )
         }
         "catalogs.delete_types" => {
             let kind: String = arg(&payload, "kind")?;
-            let ids: Vec<i64> = arg(&payload, "ids")?;
+            let target: domain::catalog::CatalogBulkTarget = arg(&payload, "target")?;
             let cascade: bool = arg(&payload, "cascade")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
-                    .delete_types(parse_kind(&kind)?, &ids, cascade)
+                    .delete_types(parse_kind(&kind)?, &target, cascade)
                     .map_err(|error| error.to_string())?,
             )
         }
@@ -258,10 +258,10 @@ pub async fn dispatch(
             )
         }
         "exchanges.delete" => {
-            let ids: Vec<i64> = arg(&payload, "ids")?;
+            let target: domain::exchange::ExchangeAccountBulkTarget = arg(&payload, "target")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
-                    .delete_accounts(&ids)
+                    .delete_accounts(&target)
                     .map_err(|error| error.to_string())?,
             )
         }
@@ -325,10 +325,10 @@ pub async fn dispatch(
         }
         "exchanges.transactions_delete" => {
             let account_id: i64 = arg(&payload, "account_id")?;
-            let ids: Vec<i64> = arg(&payload, "ids")?;
+            let target: domain::exchange::ExchangeTransactionBulkTarget = arg(&payload, "target")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
-                    .delete_transactions(account_id, &ids)
+                    .delete_transactions(account_id, &target)
                     .map_err(|error| error.to_string())?,
             )
         }
@@ -342,10 +342,10 @@ pub async fn dispatch(
             )
         }
         "exchanges.reconcile_many" => {
-            let ids: Vec<i64> = arg(&payload, "ids")?;
+            let target: domain::exchange::ExchangeAccountBulkTarget = arg(&payload, "target")?;
             encode(
                 application::exchanges::ExchangeService::connect(database.clone())
-                    .reconcile_many(&ids)
+                    .reconcile_many(&target)
                     .map_err(|error| error.to_string())?,
             )
         }
@@ -482,9 +482,9 @@ pub async fn dispatch(
             )
         }
         "prices.delete" => {
-            let close_times: Vec<i64> = arg(&payload, "close_times")?;
+            let target: domain::price::PriceBulkTarget = arg(&payload, "target")?;
             encode(
-                application::prices::delete_stored_prices(database, &close_times)
+                application::prices::delete_stored_prices(database, &target)
                     .map_err(|error| error.to_string())?,
             )
         }
@@ -602,10 +602,10 @@ pub async fn dispatch(
             )
         }
         "transactions.sync_addresses" => {
-            let addresses: Vec<String> = arg(&payload, "addresses")?;
+            let target: domain::address::AddressBulkTarget = arg(&payload, "target")?;
             encode(
                 application::transactions::TransactionService::connect(database.clone())
-                    .sync_addresses_transactions(&addresses)
+                    .sync_addresses_transactions(&target)
                     .await
                     .map_err(|error| error.to_string())?,
             )

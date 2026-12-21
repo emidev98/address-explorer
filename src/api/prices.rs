@@ -4,8 +4,8 @@ use super::open_database;
 #[cfg(feature = "server")]
 use crate::application::prices::{self, PriceService};
 use crate::domain::price::{
-    CurrencyHistorySummary, FiatCurrency, Price, PricePage, PriceSeries, PriceSyncSummary,
-    PriceTableQuery, SyncGranularity,
+    CurrencyHistorySummary, FiatCurrency, Price, PriceBulkTarget, PricePage, PriceSeries,
+    PriceSyncSummary, PriceTableQuery, SyncGranularity,
 };
 use dioxus::prelude::*;
 /// Resolve the most recent BTC price in `symbol`: the freshest stored close
@@ -110,9 +110,9 @@ pub async fn update_price_api(
 /// at that moment. Returns the number of deleted rows.
 #[server]
 #[post("/api/prices/delete")]
-pub async fn delete_prices_api(close_times: Vec<i64>) -> Result<usize, ServerFnError> {
-    remote_post!("/api/prices/delete", [], [], [close_times]);
-    prices::delete_stored_prices(&open_database()?, &close_times)
+pub async fn delete_prices_api(target: PriceBulkTarget) -> Result<usize, ServerFnError> {
+    remote_post!("/api/prices/delete", [], [], [target]);
+    prices::delete_stored_prices(&open_database()?, &target)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 /// Read the stored price series of `symbol` for the trend chart, downsampled

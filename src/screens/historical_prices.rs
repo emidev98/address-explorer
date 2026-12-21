@@ -13,15 +13,42 @@ use crate::components::{
 use crate::domain::civil_time::{end_of_day, format_datetime, start_of_day};
 use crate::domain::date_selection::{DateSelection, IsoDate};
 use crate::domain::price::{
-    CurrencyHistorySummary, Price, PricePage, PriceSeries, PriceSyncSummary, PriceTableQuery,
-    FIAT_CURRENCIES, USD_SYMBOL,
+    CurrencyHistorySummary, Price, PriceBulkTarget, PricePage, PriceSeries, PriceSyncSummary,
+    PriceTableQuery, FIAT_CURRENCIES, USD_SYMBOL,
 };
 use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum PriceDeleteTarget {
+    Selection(Vec<i64>),
+    All {
+        symbol: String,
+        from_time: i64,
+        to_time: i64,
+        count: u64,
+    },
+}
+impl PriceDeleteTarget {
+    fn into_bulk_target(self) -> PriceBulkTarget {
+        match self {
+            Self::Selection(close_times) => PriceBulkTarget::Selection { close_times },
+            Self::All {
+                symbol,
+                from_time,
+                to_time,
+                ..
+            } => PriceBulkTarget::All {
+                symbol,
+                from_time,
+                to_time,
+            },
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingPriceDelete {
-    close_times: Vec<i64>,
+    target: PriceDeleteTarget,
     bulk: bool,
 }
 /// Reactive state of the bidirectional binding between the date-range
@@ -302,7 +329,7 @@ pub fn HistoricalPrices() -> Element {
                 let all_selected = selection.all_selected(&page_ids);
                 let selectable_ids = page_ids.clone();
                 let delete_action_label = if selected_count == 0 {
-                    "Select prices to delete".to_string()
+                    "Delete all price snapshots".to_string()
                 } else {
                     format!(
                         "Delete {selected_count} {}",
@@ -334,17 +361,25 @@ pub fn HistoricalPrices() -> Element {
                                         button {
                                             r#type: "button",
                                             class: "md3-icon-button md3-icon-button-danger",
-                                            disabled: selection.is_empty() || deleting(),
+                                            disabled: deleting(),
                                             title: "{delete_action_label}",
                                             aria_label: "{delete_action_label}",
                                             onclick: move |_| {
-                                                let close_times = selection.selected_ids();
-                                                if close_times.is_empty() {
-                                                    return;
-                                                }
+                                                let target = if selection.is_empty() {
+                                                    PriceDeleteTarget::All {
+                                                        symbol: fiat.code(),
+                                                        from_time: from_time(),
+                                                        to_time: to_time(),
+                                                        count: total.unwrap_or(0),
+                                                    }
+                                                } else {
+                                                    PriceDeleteTarget::Selection(
+                                                        selection.selected_ids(),
+                                                    )
+                                                };
                                                 if confirm_destructive {
                                                     delete_target.set(Some(PendingPriceDelete {
-                                                        close_times,
+                                                        target,
                                                         bulk: true,
                                                     }));
                                                 } else {
@@ -355,7 +390,7 @@ pub fn HistoricalPrices() -> Element {
                                                         prices,
                                                         series,
                                                         conversions,
-                                                        close_times,
+                                                        target,
                                                         true,
                                                     );
                                                 }
@@ -432,10 +467,12 @@ pub fn HistoricalPrices() -> Element {
                                                                     aria_label: "Delete every stored price at {format_datetime(close_time)}",
                                                                     disabled: deleting(),
                                                                     onclick: move |_| {
-                                                                        let close_times = vec![close_time];
+                                                                        let target = PriceDeleteTarget::Selection(vec![
+                                                                            close_time,
+                                                                        ]);
                                                                         if confirm_destructive {
                                                                             delete_target.set(Some(PendingPriceDelete {
-                                                                                close_times,
+                                                                                target,
                                                                                 bulk: false,
                                                                             }));
                                                                         } else {
@@ -446,7 +483,7 @@ pub fn HistoricalPrices() -> Element {
                                                                                 prices,
                                                                                 series,
                                                                                 conversions,
-                                                                                close_times,
+                                                                                target,
                                                                                 false,
                                                                             );
                                                                         }
@@ -531,26 +568,37 @@ pub fn HistoricalPrices() -> Element {
                     },
                 }
             }
-            if let Some(target) = delete_target() {
+            if let Some(pending) = delete_target() {
                 {
-                    let close_times = target.close_times;
-                    let bulk = target.bulk;
-                    let count = close_times.len();
-                    let (title, message) = if count == 1 {
-                        (
+                    let target = pending.target;
+                    let bulk = pending.bulk;
+                    let (title, message) = match &target {
+                        PriceDeleteTarget::Selection(close_times) if close_times.len() == 1 => (
                             "Delete price snapshot".to_string(),
                             format!(
                                 "Delete all stored prices at {}? This removes every currency at that close time and cannot be undone.",
                                 format_datetime(close_times[0]),
                             ),
-                        )
-                    } else {
-                        (
+                        ),
+                        PriceDeleteTarget::Selection(close_times) => (
                             "Delete price snapshots".to_string(),
                             format!(
-                                "Delete all stored prices at {count} selected close times? This removes every stored currency at those times and cannot be undone.",
+                                "Delete all stored prices at {} selected close times? This removes every stored currency at those times and cannot be undone.",
+                                close_times.len(),
                             ),
-                        )
+                        ),
+                        PriceDeleteTarget::All { symbol, count, .. } => (
+                            "Delete price snapshots".to_string(),
+                            if *count == 1 {
+                                format!(
+                                    "Delete the stored price for {symbol} in the selected date range? This removes every stored currency at that close time and cannot be undone.",
+                                )
+                            } else {
+                                format!(
+                                    "Delete all stored prices for {symbol} in the selected date range? This removes every stored currency at those close times and cannot be undone.",
+                                )
+                            },
+                        ),
                     };
                     rsx! {
                         ConfirmDialog {
@@ -561,7 +609,7 @@ pub fn HistoricalPrices() -> Element {
                             on_cancel: move | _ | delete_target
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         .set(None),
                             on_confirm: move |_| {
-                                let close_times = close_times.clone();
+                                let target = target.clone();
                                 delete_target.set(None);
                                 remove_prices(
                                     toast,
@@ -570,7 +618,7 @@ pub fn HistoricalPrices() -> Element {
                                     prices,
                                     series,
                                     conversions,
-                                    close_times,
+                                    target,
                                     bulk,
                                 );
                             },
@@ -724,35 +772,47 @@ fn remove_prices(
     mut prices: Resource<Result<Option<PricePage>, String>>,
     mut series: Resource<Result<Option<PriceSeries>, String>>,
     mut conversions: Signal<BTreeMap<i64, ConversionState>>,
-    close_times: Vec<i64>,
+    target: PriceDeleteTarget,
     bulk: bool,
 ) {
-    if close_times.is_empty() {
+    let selection_close_times = match &target {
+        PriceDeleteTarget::Selection(close_times) => Some(close_times.clone()),
+        PriceDeleteTarget::All { .. } => None,
+    };
+    if selection_close_times.as_ref().is_some_and(Vec::is_empty) {
         return;
     }
     deleting.set(true);
     spawn(async move {
-        let count = close_times.len();
-        match delete_prices_api(close_times.clone()).await {
+        let count = selection_close_times.as_ref().map_or(0, Vec::len);
+        match delete_prices_api(target.into_bulk_target()).await {
             Ok(deleted) => {
                 if deleted == 0 {
                     toast.error("No stored prices were found to delete.");
-                } else if count == 1 {
-                    toast.success(format!(
-                        "Deleted all stored prices at {}.",
-                        format_datetime(close_times[0]),
-                    ));
-                } else {
-                    toast.success(format!(
-                        "Deleted {deleted} price rows across {count} close times.",
-                    ));
-                }
-                selection.finish_delete(true, bulk, &close_times);
-                {
-                    let mut cache = conversions.write();
-                    for close_time in &close_times {
-                        cache.remove(close_time);
+                } else if let Some(close_times) = &selection_close_times {
+                    if count == 1 {
+                        toast.success(format!(
+                            "Deleted all stored prices at {}.",
+                            format_datetime(close_times[0]),
+                        ));
+                    } else {
+                        toast.success(format!(
+                            "Deleted {deleted} price rows across {count} close times.",
+                        ));
                     }
+                } else {
+                    toast.success(format!("Deleted {deleted} stored price rows."));
+                }
+                let cleanup_ids = selection_close_times.clone().unwrap_or_default();
+                selection.finish_delete(true, bulk, &cleanup_ids);
+                match &selection_close_times {
+                    Some(close_times) => {
+                        let mut cache = conversions.write();
+                        for close_time in close_times {
+                            cache.remove(close_time);
+                        }
+                    }
+                    None => conversions.write().clear(),
                 }
                 prices.restart();
                 series.restart();

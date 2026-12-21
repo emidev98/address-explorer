@@ -9,6 +9,7 @@
 //! address, so relations stored under sibling provider addresses are found
 //! too — see
 //! `data::repositories::transactions::mirror_related_transactions_for_provider`.
+use crate::application::addresses::listed_addresses_for_scope;
 use crate::clients::mempool::{
     bitcoin::types::Tx, config::MempoolConfig, error::MempoolError, Mempool,
 };
@@ -16,6 +17,7 @@ use crate::data::repositories::{
     addresses as address_repository, transactions as transaction_repository,
 };
 use crate::data::{Database, DatabaseError};
+use crate::domain::address::AddressBulkTarget;
 use crate::domain::transaction::{
     TransactionInput, TransactionOutput, TransactionRecord, TransactionStatus,
     TransactionSyncBatchSummary, TransactionSyncFailure, TransactionSyncSummary,
@@ -237,11 +239,22 @@ impl TransactionService {
     /// addresses, so one failure never discards their results.
     pub async fn sync_addresses_transactions(
         &self,
-        addresses: &[String],
+        target: &AddressBulkTarget,
     ) -> Result<TransactionSyncBatchSummary, TransactionSyncError> {
-        let addresses = normalize_selection(addresses);
+        let addresses = match target {
+            AddressBulkTarget::Selection { addresses } => {
+                let addresses = normalize_selection(addresses);
+                if addresses.is_empty() {
+                    return Err(TransactionSyncError::EmptySelection);
+                }
+                addresses
+            }
+            AddressBulkTarget::All { scope } => {
+                normalize_selection(&listed_addresses_for_scope(&self.database, *scope)?)
+            }
+        };
         if addresses.is_empty() {
-            return Err(TransactionSyncError::EmptySelection);
+            return Ok(TransactionSyncBatchSummary::default());
         }
         let (ordinary, exchanges) = partition_by_exchange_ownership(&self.database, &addresses)?;
         let mut summary = TransactionSyncBatchSummary::default();
@@ -723,9 +736,25 @@ mod tests {
         assert!(normalize_selection(&[]).is_empty());
     }
     #[test]
+    fn sync_all_with_no_matches_returns_empty_summary() {
+        let service = TransactionService::connect(Database::open_in_memory().unwrap()); // allow-unwrap: test setup.
+        let summary = block_on(
+            service.sync_addresses_transactions(&AddressBulkTarget::All {
+                scope: crate::domain::address::AddressScopeFilter::Wallets,
+            }),
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        assert!(summary.synced.is_empty());
+        assert!(summary.failed.is_empty());
+    }
+    #[test]
     fn bulk_sync_rejects_an_empty_selection() {
         let service = TransactionService::connect(Database::open_in_memory().unwrap());
-        let result = block_on(service.sync_addresses_transactions(&[]));
+        let result = block_on(
+            service.sync_addresses_transactions(&AddressBulkTarget::Selection {
+                addresses: Vec::new(),
+            }),
+        );
         assert!(matches!(result, Err(TransactionSyncError::EmptySelection)));
     }
     #[test]

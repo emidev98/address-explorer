@@ -1,5 +1,6 @@
 //! Browser wrappers for the transaction endpoints.
 
+use crate::domain::address::AddressBulkTarget;
 use crate::domain::transaction::{TransactionSyncBatchSummary, TransactionSyncSummary};
 use dioxus_fullstack_core::ServerFnError;
 
@@ -15,11 +16,11 @@ pub async fn sync_address_transactions_api(
 }
 
 pub async fn sync_addresses_transactions_api(
-    addresses: Vec<String>,
+    target: AddressBulkTarget,
 ) -> Result<TransactionSyncBatchSummary, ServerFnError> {
     crate::web_post_body!(
         "transactions.sync_addresses",
         "/api/addresses/transactions/sync",
-        { "addresses": addresses }
+        { "target": target }
     )
 }

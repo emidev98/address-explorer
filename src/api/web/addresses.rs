@@ -1,7 +1,7 @@
 //! Browser wrappers for the address endpoints.
 
 use crate::domain::address::{
-    AddressOverview, AddressOverviewQuery, AddressSaveOutcome, StoredAddress,
+    AddressBulkTarget, AddressOverview, AddressOverviewQuery, AddressSaveOutcome, StoredAddress,
 };
 use crate::domain::cost_basis::{AddressCostBasis, AddressCostBasisQuery};
 use dioxus_fullstack_core::ServerFnError;
@@ -63,6 +63,6 @@ pub async fn update_address_api(
     )
 }
 
-pub async fn delete_addresses_api(addresses: Vec<String>) -> Result<usize, ServerFnError> {
-    crate::web_post_body!("addresses.delete", "/api/addresses/delete", { "addresses": addresses })
+pub async fn delete_addresses_api(target: AddressBulkTarget) -> Result<usize, ServerFnError> {
+    crate::web_post_body!("addresses.delete", "/api/addresses/delete", { "target": target })
 }

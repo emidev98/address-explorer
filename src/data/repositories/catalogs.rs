@@ -590,6 +590,17 @@ fn delete_preview_with_connection(
         ledger_transaction_count: ledger_transaction_count as u64,
     })
 }
+/// Ids of every provider of one catalog kind, ordered by id.
+pub fn list_type_ids(database: &Database, kind: CatalogKind) -> Result<Vec<i64>, DatabaseError> {
+    let tables = tables(kind);
+    let connection = database.connection()?;
+    let mut statement = connection.prepare(&format!(
+        "SELECT id FROM {types} ORDER BY id",
+        types = tables.types,
+    ))?;
+    let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
 /// Impact of deleting the given providers.
 pub fn delete_preview(
     database: &Database,

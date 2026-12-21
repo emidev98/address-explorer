@@ -1,7 +1,7 @@
 //! Browser wrappers for the catalog endpoints.
 
 use crate::domain::catalog::{
-    CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
+    CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
     CatalogImportPreview, CatalogImportSummary, CatalogType, CatalogTypeDraft, CatalogTypePage,
 };
 use crate::domain::table::TableQuery;
@@ -46,26 +46,26 @@ pub async fn update_catalog_type_api(
 
 pub async fn catalog_types_delete_preview_api(
     kind: String,
-    ids: Vec<i64>,
+    target: CatalogBulkTarget,
 ) -> Result<CatalogDeletePreview, ServerFnError> {
     let path = format!("/api/settings/catalogs/{kind}/types/delete-preview");
     crate::web_post_body!(
         "catalogs.types_delete_preview",
         &path,
-        { "kind": kind, "ids": ids }
+        { "kind": kind, "target": target }
     )
 }
 
 pub async fn delete_catalog_types_api(
     kind: String,
-    ids: Vec<i64>,
+    target: CatalogBulkTarget,
     cascade: bool,
 ) -> Result<CatalogDeleteOutcome, ServerFnError> {
     let path = format!("/api/settings/catalogs/{kind}/types/delete");
     crate::web_post_body!(
         "catalogs.delete_types",
         &path,
-        { "kind": kind, "ids": ids, "cascade": cascade }
+        { "kind": kind, "target": target, "cascade": cascade }
     )
 }
 
