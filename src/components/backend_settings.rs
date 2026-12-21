@@ -1,4 +1,4 @@
-//! Backend selection used by Settings → General.
+//! Backend selection used by Settings → Backend.
 //!
 //! The backend URL is a local preference, not backend data. Switching always
 //! saves the preference and reloads the application so no stale resources

@@ -45,7 +45,7 @@ struct MobileFile {
     data: String,
 }
 
-/// Data management and destructive-action safety of Settings → General.
+/// Data management and destructive-action safety in Settings → Data.
 #[component]
 pub fn DataSettingsSection() -> Element {
     let toast = use_toast();

@@ -716,7 +716,7 @@ fn ChangePasswordDialog(
     }
 }
 
-/// Encryption controls shown as their own section in Settings → Security.
+/// Encryption controls shown as their own section in Settings → Database encryption.
 #[component]
 pub fn EncryptionSettings() -> Element {
     let context = use_encryption();

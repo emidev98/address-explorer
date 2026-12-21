@@ -1,4 +1,4 @@
-//! General Settings → Security policy.
+//! Settings → Security policy.
 //!
 //! Every value is stored in the active database. The server validates the safe
 //! ranges again, so a modified client cannot weaken the policy below the
