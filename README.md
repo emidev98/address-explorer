@@ -18,7 +18,7 @@ historical prices, and exchange ledgers built with Dioxus
   required on every launch. The password is never stored; losing it requires
   erasing the encrypted data.
 - Export, import, and reset the active local or remote database from
-  **Settings → General → Data**. Exported SQLite files are encrypted with a
+  **Settings → Data**. Exported SQLite files are encrypted with a
   separate backup passphrase so they can be moved between installations.
 - Use the installed PWA offline after the first load, on current browsers with
   SharedWorker and service-worker support.

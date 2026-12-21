@@ -2,8 +2,8 @@
 
 Address Explorer's web PWA is Local-first: it runs without a remote server and
 stores its database in the browser through a SharedWorker. The optional
-pure-server build provides the REST API used by **Settings → General →
-Remote**. The release workflow deploys the PWA but does not deploy a live
+pure-server build provides the REST API used by **Settings → Backend**. The
+release workflow deploys the PWA but does not deploy a live
 server backend.
 
 For diagrams of the build/deployment topology and client-server transports,
@@ -215,7 +215,7 @@ sqlite3 /data/app.db ".backup '/data/backups/app-$(date +%Y%m%d%H%M%S).db'"
 ```
 
 When encryption is enabled, `app.db` is a SQLCipher database and the plain
-`sqlite3` command cannot read it. Use **Settings → General → Data → Export**
+`sqlite3` command cannot read it. Use **Settings → Data → Export**
 for an encrypted backup with a separate passphrase, or copy the encrypted file
 together with the knowledge of its password. Settings can also import or reset
 the active database. Imports are sanitized before they replace live data;
@@ -235,7 +235,7 @@ be a separate application change.
 
 ## Security policy
 
-**Settings → Security** stores these limits in the active
+**Settings → Security policy** stores these limits in the active
 database:
 
 - password minimum length (12–64 characters);

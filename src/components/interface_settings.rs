@@ -1,6 +1,6 @@
 //! Shared interface preferences loaded once by the application root.
 //!
-//! General Settings updates the same signal every screen and shared component
+//! The Settings page updates the same signal every screen and shared component
 //! reads, so preference changes take effect without another fetch.
 use crate::domain::interface_settings::InterfaceSettings;
 use dioxus::prelude::*;

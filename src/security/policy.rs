@@ -2,7 +2,7 @@
 //!
 //! Before a database is unlocked the compiled defaults are active. Unlocking
 //! replaces them with the values stored in the active database. Saving from
-//! General Settings writes the database row and swaps the in-memory policy in
+//! the Settings page writes the database row and swaps the in-memory policy in
 //! the same operation.
 
 use crate::data::repositories::settings as settings_repository;
@@ -48,8 +48,8 @@ pub fn reset_to_defaults() {
 }
 
 /// Load the policy from an unlocked database, seeding defaults when the row is
-/// missing or malformed. The normalized values are written back so General
-/// Settings always has a concrete row to edit.
+/// missing or malformed. The normalized values are written back so Settings
+/// always has a concrete row to edit.
 pub fn load_from_database(database: &Database) -> Result<SecuritySettings, DatabaseError> {
     let settings = settings_repository::load_security_settings(database)?.unwrap_or_default();
     settings_repository::save_security_settings(database, &settings)?;
@@ -61,7 +61,7 @@ pub fn load_from_database(database: &Database) -> Result<SecuritySettings, Datab
     Ok(settings)
 }
 
-/// Validate, persist, and activate a policy saved from General Settings.
+/// Validate, persist, and activate a policy saved from the Settings page.
 pub fn save_to_database(
     database: &Database,
     settings: &SecuritySettings,

@@ -3,7 +3,7 @@
 Address Explorer encrypts the active local or remote database at rest. Every
 build requires a password on first launch; there is no unencrypted mode. The
 password is created in a blocking first-run screen, and the inactivity timeout
-lives in **Settings → Security**.
+lives in **Settings → Database encryption**.
 
 ## What it protects
 
@@ -58,7 +58,7 @@ the SQLCipher key check already rejects an incorrect password.
   applies at most one hour and rejects larger values. Nothing about the key is
   persisted.
 - **Password policy:** the minimum length is 12 characters by default and is
-  configurable in **Settings → Security** within the safe
+  configurable in **Settings → Security policy** within the safe
   range. Existing passwords are still accepted for unlock.
 - **Change password:** the database is re-encrypted with a new Argon2id key
   and salt. A safety copy is kept only for the duration of the operation.
