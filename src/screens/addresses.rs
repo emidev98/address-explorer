@@ -22,7 +22,7 @@ use crate::domain::civil_time::{
     format_datetime, format_day_month_datetime, now_epoch_seconds, start_of_day,
 };
 use crate::domain::cost_basis::{warning_messages, AddressCostBasis, AddressCostBasisQuery};
-use crate::domain::interface_settings::AddressesChartView;
+use crate::domain::interface_settings::{AddressesChartView, InterfaceSettings};
 use crate::domain::price::{sats_to_fiat, Price, PriceSeries, SyncGranularity};
 use crate::domain::table::{SortDirection, TableId};
 use crate::domain::transaction::{TransactionSyncBatchSummary, TransactionSyncSummary};
@@ -53,6 +53,15 @@ impl AddressDeleteTarget {
 struct PendingAddressDelete {
     target: AddressDeleteTarget,
     bulk: bool,
+}
+/// Replace only the Addresses chart view so optimistic updates and rollbacks
+/// never clobber unrelated preference changes made while a save is in flight.
+fn with_addresses_chart_view(
+    mut settings: InterfaceSettings,
+    view: AddressesChartView,
+) -> InterfaceSettings {
+    settings.addresses_chart_view = view;
+    settings
 }
 /// Addresses screen: KPIs, the holdings distribution treemap, and the
 /// addresses table, replicating the UTXO Utils Addresses page on this
@@ -714,22 +723,31 @@ pub fn Addresses() -> Element {
                                 disabled: *chart_view_saving.read(),
                                 onclick: move |_| {
                                     let previous = interface_settings.get();
-                                    let next_view = previous.addresses_chart_view.toggled();
+                                    let previous_view = previous.addresses_chart_view;
+                                    let next_view = previous_view.toggled();
                                     if next_view == AddressesChartView::Activity {
                                         activity_window.set((0, 0));
                                     }
-                                    let mut next = previous;
-                                    next.addresses_chart_view = next_view;
-                                    interface_settings.set(next);
+                                    interface_settings.set(with_addresses_chart_view(
+                                        interface_settings.get(),
+                                        next_view,
+                                    ));
                                     chart_view_saving.set(true);
                                     spawn(async move {
                                         match save_addresses_chart_view_api(next_view).await {
                                             Ok(()) => {
-                                                if interface_settings.get() != next {
-                                                    interface_settings.set(next);
+                                                let current = interface_settings.get();
+                                                if current.addresses_chart_view != next_view {
+                                                    interface_settings.set(with_addresses_chart_view(
+                                                        current, next_view,
+                                                    ));
                                                 }
                                             }
                                             Err(error) => {
+                                                interface_settings.set(with_addresses_chart_view(
+                                                    interface_settings.get(),
+                                                    previous_view,
+                                                ));
                                                 toast
                                                     .error(
                                                         format!(
@@ -1376,6 +1394,8 @@ fn sync_summary_toast(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::interface_settings::NavigationPosition;
+    use crate::domain::table::{TableId, TablePageSize};
     use crate::domain::transaction::TransactionSyncFailure;
     fn item(scope: AddressScope, spendable_balance_sats: i64) -> AddressOverviewItem {
         AddressOverviewItem {
@@ -1389,6 +1409,29 @@ mod tests {
             scope,
             tx_index_rate_limited: false,
         }
+    }
+    #[test]
+    fn chart_view_updates_preserve_unrelated_interface_settings() {
+        let mut settings = InterfaceSettings {
+            navigation_position: NavigationPosition::Side,
+            side_nav_collapsed: true,
+            confirm_destructive_actions: false,
+            ..InterfaceSettings::default()
+        };
+        settings
+            .table_page_sizes
+            .set(TableId::Addresses, TablePageSize::Fifty);
+        let updated = with_addresses_chart_view(settings, AddressesChartView::Activity);
+        assert_eq!(updated.addresses_chart_view, AddressesChartView::Activity);
+        assert_eq!(updated.navigation_position, NavigationPosition::Side);
+        assert!(updated.side_nav_collapsed);
+        assert!(!updated.confirm_destructive_actions);
+        assert_eq!(
+            updated.table_page_sizes.get(TableId::Addresses),
+            TablePageSize::Fifty
+        );
+        let restored = with_addresses_chart_view(updated, AddressesChartView::Holdings);
+        assert_eq!(restored, settings);
     }
     fn exchange() -> AddressScope {
         AddressScope::Exchange {
