@@ -88,6 +88,20 @@ pub struct PriceTableQuery {
     /// Inclusive upper close-time bound in epoch seconds; `0` or less is open.
     pub to_time: i64,
 }
+/// Target of a bulk price delete: explicit selected close times, or every
+/// close time matching the listed symbol and inclusive time bounds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PriceBulkTarget {
+    Selection {
+        close_times: Vec<i64>,
+    },
+    All {
+        symbol: String,
+        from_time: i64,
+        to_time: i64,
+    },
+}
 /// Outcome of a bulk price sync: the stored USD history of
 /// `[from_time, to_time]` converted into `symbol` and persisted.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

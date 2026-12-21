@@ -12,7 +12,7 @@ use crate::application::catalogs::CatalogService;
 #[cfg(feature = "server")]
 use crate::domain::catalog::CatalogKind;
 use crate::domain::catalog::{
-    CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
+    CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
     CatalogImportPreview, CatalogImportSummary, CatalogType, CatalogTypeDraft, CatalogTypePage,
 };
 use crate::domain::table::TableQuery;
@@ -65,33 +65,33 @@ pub async fn update_catalog_type_api(
 #[post("/api/settings/catalogs/:kind/types/delete-preview")]
 pub async fn catalog_types_delete_preview_api(
     kind: String,
-    ids: Vec<i64>,
+    target: CatalogBulkTarget,
 ) -> Result<CatalogDeletePreview, ServerFnError> {
     remote_post!(
         "/api/settings/catalogs/{}/types/delete-preview",
         [kind],
         [],
-        [ids]
+        [target]
     );
     CatalogService::connect(open_database()?)
-        .delete_preview(parse_kind(&kind)?, &ids)
+        .delete_preview(parse_kind(&kind)?, &target)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 #[server]
 #[post("/api/settings/catalogs/:kind/types/delete")]
 pub async fn delete_catalog_types_api(
     kind: String,
-    ids: Vec<i64>,
+    target: CatalogBulkTarget,
     cascade: bool,
 ) -> Result<CatalogDeleteOutcome, ServerFnError> {
     remote_post!(
         "/api/settings/catalogs/{}/types/delete",
         [kind],
         [],
-        [ids, cascade]
+        [target, cascade]
     );
     CatalogService::connect(open_database()?)
-        .delete_types(parse_kind(&kind)?, &ids, cascade)
+        .delete_types(parse_kind(&kind)?, &target, cascade)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 #[server]

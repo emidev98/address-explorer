@@ -93,7 +93,9 @@ persists its page size (10, 25, 50, 100, or 500; default 10) in root-loaded
 preserve selection. Selection **MUST** persist across table page changes and be
 included in bulk actions even when selected on another page. Sort or filter
 changes **MUST** reset the page and clear selection; successful bulk actions
-clear it.
+clear it. Header bulk actions **MUST** target the explicit selection when
+non-empty and otherwise every row matching the current table filters/scope,
+resolved server-side; batch targets are not capped at 100 ids.
 **Why:** The shared state keeps pagination, sorting, and bulk actions consistent.
 **Canonical:** `src/screens/historical_prices.rs:88-98,328-488`.
 **Reject when:** a local pagination bar, sort header, select-all checkbox, or

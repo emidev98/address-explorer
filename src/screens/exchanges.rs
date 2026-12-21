@@ -13,12 +13,33 @@ use crate::components::{
 };
 use crate::domain::civil_time;
 use crate::domain::exchange::{
-    ExchangeAccount, ExchangeAccountList, ExchangeAccountRow, ExchangeAccountTableQuery,
-    ExchangeReconcileBatchSummary, ExchangeReconcileFailure, ImportDataSummary,
+    ExchangeAccount, ExchangeAccountBulkTarget, ExchangeAccountList, ExchangeAccountRow,
+    ExchangeAccountTableQuery, ExchangeReconcileBatchSummary, ExchangeReconcileFailure,
+    ImportDataSummary,
 };
 use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExchangeDeleteTarget {
+    Selection(Vec<ExchangeAccountRow>),
+    All { count: Option<u64> },
+}
+impl ExchangeDeleteTarget {
+    fn into_bulk_target(self) -> ExchangeAccountBulkTarget {
+        match self {
+            Self::Selection(accounts) => ExchangeAccountBulkTarget::Selection {
+                ids: accounts.iter().map(|account| account.id).collect(),
+            },
+            Self::All { .. } => ExchangeAccountBulkTarget::All,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingExchangeDelete {
+    target: ExchangeDeleteTarget,
+    bulk: bool,
+}
 #[component]
 pub fn Exchanges() -> Element {
     let mut toast = use_toast();
@@ -29,7 +50,7 @@ pub fn Exchanges() -> Element {
     let mut show_import_data = use_signal(|| false);
     let mut show_on_chain_linking = use_signal(|| false);
     let mut edit_target = use_signal(|| Option::<ExchangeAccount>::None);
-    let mut delete_target = use_signal(|| Option::<(Vec<ExchangeAccountRow>, bool)>::None);
+    let mut delete_target = use_signal(|| Option::<PendingExchangeDelete>::None);
     let selection = use_table_selection::<i64>();
     let selected_accounts = use_signal(BTreeMap::<i64, ExchangeAccountRow>::new);
     let confirm_destructive = use_interface_settings().get().confirm_destructive_actions;
@@ -79,7 +100,7 @@ pub fn Exchanges() -> Element {
     let all_selected = selection.all_selected(&page_ids);
     let toggle_rows = page_rows.clone();
     let delete_action_label = if selected_count == 0 {
-        "Select exchanges to delete".to_string()
+        "Delete all exchanges".to_string()
     } else {
         format!(
             "Delete {selected_count} {}",
@@ -91,7 +112,7 @@ pub fn Exchanges() -> Element {
         )
     };
     let reconcile_action_label = if selected_count == 0 {
-        "Select exchanges to reconcile".to_string()
+        "Reconcile all exchanges".to_string()
     } else {
         format!(
             "Reconcile {selected_count} {}",
@@ -128,17 +149,20 @@ pub fn Exchanges() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "md3-icon-button",
-                                    disabled: selection.is_empty() || *reconciling.read() || !reconciling_ids.read().is_empty(),
+                                    disabled: *reconciling.read() || !reconciling_ids.read().is_empty(),
                                     title: "{reconcile_action_label}",
                                     aria_label: "{reconcile_action_label}",
                                     onclick: move |_| {
-                                        let ids = selection.selected_ids();
-                                        if ids.is_empty() {
-                                            return;
-                                        }
+                                        let target = if selection.is_empty() {
+                                            ExchangeAccountBulkTarget::All
+                                        } else {
+                                            ExchangeAccountBulkTarget::Selection {
+                                                ids: selection.selected_ids(),
+                                            }
+                                        };
                                         reconciling.set(true);
                                         spawn(async move {
-                                            match reconcile_exchange_accounts_api(ids).await {
+                                            match reconcile_exchange_accounts_api(target).await {
                                                 Ok(summary) => {
                                                     let (kind, message) = reconcile_batch_summary_toast(&summary);
                                                     toast.show(kind, message);
@@ -166,27 +190,35 @@ pub fn Exchanges() -> Element {
                                 button {
                                     r#type: "button",
                                     class: "md3-icon-button md3-icon-button-danger",
-                                    disabled: selection.is_empty() || *reconciling.read() || !reconciling_ids.read().is_empty(),
+                                    disabled: *reconciling.read() || !reconciling_ids.read().is_empty(),
                                     title: "{delete_action_label}",
                                     aria_label: "{delete_action_label}",
                                     onclick: move |_| {
-                                        let selected_ids = selection.selected_ids();
-                                        let accounts = selected_rows(
-                                            &selected_accounts.read(),
-                                            &selected_ids,
-                                        );
-                                        if accounts.is_empty() {
-                                            return;
-                                        }
+                                        let target = if selection.is_empty() {
+                                            ExchangeDeleteTarget::All { count: total }
+                                        } else {
+                                            let selected_ids = selection.selected_ids();
+                                            let accounts = selected_rows(
+                                                &selected_accounts.read(),
+                                                &selected_ids,
+                                            );
+                                            if accounts.is_empty() {
+                                                return;
+                                            }
+                                            ExchangeDeleteTarget::Selection(accounts)
+                                        };
                                         if confirm_destructive {
-                                            delete_target.set(Some((accounts, true)));
+                                            delete_target.set(Some(PendingExchangeDelete {
+                                                target,
+                                                bulk: true,
+                                            }));
                                         } else {
                                             remove_exchanges(
                                                 toast,
                                                 list,
                                                 selection,
                                                 selected_accounts,
-                                                accounts,
+                                                target,
                                                 true,
                                             );
                                         }
@@ -332,18 +364,21 @@ pub fn Exchanges() -> Element {
                                                         aria_label: "Remove exchange",
                                                         onclick: move |event| {
                                                             event.stop_propagation();
+                                                            let target = ExchangeDeleteTarget::Selection(vec![
+                                                                delete_row.clone(),
+                                                            ]);
                                                             if confirm_destructive {
-                                                                delete_target.set(Some((
-                                                                    vec![delete_row.clone()],
-                                                                    false,
-                                                                )));
+                                                                delete_target.set(Some(PendingExchangeDelete {
+                                                                    target,
+                                                                    bulk: false,
+                                                                }));
                                                             } else {
                                                                 remove_exchanges(
                                                                     toast,
                                                                     list,
                                                                     selection,
                                                                     selected_accounts,
-                                                                    vec![delete_row.clone()],
+                                                                    target,
                                                                     false,
                                                                 );
                                                             }
@@ -486,26 +521,44 @@ pub fn Exchanges() -> Element {
                 },
             }
         }
-        if let Some((accounts, bulk)) = delete_target() {
+        if let Some(pending) = delete_target() {
             {
-                let count = accounts.len();
-                let tx_count: i64 = accounts.iter().map(|account| account.tx_count).sum();
-                let (title, message) = if count == 1 {
-                    (
+                let target = pending.target;
+                let bulk = pending.bulk;
+                let (title, message) = match &target {
+                    ExchangeDeleteTarget::Selection(accounts) if accounts.len() == 1 => (
                         "Remove Exchange".to_string(),
                         format!(
                             "Remove \"{}\" and all its {} transactions? This cannot be undone.",
-                            accounts[0].name,
-                            accounts[0].tx_count,
+                            accounts[0].name, accounts[0].tx_count,
                         ),
-                    )
-                } else {
-                    (
+                    ),
+                    ExchangeDeleteTarget::Selection(accounts) => {
+                        let tx_count: i64 = accounts.iter().map(|account| account.tx_count).sum();
+                        (
+                            "Remove Exchanges".to_string(),
+                            format!(
+                                "Remove {} selected exchanges and all their {tx_count} transactions? This cannot be undone.",
+                                accounts.len(),
+                            ),
+                        )
+                    }
+                    ExchangeDeleteTarget::All { count: Some(1) } => (
+                        "Remove Exchange".to_string(),
+                        "Remove the exchange and all its transactions? This cannot be undone."
+                            .to_string(),
+                    ),
+                    ExchangeDeleteTarget::All { count: Some(count) } => (
                         "Remove Exchanges".to_string(),
                         format!(
-                            "Remove {count} selected exchanges and all their {tx_count} transactions? This cannot be undone.",
+                            "Remove all {count} exchanges and all their transactions? This cannot be undone.",
                         ),
-                    )
+                    ),
+                    ExchangeDeleteTarget::All { count: None } => (
+                        "Remove Exchanges".to_string(),
+                        "Remove all exchanges and all their transactions? This cannot be undone."
+                            .to_string(),
+                    ),
                 };
                 rsx! {
                     ConfirmDialog {
@@ -516,14 +569,14 @@ pub fn Exchanges() -> Element {
                         on_cancel: move | _ | delete_target
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 .set(None),
                         on_confirm: move |_| {
-                            let accounts = accounts.clone();
+                            let target = target.clone();
                             delete_target.set(None);
                             remove_exchanges(
                                 toast,
                                 list,
                                 selection,
                                 selected_accounts,
-                                accounts,
+                                target,
                                 bulk,
                             );
                         },
@@ -551,7 +604,11 @@ fn start_row_reconcile(
     }
     reconciling_ids.write().insert(exchange_id, true);
     spawn(async move {
-        match reconcile_exchange_accounts_api(vec![exchange_id]).await {
+        match reconcile_exchange_accounts_api(ExchangeAccountBulkTarget::Selection {
+            ids: vec![exchange_id],
+        })
+        .await
+        {
             Ok(summary) => {
                 let (kind, message) = reconcile_batch_summary_toast(&summary);
                 toast.show(kind, message);
@@ -598,26 +655,41 @@ fn remove_exchanges(
     mut list: Resource<Result<ExchangeAccountList, String>>,
     mut selection: TableSelection<i64>,
     mut selected_accounts: Signal<BTreeMap<i64, ExchangeAccountRow>>,
-    accounts: Vec<ExchangeAccountRow>,
+    target: ExchangeDeleteTarget,
     bulk: bool,
 ) {
-    if accounts.is_empty() {
-        return;
-    }
+    let accounts = match &target {
+        ExchangeDeleteTarget::Selection(accounts) => accounts.clone(),
+        ExchangeDeleteTarget::All { .. } => Vec::new(),
+    };
     let ids = accounts
         .iter()
         .map(|account| account.id)
         .collect::<Vec<_>>();
+    if matches!(&target, ExchangeDeleteTarget::Selection(accounts) if accounts.is_empty()) {
+        return;
+    }
     let names = accounts
         .iter()
         .map(|account| account.name.clone())
         .collect::<Vec<_>>();
     let tx_count: i64 = accounts.iter().map(|account| account.tx_count).sum();
+    let all_mode = matches!(&target, ExchangeDeleteTarget::All { .. });
     spawn(async move {
-        let result = delete_exchange_accounts_api(ids.clone()).await;
+        let result = delete_exchange_accounts_api(target.into_bulk_target()).await;
         let succeeded = result.is_ok();
         match result {
             Ok(0) => toast.error("No exchanges were found to remove."),
+            Ok(deleted) if all_mode => {
+                let (noun, pronoun) = if deleted == 1 {
+                    ("exchange", "its")
+                } else {
+                    ("exchanges", "their")
+                };
+                toast.success(format!(
+                    "Removed {deleted} {noun} and {pronoun} transactions.",
+                ));
+            }
             Ok(_) if names.len() == 1 => toast.success(format!(
                 "Exchange \"{}\" and its {tx_count} transactions removed.",
                 names[0],

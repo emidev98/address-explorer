@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::price::PriceBulkTarget;
 use std::sync::atomic::{AtomicU32, Ordering};
 /// Drive a future to completion without an async runtime; test futures
 /// complete immediately and must never yield pending.
@@ -1360,6 +1361,48 @@ fn a_daily_close_just_before_midnight_does_not_outrank_the_daily_bucket() {
     assert_eq!(stubs.usd_calls.load(Ordering::SeqCst), 0);
 }
 #[test]
+fn delete_all_prices_uses_symbol_and_time_bounds_and_removes_snapshots() {
+    let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+    for (symbol, close_time, close) in [
+        ("USD", 100, 1.0),
+        ("EUR", 100, 2.0),
+        ("USD", 200, 3.0),
+        ("GBP", 300, 4.0),
+    ] {
+        price_repository::store_price(
+            &database,
+            &Price {
+                symbol: symbol.to_string(),
+                close_time,
+                close,
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+    }
+    let deleted = delete_stored_prices(
+        &database,
+        &PriceBulkTarget::All {
+            symbol: "USD".to_string(),
+            from_time: 100,
+            to_time: 150,
+        },
+    )
+    .unwrap(); // allow-unwrap: test setup.
+    assert_eq!(deleted, 2);
+    assert_eq!(
+        price_repository::count_prices(&database, "USD", 0, 0).unwrap(),
+        1
+    ); // allow-unwrap: test setup.
+    assert_eq!(
+        price_repository::count_prices(&database, "EUR", 0, 0).unwrap(),
+        0
+    ); // allow-unwrap: test setup.
+    assert_eq!(
+        price_repository::count_prices(&database, "GBP", 0, 0).unwrap(),
+        1
+    ); // allow-unwrap: test setup.
+}
+#[test]
 fn delete_stored_prices_validates_and_deduplicates_the_snapshot_batch() {
     let database = Database::open_in_memory().unwrap();
     for (symbol, close_time, close) in [
@@ -1379,15 +1422,31 @@ fn delete_stored_prices_validates_and_deduplicates_the_snapshot_batch() {
         .unwrap();
     }
     assert!(matches!(
-        delete_stored_prices(&database, &[]),
+        delete_stored_prices(
+            &database,
+            &PriceBulkTarget::Selection {
+                close_times: Vec::new(),
+            },
+        ),
         Err(PriceServiceError::Validation(_))
     ),);
     assert!(matches!(
-        delete_stored_prices(&database, &[0]),
+        delete_stored_prices(
+            &database,
+            &PriceBulkTarget::Selection {
+                close_times: vec![0],
+            },
+        ),
         Err(PriceServiceError::Price(PriceError::InvalidTimestamp(0)))
     ),);
     assert_eq!(
-        delete_stored_prices(&database, &[100, 100, 300]).unwrap(),
+        delete_stored_prices(
+            &database,
+            &PriceBulkTarget::Selection {
+                close_times: vec![100, 100, 300],
+            },
+        )
+        .unwrap(),
         3
     );
     assert_eq!(

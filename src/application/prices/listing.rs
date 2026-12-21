@@ -1,4 +1,5 @@
 use super::*;
+use crate::domain::price::PriceBulkTarget;
 /// Largest page the listing endpoint serves; bigger requests are clamped
 /// instead of rejected so a misbehaving client cannot force a full-table
 /// scan into one response.
@@ -112,28 +113,39 @@ pub fn update_stored_price(
     }
     Ok(price)
 }
-/// Delete every stored price at the given close times in one batch.
-///
-/// A close time identifies a whole price snapshot: every symbol stored at that
-/// moment is removed, including the conversions other currencies expose in the
-/// table's tooltip. Other close times are left untouched. The selection is
-/// validated and deduplicated before the repository runs its single
-/// transaction.
+/// Delete price snapshots by explicit close times or by the listed symbol and
+/// inclusive time bounds. A close time still removes every stored currency at
+/// that moment.
 pub fn delete_stored_prices(
     database: &Database,
-    close_times: &[i64],
+    target: &PriceBulkTarget,
 ) -> Result<usize, PriceServiceError> {
-    let mut close_times = close_times.to_vec();
-    close_times.sort_unstable();
-    close_times.dedup();
-    if close_times.is_empty() {
-        return Err(PriceServiceError::Validation(
-            "Select at least one price to delete.".to_string(),
-        ));
-    }
-    if let Some(invalid) = close_times.iter().find(|&&close_time| close_time <= 0) {
-        return Err(PriceError::InvalidTimestamp(*invalid).into());
-    }
+    let close_times = match target {
+        PriceBulkTarget::Selection { close_times } => {
+            let mut close_times = close_times.clone();
+            close_times.sort_unstable();
+            close_times.dedup();
+            if close_times.is_empty() {
+                return Err(PriceServiceError::Validation(
+                    "Select at least one price to delete.".to_string(),
+                ));
+            }
+            if let Some(invalid) = close_times.iter().find(|&&close_time| close_time <= 0) {
+                return Err(PriceError::InvalidTimestamp(*invalid).into());
+            }
+            close_times
+        }
+        PriceBulkTarget::All {
+            symbol,
+            from_time,
+            to_time,
+        } => {
+            let symbol = normalize_symbol(symbol)?;
+            return Ok(price_repository::delete_prices_in_range(
+                database, &symbol, *from_time, *to_time,
+            )?);
+        }
+    };
     Ok(price_repository::delete_prices(database, &close_times)?)
 }
 /// Read the stored prices of the other symbols at the same close time: the

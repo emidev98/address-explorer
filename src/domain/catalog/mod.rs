@@ -233,6 +233,14 @@ pub enum CatalogDeleteOutcome {
     Deleted(CatalogDeleteSummary),
     ConfirmationRequired(Box<CatalogDeletePreview>),
 }
+/// Target of a bulk catalog provider action: selected provider ids, or every
+/// provider of the requested catalog kind.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum CatalogBulkTarget {
+    Selection { ids: Vec<i64> },
+    All,
+}
 /// One row of an import preview.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogImportRowPreview {

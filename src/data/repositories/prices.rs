@@ -310,6 +310,29 @@ pub fn delete_prices(database: &Database, close_times: &[i64]) -> Result<usize, 
     transaction.commit()?;
     Ok(deleted)
 }
+/// Delete every stored price at close times that have a row for `symbol`
+/// inside the inclusive open-ended bounds. Every currency stored at those
+/// close times is removed in one transaction.
+pub fn delete_prices_in_range(
+    database: &Database,
+    symbol: &str,
+    from_time: i64,
+    to_time: i64,
+) -> Result<usize, DatabaseError> {
+    let mut connection = database.connection()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let deleted = transaction.execute(
+        "DELETE FROM historical_prices WHERE close_time IN (
+             SELECT close_time FROM historical_prices
+             WHERE symbol = ?1
+               AND (?2 <= 0 OR close_time >= ?2)
+               AND (?3 <= 0 OR close_time <= ?3)
+         )",
+        params![symbol, from_time, to_time],
+    )?;
+    transaction.commit()?;
+    Ok(deleted)
+}
 /// Time span of the stored history of `symbol`: the oldest and newest close
 /// time, or `None` when the symbol has no rows.
 pub fn price_series_range(

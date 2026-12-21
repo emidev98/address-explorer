@@ -9,7 +9,7 @@ use serde_json::Value;
 
 /// Version of the worker message contract. Bump whenever a request/response
 /// payload or an endpoint name changes incompatibly.
-pub const WORKER_PROTOCOL_VERSION: u32 = 14;
+pub const WORKER_PROTOCOL_VERSION: u32 = 15;
 
 /// Name of the SQLite file inside the browser VFS.
 pub const WEB_DATABASE_FILE: &str = "address-explorer.db";
@@ -98,7 +98,7 @@ mod tests {
     use super::WORKER_PROTOCOL_VERSION;
 
     #[test]
-    fn worker_protocol_version_is_fourteen() {
-        assert_eq!(WORKER_PROTOCOL_VERSION, 14);
+    fn worker_protocol_version_is_fifteen() {
+        assert_eq!(WORKER_PROTOCOL_VERSION, 15);
     }
 }

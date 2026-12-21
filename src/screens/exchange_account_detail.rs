@@ -17,11 +17,31 @@ use crate::domain::civil_time;
 use crate::domain::exchange::csv::is_bitcoin_currency;
 use crate::domain::exchange::{
     ExchangeAccountDetail as ExchangeAccountDetailData, ExchangeTransaction,
-    ExchangeTransactionTableQuery, ImportDataSummary,
+    ExchangeTransactionBulkTarget, ExchangeTransactionTableQuery, ImportDataSummary,
 };
 use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
+#[derive(Debug, Clone, PartialEq)]
+enum TransactionDeleteTarget {
+    Selection(Vec<ExchangeTransaction>),
+    All { count: Option<u64> },
+}
+impl TransactionDeleteTarget {
+    fn into_bulk_target(self) -> ExchangeTransactionBulkTarget {
+        match self {
+            Self::Selection(rows) => ExchangeTransactionBulkTarget::Selection {
+                ids: rows.iter().map(|row| row.id).collect(),
+            },
+            Self::All { .. } => ExchangeTransactionBulkTarget::All,
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq)]
+struct PendingTransactionDelete {
+    target: TransactionDeleteTarget,
+    bulk: bool,
+}
 #[component]
 pub fn ExchangeAccountDetail(
     account_id: i64,
@@ -38,7 +58,7 @@ pub fn ExchangeAccountDetail(
     let mut loaded_query = use_signal(|| Option::<String>::None);
     let mut show_import_data = use_signal(|| false);
     let mut link_target = use_signal(|| Option::<ExchangeTransaction>::None);
-    let mut delete_target = use_signal(|| Option::<(Vec<ExchangeTransaction>, bool)>::None);
+    let mut delete_target = use_signal(|| Option::<PendingTransactionDelete>::None);
     let selection = use_table_selection::<i64>();
     let selected_transactions = use_signal(BTreeMap::<i64, ExchangeTransaction>::new);
     let mut reconciling = use_signal(|| false);
@@ -143,7 +163,7 @@ pub fn ExchangeAccountDetail(
         _ => None,
     };
     let delete_action_label = if selected_count == 0 {
-        "Select transactions to delete".to_string()
+        "Delete all transactions".to_string()
     } else {
         format!(
             "Delete {selected_count} {}",
@@ -175,23 +195,36 @@ pub fn ExchangeAccountDetail(
                             button {
                                 r#type: "button",
                                 class: "md3-icon-button md3-icon-button-danger",
-                                disabled: selection.is_empty(),
                                 title: "{delete_action_label}",
                                 aria_label: "{delete_action_label}",
                                 onclick: move |_| {
-                                    let selected_ids = selection.selected_ids();
-                                    let rows = selected_rows(
-                                        &selected_transactions.read(),
-                                        &selected_ids,
-                                    );
-                                    if rows.is_empty() {
-                                        return;
-                                    }
-                                    if editor_transaction().as_ref().is_some_and(|row| selected_ids.contains(&row.id)) {
+                                    let target = if selection.is_empty() {
+                                        TransactionDeleteTarget::All { count: total }
+                                    } else {
+                                        let selected_ids = selection.selected_ids();
+                                        let rows = selected_rows(
+                                            &selected_transactions.read(),
+                                            &selected_ids,
+                                        );
+                                        if rows.is_empty() {
+                                            return;
+                                        }
+                                        TransactionDeleteTarget::Selection(rows)
+                                    };
+                                    let editor_removed = match &target {
+                                        TransactionDeleteTarget::Selection(rows) => editor_transaction()
+                                            .as_ref()
+                                            .is_some_and(|row| rows.iter().any(|selected| selected.id == row.id)),
+                                        TransactionDeleteTarget::All { .. } => editor_transaction().is_some(),
+                                    };
+                                    if editor_removed {
                                         close_editor.call(());
                                     }
                                     if confirm_destructive {
-                                        delete_target.set(Some((rows, true)));
+                                        delete_target.set(Some(PendingTransactionDelete {
+                                            target,
+                                            bulk: true,
+                                        }));
                                     } else {
                                         remove_transactions(
                                             toast,
@@ -200,7 +233,7 @@ pub fn ExchangeAccountDetail(
                                             exchange_id,
                                             selection,
                                             selected_transactions,
-                                            rows,
+                                            target,
                                             true,
                                         );
                                     }
@@ -349,11 +382,14 @@ pub fn ExchangeAccountDetail(
                                                             if editor_transaction().as_ref().is_some_and(|row| row.id == delete_row.id) {
                                                                 close_editor.call(());
                                                             }
+                                                            let target = TransactionDeleteTarget::Selection(vec![
+                                                                delete_row.clone(),
+                                                            ]);
                                                             if confirm_destructive {
-                                                                delete_target.set(Some((
-                                                                    vec![delete_row.clone()],
-                                                                    false,
-                                                                )));
+                                                                delete_target.set(Some(PendingTransactionDelete {
+                                                                    target,
+                                                                    bulk: false,
+                                                                }));
                                                             } else {
                                                                 remove_transactions(
                                                                     toast,
@@ -362,7 +398,7 @@ pub fn ExchangeAccountDetail(
                                                                     exchange_id,
                                                                     selection,
                                                                     selected_transactions,
-                                                                    vec![delete_row.clone()],
+                                                                    target,
                                                                     false,
                                                                 );
                                                             }
@@ -592,26 +628,45 @@ pub fn ExchangeAccountDetail(
                 }
             }
         }
-        if let Some((delete_rows, bulk)) = delete_target() {
+        if let Some(pending) = delete_target() {
             {
-                let count = delete_rows.len();
-                let (title, message) = if count == 1 {
-                    (
+                let target = pending.target;
+                let bulk = pending.bulk;
+                let (title, message) = match &target {
+                    TransactionDeleteTarget::Selection(rows) if rows.len() == 1 => (
                         "Remove transaction".to_string(),
                         format!(
                             "Remove this {} transaction from {}?",
-                            delete_rows[0].tx_type.as_str(),
+                            rows[0].tx_type.as_str(),
                             account.name,
                         ),
-                    )
-                } else {
-                    (
+                    ),
+                    TransactionDeleteTarget::Selection(rows) => (
                         "Remove transactions".to_string(),
                         format!(
-                            "Remove {count} selected transactions from {}? This cannot be undone.",
+                            "Remove {} selected transactions from {}? This cannot be undone.",
+                            rows.len(),
                             account.name,
                         ),
-                    )
+                    ),
+                    TransactionDeleteTarget::All { count: Some(1) } => (
+                        "Remove transaction".to_string(),
+                        format!("Remove the transaction from {}?", account.name),
+                    ),
+                    TransactionDeleteTarget::All { count: Some(count) } => (
+                        "Remove transactions".to_string(),
+                        format!(
+                            "Remove all {count} transactions from {}? This cannot be undone.",
+                            account.name,
+                        ),
+                    ),
+                    TransactionDeleteTarget::All { count: None } => (
+                        "Remove transactions".to_string(),
+                        format!(
+                            "Remove all transactions from {}? This cannot be undone.",
+                            account.name,
+                        ),
+                    ),
                 };
                 rsx! {
                     ConfirmDialog {
@@ -622,13 +677,14 @@ pub fn ExchangeAccountDetail(
                         on_cancel: move | _ |
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 delete_target.set(None),
                         on_confirm: move |_| {
-                            let delete_rows = delete_rows.clone();
-                            if editor_transaction()
-                                .as_ref()
-                                .is_some_and(|row| {
-                                    delete_rows.iter().any(|selected| selected.id == row.id)
-                                })
-                            {
+                            let target = target.clone();
+                            let editor_removed = match &target {
+                                TransactionDeleteTarget::Selection(rows) => editor_transaction()
+                                    .as_ref()
+                                    .is_some_and(|row| rows.iter().any(|selected| selected.id == row.id)),
+                                TransactionDeleteTarget::All { .. } => editor_transaction().is_some(),
+                            };
+                            if editor_removed {
                                 close_editor.call(());
                             }
                             delete_target.set(None);
@@ -639,7 +695,7 @@ pub fn ExchangeAccountDetail(
                                 exchange_id,
                                 selection,
                                 selected_transactions,
-                                delete_rows,
+                                target,
                                 bulk,
                             );
                         },
@@ -700,15 +756,20 @@ fn remove_transactions(
     exchange_id: i64,
     mut selection: TableSelection<i64>,
     mut selected_transactions: Signal<BTreeMap<i64, ExchangeTransaction>>,
-    rows: Vec<ExchangeTransaction>,
+    target: TransactionDeleteTarget,
     bulk: bool,
 ) {
-    if rows.is_empty() {
+    let target_ids = match &target {
+        TransactionDeleteTarget::Selection(rows) => {
+            rows.iter().map(|row| row.id).collect::<Vec<_>>()
+        }
+        TransactionDeleteTarget::All { .. } => Vec::new(),
+    };
+    if matches!(&target, TransactionDeleteTarget::Selection(rows) if rows.is_empty()) {
         return;
     }
-    let ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
     spawn(async move {
-        let result = delete_exchange_transactions_api(exchange_id, ids.clone()).await;
+        let result = delete_exchange_transactions_api(exchange_id, target.into_bulk_target()).await;
         let succeeded = result.is_ok();
         match result {
             Ok(0) => toast.error("No exchange transactions were found to remove."),
@@ -716,13 +777,13 @@ fn remove_transactions(
             Ok(deleted) => toast.success(format!("Removed {deleted} exchange transactions.")),
             Err(error) => toast.error(format!("Could not remove the transactions: {error}")),
         }
-        selection.finish_delete(succeeded, bulk, &ids);
+        selection.finish_delete(succeeded, bulk, &target_ids);
         if succeeded {
             if bulk {
                 selected_transactions.write().clear();
             } else {
                 let mut map = selected_transactions.write();
-                for id in &ids {
+                for id in &target_ids {
                     map.remove(id);
                 }
             }

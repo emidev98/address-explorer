@@ -275,6 +275,22 @@ pub struct ExchangeTransactionTableQuery {
     #[serde(flatten)]
     pub table: TableQuery,
 }
+/// Target of a bulk exchange-account action: selected account ids, or every
+/// listed account that has ledger rows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ExchangeAccountBulkTarget {
+    Selection { ids: Vec<i64> },
+    All,
+}
+/// Target of a bulk ledger-transaction delete: selected transaction ids, or
+/// every transaction of the requested account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ExchangeTransactionBulkTarget {
+    Selection { ids: Vec<i64> },
+    All,
+}
 /// Manual mapping between CSV headers and canonical exchange fields.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]

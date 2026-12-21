@@ -1,11 +1,11 @@
 //! Browser wrappers for the exchange ledger endpoints.
 
 use crate::domain::exchange::{
-    ExchangeAccount, ExchangeAccountDetail, ExchangeAccountList, ExchangeAccountTableQuery,
-    ExchangeGapIndexSummary, ExchangeLinkOutcome, ExchangeReconcileBatchSummary,
-    ExchangeTransaction, ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest,
-    ExchangeTransactionTableQuery, ImportDataMapping, ImportDataPreview, ImportDataSummary,
-    OnChainLinkCandidateView,
+    ExchangeAccount, ExchangeAccountBulkTarget, ExchangeAccountDetail, ExchangeAccountList,
+    ExchangeAccountTableQuery, ExchangeGapIndexSummary, ExchangeLinkOutcome,
+    ExchangeReconcileBatchSummary, ExchangeTransaction, ExchangeTransactionBulkTarget,
+    ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest, ExchangeTransactionTableQuery,
+    ImportDataMapping, ImportDataPreview, ImportDataSummary, OnChainLinkCandidateView,
 };
 use crate::domain::table::TablePage;
 use dioxus_fullstack_core::ServerFnError;
@@ -45,8 +45,10 @@ pub async fn update_exchange_account_api(
     )
 }
 
-pub async fn delete_exchange_accounts_api(ids: Vec<i64>) -> Result<usize, ServerFnError> {
-    crate::web_post_body!("exchanges.delete", "/api/exchanges/delete", { "ids": ids })
+pub async fn delete_exchange_accounts_api(
+    target: ExchangeAccountBulkTarget,
+) -> Result<usize, ServerFnError> {
+    crate::web_post_body!("exchanges.delete", "/api/exchanges/delete", { "target": target })
 }
 
 pub async fn preview_import_data_api(
@@ -114,13 +116,13 @@ pub async fn save_exchange_transaction_api(
 
 pub async fn delete_exchange_transactions_api(
     account_id: i64,
-    ids: Vec<i64>,
+    target: ExchangeTransactionBulkTarget,
 ) -> Result<usize, ServerFnError> {
     let path = format!("/api/exchanges/{account_id}/transactions/delete");
     crate::web_post_body!(
         "exchanges.transactions_delete",
         &path,
-        { "account_id": account_id, "ids": ids }
+        { "account_id": account_id, "target": target }
     )
 }
 
@@ -130,9 +132,9 @@ pub async fn reconcile_exchange_account_api(account_id: i64) -> Result<(), Serve
 }
 
 pub async fn reconcile_exchange_accounts_api(
-    ids: Vec<i64>,
+    target: ExchangeAccountBulkTarget,
 ) -> Result<ExchangeReconcileBatchSummary, ServerFnError> {
-    crate::web_post_body!("exchanges.reconcile_many", "/api/exchanges/reconcile", { "ids": ids })
+    crate::web_post_body!("exchanges.reconcile_many", "/api/exchanges/reconcile", { "target": target })
 }
 
 pub async fn exchange_link_candidates_api(

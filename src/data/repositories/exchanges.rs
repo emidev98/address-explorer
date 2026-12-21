@@ -286,6 +286,37 @@ pub fn delete_accounts(database: &Database, ids: &[i64]) -> Result<usize, Databa
     }
     let mut connection = database.connection()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let deleted = delete_accounts_in_transaction(&transaction, ids)?;
+    transaction.commit()?;
+    Ok(deleted)
+}
+/// Delete every exchange account that has ledger rows in one transaction.
+pub fn delete_listed_accounts(database: &Database) -> Result<usize, DatabaseError> {
+    let mut connection = database.connection()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let ids = {
+        let mut statement = transaction.prepare(
+            "SELECT a.id FROM exchange_accounts a
+             WHERE EXISTS (
+                 SELECT 1 FROM exchange_transactions t WHERE t.exchange_id = a.id
+             )
+             ORDER BY a.id",
+        )?;
+        let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let deleted = if ids.is_empty() {
+        0
+    } else {
+        delete_accounts_in_transaction(&transaction, &ids)?
+    };
+    transaction.commit()?;
+    Ok(deleted)
+}
+fn delete_accounts_in_transaction(
+    transaction: &Transaction<'_>,
+    ids: &[i64],
+) -> Result<usize, DatabaseError> {
     let placeholders = placeholders(ids.len());
     let provider_ids = {
         let mut statement = transaction.prepare(&format!(
@@ -300,10 +331,22 @@ pub fn delete_accounts(database: &Database, ids: &[i64]) -> Result<usize, Databa
         params_from_iter(ids.iter()),
     )?;
     for provider_id in provider_ids {
-        refresh_provider_balance_tx(&transaction, provider_id)?;
+        refresh_provider_balance_tx(transaction, provider_id)?;
     }
-    transaction.commit()?;
     Ok(deleted)
+}
+/// Ids of every exchange account listed in the table (accounts with ledger rows).
+pub fn list_listed_account_ids(database: &Database) -> Result<Vec<i64>, DatabaseError> {
+    let connection = database.connection()?;
+    let mut statement = connection.prepare(
+        "SELECT a.id FROM exchange_accounts a
+         WHERE EXISTS (
+             SELECT 1 FROM exchange_transactions t WHERE t.exchange_id = a.id
+         )
+         ORDER BY a.id",
+    )?;
+    let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 /// Refresh the stored ledger balance of one provider.
 ///
@@ -724,6 +767,38 @@ pub fn delete_transactions(
              WHERE exchange_id = ?1 AND id IN ({id_placeholders})",
         ),
         parameters.as_slice(),
+    )?;
+    if deleted > 0 {
+        transaction.execute(
+            "UPDATE exchange_accounts SET last_modified_at = ?2 WHERE id = ?1",
+            params![exchange_id, now],
+        )?;
+    }
+    if let Some(provider_id) = provider_id {
+        refresh_provider_balance_tx(&transaction, provider_id)?;
+    }
+    transaction.commit()?;
+    Ok(deleted)
+}
+/// Delete every ledger transaction of one account in one transaction.
+pub fn delete_transactions_for_account(
+    database: &Database,
+    exchange_id: i64,
+) -> Result<usize, DatabaseError> {
+    let now = civil_time::now_epoch_seconds();
+    let mut connection = database.connection()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let provider_id: Option<i64> = transaction
+        .query_row(
+            "SELECT provider_id FROM exchange_accounts WHERE id = ?1",
+            [exchange_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .flatten();
+    let deleted = transaction.execute(
+        "DELETE FROM exchange_transactions WHERE exchange_id = ?1",
+        [exchange_id],
     )?;
     if deleted > 0 {
         transaction.execute(

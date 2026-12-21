@@ -3,6 +3,7 @@
 use super::open_database;
 #[cfg(feature = "server")]
 use crate::application::transactions::TransactionService;
+use crate::domain::address::AddressBulkTarget;
 use crate::domain::transaction::{TransactionSyncBatchSummary, TransactionSyncSummary};
 use dioxus::prelude::*;
 /// Fetch and persist the transaction history for one stored address.
@@ -26,11 +27,11 @@ pub async fn sync_address_transactions_api(
 #[server]
 #[post("/api/addresses/transactions/sync")]
 pub async fn sync_addresses_transactions_api(
-    addresses: Vec<String>,
+    target: AddressBulkTarget,
 ) -> Result<TransactionSyncBatchSummary, ServerFnError> {
-    remote_post!("/api/addresses/transactions/sync", [], [], [addresses]);
+    remote_post!("/api/addresses/transactions/sync", [], [], [target]);
     TransactionService::connect(open_database()?)
-        .sync_addresses_transactions(&addresses)
+        .sync_addresses_transactions(&target)
         .await
         .map_err(|error| ServerFnError::new(error.to_string()))
 }

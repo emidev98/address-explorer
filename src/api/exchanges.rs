@@ -4,11 +4,11 @@ use super::open_database;
 #[cfg(feature = "server")]
 use crate::application::exchanges::ExchangeService;
 use crate::domain::exchange::{
-    ExchangeAccount, ExchangeAccountDetail, ExchangeAccountList, ExchangeAccountTableQuery,
-    ExchangeGapIndexSummary, ExchangeLinkOutcome, ExchangeReconcileBatchSummary,
-    ExchangeTransaction, ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest,
-    ExchangeTransactionTableQuery, ImportDataMapping, ImportDataPreview, ImportDataSummary,
-    OnChainLinkCandidateView,
+    ExchangeAccount, ExchangeAccountBulkTarget, ExchangeAccountDetail, ExchangeAccountList,
+    ExchangeAccountTableQuery, ExchangeGapIndexSummary, ExchangeLinkOutcome,
+    ExchangeReconcileBatchSummary, ExchangeTransaction, ExchangeTransactionBulkTarget,
+    ExchangeTransactionSaveOutcome, ExchangeTransactionSaveRequest, ExchangeTransactionTableQuery,
+    ImportDataMapping, ImportDataPreview, ImportDataSummary, OnChainLinkCandidateView,
 };
 use crate::domain::table::TablePage;
 use dioxus::prelude::*;
@@ -61,10 +61,12 @@ pub async fn update_exchange_account_api(
 /// transaction. Returns the number of deleted accounts.
 #[server]
 #[post("/api/exchanges/delete")]
-pub async fn delete_exchange_accounts_api(ids: Vec<i64>) -> Result<usize, ServerFnError> {
-    remote_post!("/api/exchanges/delete", [], [], [ids]);
+pub async fn delete_exchange_accounts_api(
+    target: ExchangeAccountBulkTarget,
+) -> Result<usize, ServerFnError> {
+    remote_post!("/api/exchanges/delete", [], [], [target]);
     ExchangeService::connect(open_database()?)
-        .delete_accounts(&ids)
+        .delete_accounts(&target)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 #[server]
@@ -151,16 +153,16 @@ pub async fn save_exchange_transaction_api(
 #[post("/api/exchanges/:account_id/transactions/delete")]
 pub async fn delete_exchange_transactions_api(
     account_id: i64,
-    ids: Vec<i64>,
+    target: ExchangeTransactionBulkTarget,
 ) -> Result<usize, ServerFnError> {
     remote_post!(
         "/api/exchanges/{}/transactions/delete",
         [account_id],
         [],
-        [ids]
+        [target]
     );
     ExchangeService::connect(open_database()?)
-        .delete_transactions(account_id, &ids)
+        .delete_transactions(account_id, &target)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 #[server]
@@ -177,11 +179,11 @@ pub async fn reconcile_exchange_account_api(account_id: i64) -> Result<(), Serve
 #[server]
 #[post("/api/exchanges/reconcile")]
 pub async fn reconcile_exchange_accounts_api(
-    ids: Vec<i64>,
+    target: ExchangeAccountBulkTarget,
 ) -> Result<ExchangeReconcileBatchSummary, ServerFnError> {
-    remote_post!("/api/exchanges/reconcile", [], [], [ids]);
+    remote_post!("/api/exchanges/reconcile", [], [], [target]);
     ExchangeService::connect(open_database()?)
-        .reconcile_many(&ids)
+        .reconcile_many(&target)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 #[server]

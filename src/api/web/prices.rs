@@ -1,8 +1,8 @@
 //! Browser wrappers for the price endpoints.
 
 use crate::domain::price::{
-    CurrencyHistorySummary, FiatCurrency, Price, PricePage, PriceSeries, PriceSyncSummary,
-    PriceTableQuery, SyncGranularity,
+    CurrencyHistorySummary, FiatCurrency, Price, PriceBulkTarget, PricePage, PriceSeries,
+    PriceSyncSummary, PriceTableQuery, SyncGranularity,
 };
 use dioxus_fullstack_core::ServerFnError;
 
@@ -65,8 +65,8 @@ pub async fn update_price_api(
     )
 }
 
-pub async fn delete_prices_api(close_times: Vec<i64>) -> Result<usize, ServerFnError> {
-    crate::web_post_body!("prices.delete", "/api/prices/delete", { "close_times": close_times })
+pub async fn delete_prices_api(target: PriceBulkTarget) -> Result<usize, ServerFnError> {
+    crate::web_post_body!("prices.delete", "/api/prices/delete", { "target": target })
 }
 
 pub async fn price_series_api(
