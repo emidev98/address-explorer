@@ -36,15 +36,6 @@ pub async fn dispatch(
     let database = &db.database;
     match endpoint {
         // ---- addresses ----
-        "addresses.cost_basis" => {
-            let query: domain::cost_basis::AddressCostBasisQuery = arg(&payload, "query")?;
-            encode(
-                application::cost_basis::AddressCostBasisService::connect(database.clone())
-                    .cost_basis(&query)
-                    .await
-                    .map_err(|error| error.to_string())?,
-            )
-        }
         "addresses.overview" => {
             let query = arg(&payload, "query")?;
             encode(

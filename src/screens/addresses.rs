@@ -1,6 +1,4 @@
-use crate::api::addresses::{
-    address_cost_basis_api, addresses_overview_api, delete_addresses_api, validate_address_api,
-};
+use crate::api::addresses::{addresses_overview_api, delete_addresses_api, validate_address_api};
 use crate::api::prices::{price_series_api, sync_prices_api};
 use crate::api::settings::save_addresses_chart_view_api;
 use crate::api::transactions::{sync_address_transactions_api, sync_addresses_transactions_api};
@@ -11,7 +9,7 @@ use crate::components::{
     write_clipboard_text, AddressEditData, BadgeSize, BalanceKpi, ConfirmDialog, HoldingSlice,
     HoldingsDistributionChart, Icon, IconName, ImportAddressDialog, ImportAddressDialogMode, Kpi,
     PageHeader, PriceTrendChart, ProviderBadge, SortableHeader, TablePagination, TableSelection,
-    TableSelectionCell, TableSelectionHeader, Toast, ToastKind, UnrealizedKpi,
+    TableSelectionCell, TableSelectionHeader, Toast, ToastKind,
 };
 use crate::domain::address::{
     AddressActivityDetail, AddressImportResult, AddressOverview, AddressOverviewItem,
@@ -20,7 +18,6 @@ use crate::domain::address::{
 use crate::domain::civil_time::{
     format_datetime, format_day_month_datetime, now_epoch_seconds, start_of_day,
 };
-use crate::domain::cost_basis::{warning_messages, AddressCostBasis, AddressCostBasisQuery};
 use crate::domain::interface_settings::AddressesChartView;
 use crate::domain::price::{sats_to_fiat, Price, PriceSeries, SyncGranularity};
 use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
@@ -63,15 +60,6 @@ pub fn Addresses() -> Element {
         .map_err(|err| err.to_string())
     });
     let latest_price_resource = use_latest_price();
-    let mut cost_basis = use_resource(move || {
-        let scope = scope_filter();
-        let currency = fiat.code();
-        async move {
-            address_cost_basis_api(AddressCostBasisQuery { scope, currency })
-                .await
-                .map_err(|err| err.to_string())
-        }
-    });
     use_effect(move || {
         if interface_settings.get().addresses_chart_view != AddressesChartView::Activity {
             return;
@@ -118,10 +106,6 @@ pub fn Addresses() -> Element {
     let latest_price = latest_price_resource().flatten();
     let latest_value = latest_price.as_ref().map(|price| price.close);
     let latest_price_time = latest_price.as_ref().map(|price| price.close_time);
-    let cost_basis_warnings = match cost_basis() {
-        Some(Ok(data)) => warning_messages(&data.warnings),
-        _ => Vec::new(),
-    };
     let stale_price = latest_price_ready
         && latest_price_time
             .is_none_or(|close_time| close_time < start_of_day(now_epoch_seconds()));
@@ -256,7 +240,6 @@ pub fn Addresses() -> Element {
                                                     bulk_sync_loading,
                                                     toast,
                                                     overview,
-                                                    cost_basis,
                                                     selection,
                                                     addresses,
                                                 );
@@ -283,7 +266,6 @@ pub fn Addresses() -> Element {
                                                     toast,
                                                     addresses_to_remove,
                                                     overview,
-                                                    cost_basis,
                                                     selection,
                                                     confirm_destructive,
                                                     addresses,
@@ -462,7 +444,6 @@ pub fn Addresses() -> Element {
                                                                     sync_states,
                                                                     toast,
                                                                     overview,
-                                                                    cost_basis,
                                                                     sync_address.clone(),
                                                                     is_exchange,
                                                                     None,
@@ -484,7 +465,6 @@ pub fn Addresses() -> Element {
                                                                     toast,
                                                                     addresses_to_remove,
                                                                     overview,
-                                                                    cost_basis,
                                                                     selection,
                                                                     confirm_destructive,
                                                                     vec![delete_address.clone()],
@@ -582,7 +562,7 @@ pub fn Addresses() -> Element {
                     "Import Address"
                 }
             }
-            div { class: "md3-kpi-grid-four",
+            div { class: "md3-kpi-grid-three",
                 Kpi {
                     title: "Addresses".to_string(),
                     value: kpi_values[0].clone(),
@@ -599,19 +579,6 @@ pub fn Addresses() -> Element {
                     latest_price_time,
                     currency: symbol.clone(),
                     loading,
-                }
-                UnrealizedKpi {
-                    cost_basis,
-                    latest_price: latest_price_resource,
-                    price_ready: latest_price_ready,
-                    currency: symbol.clone(),
-                }
-            }
-            if !cost_basis_warnings.is_empty() {
-                div { class: "md3-exchange-warning-banner", role: "status",
-                    for message in cost_basis_warnings {
-                        div { "{message}" }
-                    }
                 }
             }
             if overview_ready {
@@ -658,7 +625,6 @@ pub fn Addresses() -> Element {
                                                     toast,
                                                     latest_price_resource,
                                                     price_series,
-                                                    cost_basis,
                                                     tooltip_symbol.clone(),
                                                 )
                                             },
@@ -789,7 +755,6 @@ pub fn Addresses() -> Element {
                         show_import_dialog.set(false);
                         edit_target.set(None);
                         overview.restart();
-                        cost_basis.restart();
                     },
                     on_updated: move |updated: StoredAddress| {
                         let previous_exchange = edit_target()
@@ -803,7 +768,6 @@ pub fn Addresses() -> Element {
                         show_import_dialog.set(false);
                         edit_target.set(None);
                         overview.restart();
-                        cost_basis.restart();
                         if history_cleared {
                             let announcement = format!(
                                 "Address {} updated; its indexed history was cleared.",
@@ -813,7 +777,6 @@ pub fn Addresses() -> Element {
                                 sync_states,
                                 toast,
                                 overview,
-                                cost_basis,
                                 updated.address,
                                 true,
                                 Some(announcement),
@@ -852,14 +815,7 @@ pub fn Addresses() -> Element {
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             _ | addresses_to_remove.set(None),
                             on_confirm: move |_| {
                                 if let Some(addresses) = addresses_to_remove() {
-                                    remove_addresses(
-                                        toast,
-                                        selection,
-                                        addresses_to_remove,
-                                        overview,
-                                        cost_basis,
-                                        addresses,
-                                    );
+                                    remove_addresses(toast, selection, addresses_to_remove, overview, addresses);
                                 }
                             },
                         }
@@ -916,7 +872,6 @@ fn start_address_delete(
     toast: Toast,
     mut addresses_to_remove: Signal<Option<Vec<String>>>,
     overview: Resource<Result<AddressOverview, String>>,
-    cost_basis: Resource<Result<AddressCostBasis, String>>,
     selection: TableSelection<String>,
     confirm_destructive: bool,
     addresses: Vec<String>,
@@ -927,14 +882,7 @@ fn start_address_delete(
     if confirm_destructive {
         addresses_to_remove.set(Some(addresses));
     } else {
-        remove_addresses(
-            toast,
-            selection,
-            addresses_to_remove,
-            overview,
-            cost_basis,
-            addresses,
-        );
+        remove_addresses(toast, selection, addresses_to_remove, overview, addresses);
     }
 }
 /// Delete the selected addresses after confirmation and refresh the page.
@@ -946,7 +894,6 @@ fn remove_addresses(
     mut selection: TableSelection<String>,
     mut addresses_to_remove: Signal<Option<Vec<String>>>,
     mut overview: Resource<Result<AddressOverview, String>>,
-    mut cost_basis: Resource<Result<AddressCostBasis, String>>,
     addresses: Vec<String>,
 ) {
     let count = addresses.len();
@@ -980,7 +927,6 @@ fn remove_addresses(
         selection.clear();
         addresses_to_remove.set(None);
         overview.restart();
-        cost_basis.restart();
     });
 }
 /// Copy one address to the clipboard and report the outcome in a toast.
@@ -1024,7 +970,6 @@ fn start_transaction_sync(
     mut sync_states: Signal<BTreeMap<String, SyncState>>,
     mut toast: Toast,
     mut overview: Resource<Result<AddressOverview, String>>,
-    mut cost_basis: Resource<Result<AddressCostBasis, String>>,
     address: String,
     related_search: bool,
     announcement: Option<String>,
@@ -1056,7 +1001,6 @@ fn start_transaction_sync(
             .write()
             .insert(address, SyncState { loading: false });
         overview.restart();
-        cost_basis.restart();
     });
 }
 /// Start the default price sync from the stale-price tooltip.
@@ -1070,7 +1014,6 @@ fn start_price_sync(
     mut toast: Toast,
     mut latest_price: Resource<Option<Price>>,
     mut price_series: Resource<Result<Option<PriceSeries>, String>>,
-    mut cost_basis: Resource<Result<AddressCostBasis, String>>,
     symbol: String,
 ) {
     let (from_day, to_day) = default_price_range();
@@ -1092,7 +1035,6 @@ fn start_price_sync(
         }
         latest_price.restart();
         price_series.restart();
-        cost_basis.restart();
     });
 }
 /// Prepend the context of an edit-triggered sync to its result message.
@@ -1114,7 +1056,6 @@ fn start_bulk_transaction_sync(
     mut bulk_sync_loading: Signal<bool>,
     mut toast: Toast,
     mut overview: Resource<Result<AddressOverview, String>>,
-    mut cost_basis: Resource<Result<AddressCostBasis, String>>,
     mut selection: TableSelection<String>,
     addresses: Vec<String>,
 ) {
@@ -1168,7 +1109,6 @@ fn start_bulk_transaction_sync(
             selection.clear();
         }
         overview.restart();
-        cost_basis.restart();
     });
 }
 /// Toast for a finished bulk sync: the aggregated totals of the addresses

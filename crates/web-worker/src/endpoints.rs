@@ -6,7 +6,6 @@
 
 /// Every worker endpoint and whether success must await the commit barrier.
 pub(crate) const ENDPOINTS: &[(&str, bool)] = &[
-    ("addresses.cost_basis", false),
     ("addresses.delete", true),
     ("addresses.overview", false),
     ("addresses.save", true),
