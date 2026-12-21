@@ -6,8 +6,11 @@
 //! so all tables paginate and sort the same way. The controls only report
 //! intent through their event handlers; the screen owns the query state and
 //! the backend decides ordering.
+use super::interface_settings::{use_interface_settings, InterfaceSettingsContext};
+use super::toast::{use_toast, Toast};
+use crate::api::settings::save_table_page_size_api;
 use crate::components::Checkbox;
-use crate::domain::table::{SortDirection, TableQuery};
+use crate::domain::table::{SortDirection, TableId, TablePageSize, TableQuery};
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use std::hash::Hash;
@@ -75,18 +78,80 @@ pub fn toggled_sort(
         (Some(key.to_string()), default_direction)
     }
 }
-/// Pagination bar of a data table, rendered directly below it: Previous and
-/// Next around an editable 1-based page index and the totals. `page` is the
-/// 0-based current page; `on_page` receives the 0-based page to show.
-/// Entering an index outside the valid range clamps to it.
+/// Persisted page-size control for one table, backed by the root-loaded
+/// interface settings context so every view sees the saved value.
+#[derive(Clone, Copy)]
+pub struct TablePageSizeSetting {
+    table: TableId,
+    interface_settings: InterfaceSettingsContext,
+    page_size: Memo<TablePageSize>,
+    saving: Signal<bool>,
+    toast: Toast,
+}
+impl TablePageSizeSetting {
+    pub fn get(self) -> TablePageSize {
+        (self.page_size)()
+    }
+    pub fn saving(self) -> bool {
+        let saving = self.saving;
+        saving()
+    }
+    pub fn set(self, next: TablePageSize) {
+        let mut saving = self.saving;
+        if saving() || next == self.get() {
+            return;
+        }
+        let previous = self.get();
+        let interface_settings = self.interface_settings;
+        let mut current = interface_settings.get();
+        current.table_page_sizes.set(self.table, next);
+        interface_settings.set(current);
+        saving.set(true);
+        let mut toast = self.toast;
+        let table = self.table;
+        spawn(async move {
+            match save_table_page_size_api(table, next).await {
+                Ok(()) => {}
+                Err(error) => {
+                    let mut current = interface_settings.get();
+                    current.table_page_sizes.set(table, previous);
+                    interface_settings.set(current);
+                    toast.error(format!("Could not save the page size: {error}"));
+                }
+            }
+            saving.set(false);
+        });
+    }
+}
+/// Create the persisted page-size handle of one table.
+pub fn use_table_page_size(table: TableId) -> TablePageSizeSetting {
+    let interface_settings = use_interface_settings();
+    let toast = use_toast();
+    let page_size = use_memo(move || interface_settings.get().table_page_sizes.get(table));
+    let saving = use_signal(|| false);
+    TablePageSizeSetting {
+        table,
+        interface_settings,
+        page_size,
+        saving,
+        toast,
+    }
+}
+/// Pagination bar of a data table, rendered directly below it: the rows-per-page
+/// selector plus Previous and Next around an editable 1-based page index and
+/// the totals. `page` is the 0-based current page; `on_page` receives the
+/// 0-based page to show; `on_page_size` receives a validated rows-per-page
+/// choice. Entering an index outside the valid range clamps to it.
 #[component]
 pub fn TablePagination(
     page: u32,
-    page_size: u32,
+    page_size: TablePageSize,
     total: u64,
     on_page: EventHandler<u32>,
+    on_page_size: EventHandler<TablePageSize>,
+    #[props(default)] page_size_disabled: bool,
 ) -> Element {
-    let total_pages = total.div_ceil(u64::from(page_size.max(1))).max(1);
+    let total_pages = total.div_ceil(u64::from(page_size.rows().max(1))).max(1);
     let current_page = u64::from(page) + 1;
     let mut editing = use_signal(|| Option::<String>::None);
     let mut commit = move |_: ()| {
@@ -102,6 +167,22 @@ pub fn TablePagination(
     };
     rsx! {
         div { class: "md3-pagination",
+            label { class: "md3-pagination-size",
+                span { class: "text-body-small text-on-surface-variant", "Rows per page" }
+                select {
+                    class: "md3-input",
+                    aria_label: "Rows per page",
+                    disabled: page_size_disabled,
+                    onchange: move |event| {
+                        if let Some(next) = event.value().parse::<u32>().ok().and_then(TablePageSize::from_rows) {
+                            on_page_size.call(next);
+                        }
+                    },
+                    for size in TablePageSize::ALL {
+                        option { value: "{size.rows()}", selected: size == page_size, "{size.rows()}" }
+                    }
+                }
+            }
             button {
                 r#type: "button",
                 class: "md3-button-tonal",

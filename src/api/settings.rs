@@ -8,6 +8,7 @@ use crate::domain::interface_settings::{
     AddressesChartView, InterfaceSettings, NavigationPosition,
 };
 use crate::domain::security_settings::SecuritySettings;
+use crate::domain::table::{TableId, TablePageSize};
 use crate::domain::theme::ThemePreference;
 use dioxus::prelude::*;
 /// Read the persisted theme preference.
@@ -101,6 +102,17 @@ pub async fn save_side_nav_collapsed_api(collapsed: bool) -> Result<(), ServerFn
 pub async fn save_addresses_chart_view_api(view: AddressesChartView) -> Result<(), ServerFnError> {
     remote_post!("/api/settings/addresses-chart-view", [], [], [view]);
     settings::save_addresses_chart_view(&open_database()?, view)
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+/// Persist one table's rows-per-page preference.
+#[server]
+#[post("/api/settings/table-page-size")]
+pub async fn save_table_page_size_api(
+    table: TableId,
+    page_size: TablePageSize,
+) -> Result<(), ServerFnError> {
+    remote_post!("/api/settings/table-page-size", [], [], [table, page_size]);
+    settings::save_table_page_size(&open_database()?, table, page_size)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 

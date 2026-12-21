@@ -12,7 +12,7 @@ use crate::domain::catalog::{
 use crate::domain::table::{SortDirection, TableQuery};
 use std::collections::HashSet;
 /// Largest page a listing may request.
-const MAX_PAGE_SIZE: u32 = 100;
+const MAX_PAGE_SIZE: u32 = 500;
 /// Largest number of providers one delete may address.
 const MAX_DELETE_IDS: usize = 100;
 /// Failures of the catalog service.
@@ -472,6 +472,7 @@ mod tests {
     }
     #[test]
     fn listings_reject_platform_sorting_for_exchanges_and_clamp_pages() {
+        assert_eq!(MAX_PAGE_SIZE, 500);
         let database = Database::open_in_memory().unwrap();
         let service = CatalogService::connect(database);
         let mut exchange_query = query();

@@ -5,6 +5,7 @@ use crate::domain::interface_settings::{
     AddressesChartView, InterfaceSettings, NavigationPosition,
 };
 use crate::domain::security_settings::SecuritySettings;
+use crate::domain::table::{TableId, TablePageSize};
 use crate::domain::theme::ThemePreference;
 use dioxus_fullstack_core::ServerFnError;
 
@@ -85,6 +86,17 @@ pub async fn save_addresses_chart_view_api(view: AddressesChartView) -> Result<(
         "settings.save_addresses_chart_view",
         "/api/settings/addresses-chart-view",
         { "view": view }
+    )
+}
+
+pub async fn save_table_page_size_api(
+    table: TableId,
+    page_size: TablePageSize,
+) -> Result<(), ServerFnError> {
+    crate::web_post_body!(
+        "settings.save_table_page_size",
+        "/api/settings/table-page-size",
+        { "table": table, "page_size": page_size }
     )
 }
 

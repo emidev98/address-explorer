@@ -5,10 +5,10 @@ use crate::api::prices::{
 use crate::api::settings::save_default_fiat_currency_api;
 use crate::components::format::format_fiat;
 use crate::components::{
-    use_fiat_currency, use_interface_settings, use_table_selection, use_table_state, use_toast,
-    ConfirmDialog, DatePicker, EditPriceDialog, Icon, IconName, Modal, PageHeader, PriceTrendChart,
-    SortableHeader, SyncPricesDialog, TableMessageRow, TablePagination, TableSelection,
-    TableSelectionCell, TableSelectionHeader, TableState, Toast,
+    use_fiat_currency, use_interface_settings, use_table_page_size, use_table_selection,
+    use_table_state, use_toast, ConfirmDialog, DatePicker, EditPriceDialog, Icon, IconName, Modal,
+    PageHeader, PriceTrendChart, SortableHeader, SyncPricesDialog, TableMessageRow,
+    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, TableState, Toast,
 };
 use crate::domain::civil_time::{end_of_day, format_datetime, start_of_day};
 use crate::domain::date_selection::{DateSelection, IsoDate};
@@ -16,7 +16,7 @@ use crate::domain::price::{
     CurrencyHistorySummary, Price, PricePage, PriceSeries, PriceSyncSummary, PriceTableQuery,
     FIAT_CURRENCIES, USD_SYMBOL,
 };
-use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
+use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +90,7 @@ pub fn HistoricalPrices() -> Element {
         }
     });
     let mut table = use_table_state(SortDirection::Desc);
+    let page_size = use_table_page_size(TableId::HistoricalPrices);
     let date_selection = use_signal(DateSelection::default);
     let from_time = use_signal(|| 0_i64);
     let to_time = use_signal(|| 0_i64);
@@ -126,7 +127,7 @@ pub fn HistoricalPrices() -> Element {
                 return Ok(None);
             }
             let query = PriceTableQuery {
-                table: table.query(DEFAULT_PAGE_SIZE),
+                table: table.query(page_size.get().rows()),
                 symbol,
                 from_time: from,
                 to_time: to,
@@ -497,11 +498,16 @@ pub fn HistoricalPrices() -> Element {
                     if let Some(total) = total {
                         TablePagination {
                             page: table.page(),
-                            page_size: DEFAULT_PAGE_SIZE,
+                            page_size: page_size.get(),
                             total,
                             on_page: move |next_page| {
                                 table.page.set(next_page);
                             },
+                            on_page_size: move |next| {
+                                table.reset_page();
+                                page_size.set(next);
+                            },
+                            page_size_disabled: page_size.saving(),
                         }
                     }
                 }

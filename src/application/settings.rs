@@ -9,6 +9,7 @@ use crate::domain::interface_settings::{
 };
 use crate::domain::price::{normalize_default_symbol, normalize_symbol, PriceError};
 use crate::domain::security_settings::{SecuritySettings, SecuritySettingsError};
+use crate::domain::table::{TableId, TablePageSize};
 use crate::domain::theme::ThemePreference;
 /// Failures of the settings service: database access and invalid preference
 /// values rejected at the domain boundary.
@@ -82,6 +83,13 @@ pub fn save_addresses_chart_view(
     view: AddressesChartView,
 ) -> Result<(), DatabaseError> {
     settings_repository::save_addresses_chart_view(database, view)
+}
+pub fn save_table_page_size(
+    database: &Database,
+    table: TableId,
+    page_size: TablePageSize,
+) -> Result<(), DatabaseError> {
+    settings_repository::save_table_page_size(database, table, page_size)
 }
 
 /// Read the active security policy, seeding the recommended defaults when the

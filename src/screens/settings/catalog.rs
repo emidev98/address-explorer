@@ -7,18 +7,18 @@ use crate::api::catalogs::{
 };
 use crate::components::{
     catalog_delete_summary_message, import_result_toast, read_clipboard_text,
-    use_interface_settings, use_table_selection, use_table_state, use_toast, BadgeSize,
-    CatalogCategoriesDialog, CatalogDeleteDialog, CatalogImportDialog, CatalogTypeDialog, Icon,
-    IconName, ImportAddressDialog, ImportAddressOwner, Kpi, PageHeader, ProviderBadge,
-    SortableHeader, TableMessageRow, TablePagination, TableSelection, TableSelectionCell,
-    TableSelectionHeader, Toast,
+    use_interface_settings, use_table_page_size, use_table_selection, use_table_state, use_toast,
+    BadgeSize, CatalogCategoriesDialog, CatalogDeleteDialog, CatalogImportDialog,
+    CatalogTypeDialog, Icon, IconName, ImportAddressDialog, ImportAddressOwner, Kpi, PageHeader,
+    ProviderBadge, SortableHeader, TableMessageRow, TablePagination, TableSelection,
+    TableSelectionCell, TableSelectionHeader, Toast,
 };
 use crate::domain::address::AddressImportResult;
 use crate::domain::catalog::{
     CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogKind, CatalogType,
     CatalogTypePage,
 };
-use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
+use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
 #[component]
 pub fn SettingsWalletTypes() -> Element {
@@ -43,6 +43,11 @@ struct DeleteRequest {
 fn CatalogSettingsPage(kind: CatalogKind) -> Element {
     let mut toast = use_toast();
     let mut table = use_table_state(SortDirection::Asc);
+    let table_id = match kind {
+        CatalogKind::Wallet => TableId::WalletTypes,
+        CatalogKind::Exchange => TableId::ExchangeTypes,
+    };
+    let page_size = use_table_page_size(table_id);
     let mut selection = use_table_selection::<i64>();
     let mut show_type_dialog = use_signal(|| false);
     let mut edit_target = use_signal(|| Option::<CatalogType>::None);
@@ -66,7 +71,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
         None => (Vec::new(), None),
     };
     let mut list = use_resource(move || {
-        let query = table.query(DEFAULT_PAGE_SIZE);
+        let query = table.query(page_size.get().rows());
         async move {
             list_catalog_types_api(kind.as_str().to_string(), query)
                 .await
@@ -369,11 +374,16 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
         if let Some(total) = total {
             TablePagination {
                 page: table.page(),
-                page_size: DEFAULT_PAGE_SIZE,
+                page_size: page_size.get(),
                 total,
                 on_page: move |next| {
                     table.page.set(next);
                 },
+                on_page_size: move |next| {
+                    table.reset_page();
+                    page_size.set(next);
+                },
+                page_size_disabled: page_size.saving(),
             }
         }
     };

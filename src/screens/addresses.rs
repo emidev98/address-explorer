@@ -7,11 +7,12 @@ use crate::api::transactions::{sync_address_transactions_api, sync_addresses_tra
 use crate::components::format::{format_address, format_btc, format_fiat};
 use crate::components::{
     default_price_range, import_result_toast, read_clipboard_text, sync_outcome, use_fiat_currency,
-    use_interface_settings, use_latest_price, use_table_selection, use_table_state, use_toast,
-    write_clipboard_text, AddressEditData, BadgeSize, BalanceKpi, ConfirmDialog, HoldingSlice,
-    HoldingsDistributionChart, Icon, IconName, ImportAddressDialog, ImportAddressDialogMode, Kpi,
-    PageHeader, PriceTrendChart, ProviderBadge, SortableHeader, TablePagination, TableSelection,
-    TableSelectionCell, TableSelectionHeader, Toast, ToastKind, UnrealizedKpi,
+    use_interface_settings, use_latest_price, use_table_page_size, use_table_selection,
+    use_table_state, use_toast, write_clipboard_text, AddressEditData, BadgeSize, BalanceKpi,
+    ConfirmDialog, HoldingSlice, HoldingsDistributionChart, Icon, IconName, ImportAddressDialog,
+    ImportAddressDialogMode, Kpi, PageHeader, PriceTrendChart, ProviderBadge, SortableHeader,
+    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, Toast, ToastKind,
+    UnrealizedKpi,
 };
 use crate::domain::address::{
     AddressActivityDetail, AddressImportResult, AddressOverview, AddressOverviewItem,
@@ -23,7 +24,7 @@ use crate::domain::civil_time::{
 use crate::domain::cost_basis::{warning_messages, AddressCostBasis, AddressCostBasisQuery};
 use crate::domain::interface_settings::AddressesChartView;
 use crate::domain::price::{sats_to_fiat, Price, PriceSeries, SyncGranularity};
-use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
+use crate::domain::table::{SortDirection, TableId};
 use crate::domain::transaction::{TransactionSyncBatchSummary, TransactionSyncSummary};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
@@ -51,6 +52,7 @@ pub fn Addresses() -> Element {
     let bulk_sync_loading = use_signal(|| false);
     let mut selection = use_table_selection::<String>();
     let mut table = use_table_state(SortDirection::default());
+    let page_size = use_table_page_size(TableId::Addresses);
     let mut scope_filter = use_signal(AddressScopeFilter::default);
     let mut chart_view_saving = use_signal(|| false);
     let mut activity_window = use_signal(|| (0_i64, 0_i64));
@@ -59,7 +61,7 @@ pub fn Addresses() -> Element {
     let fiat = use_fiat_currency();
     let mut overview = use_resource(move || async move {
         addresses_overview_api(AddressOverviewQuery {
-            table: table.query(DEFAULT_PAGE_SIZE),
+            table: table.query(page_size.get().rows()),
             scope: scope_filter(),
             include_activity: interface_settings.get().addresses_chart_view
                 == AddressesChartView::Activity,
@@ -540,11 +542,16 @@ pub fn Addresses() -> Element {
                 }
                 TablePagination {
                     page: table.page(),
-                    page_size: DEFAULT_PAGE_SIZE,
+                    page_size: page_size.get(),
                     total: table_total,
                     on_page: move |next| {
                         table.page.set(next);
                     },
+                    on_page_size: move |next| {
+                        table.reset_page();
+                        page_size.set(next);
+                    },
+                    page_size_disabled: page_size.saving(),
                 }
             }
         }

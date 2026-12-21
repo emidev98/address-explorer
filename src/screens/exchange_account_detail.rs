@@ -7,10 +7,11 @@ use crate::api::exchanges::{
 use crate::app::Route;
 use crate::components::format::{format_btc, format_fiat, format_tx_hash};
 use crate::components::{
-    import_data_summary_message, use_fiat_currency, use_interface_settings, use_table_selection,
-    use_table_state, use_toast, ConfirmDialog, ExchangeInspector, ExchangeKpiGrid,
-    ExchangeLinkDialog, Icon, IconName, ImportDataDialog, SortableHeader, TableMessageRow,
-    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, Toast,
+    import_data_summary_message, use_fiat_currency, use_interface_settings, use_table_page_size,
+    use_table_selection, use_table_state, use_toast, ConfirmDialog, ExchangeInspector,
+    ExchangeKpiGrid, ExchangeLinkDialog, Icon, IconName, ImportDataDialog, SortableHeader,
+    TableMessageRow, TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader,
+    Toast,
 };
 use crate::domain::civil_time;
 use crate::domain::exchange::csv::is_bitcoin_currency;
@@ -18,7 +19,7 @@ use crate::domain::exchange::{
     ExchangeAccountDetail as ExchangeAccountDetailData, ExchangeTransaction,
     ExchangeTransactionTableQuery, ImportDataSummary,
 };
-use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
+use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
 use std::collections::BTreeMap;
 #[component]
@@ -31,6 +32,7 @@ pub fn ExchangeAccountDetail(
     let fiat = use_fiat_currency();
     let navigator = use_navigator();
     let mut table = use_table_state(SortDirection::Desc);
+    let page_size = use_table_page_size(TableId::ExchangeTransactions);
     let mut editor_open = use_signal(|| false);
     let mut editor_transaction = use_signal(|| Option::<ExchangeTransaction>::None);
     let mut loaded_query = use_signal(|| Option::<String>::None);
@@ -54,7 +56,7 @@ pub fn ExchangeAccountDetail(
         async move {
             list_exchange_transactions_api(ExchangeTransactionTableQuery {
                 exchange_id,
-                table: table.query(DEFAULT_PAGE_SIZE),
+                table: table.query(page_size.get().rows()),
             })
             .await
             .map_err(|error| error.to_string())
@@ -432,11 +434,16 @@ pub fn ExchangeAccountDetail(
         if let Some(total) = total {
             TablePagination {
                 page: table.page(),
-                page_size: DEFAULT_PAGE_SIZE,
+                page_size: page_size.get(),
                 total,
                 on_page: move |next| {
                     table.page.set(next);
                 },
+                on_page_size: move |next| {
+                    table.reset_page();
+                    page_size.set(next);
+                },
+                page_size_disabled: page_size.saving(),
             }
         }
     };

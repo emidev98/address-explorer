@@ -3,6 +3,7 @@
 //! The persisted values live in the `setting` key/value table. A missing or
 //! malformed row always falls back to [`InterfaceSettings::default`], so a
 //! fresh database does not need a dedicated migration.
+use crate::domain::table::TablePageSizes;
 use serde::{Deserialize, Serialize};
 /// Where the application shell places its primary navigation on wide screens.
 ///
@@ -101,6 +102,9 @@ pub struct InterfaceSettings {
     /// Ask before destructive actions that remove related data.
     #[serde(default = "default_confirm_destructive_actions")]
     pub confirm_destructive_actions: bool,
+    /// Per-screen/table rows-per-page preferences.
+    #[serde(default)]
+    pub table_page_sizes: TablePageSizes,
 }
 fn default_confirm_destructive_actions() -> bool {
     true
@@ -112,6 +116,7 @@ impl Default for InterfaceSettings {
             side_nav_collapsed: false,
             addresses_chart_view: AddressesChartView::Holdings,
             confirm_destructive_actions: true,
+            table_page_sizes: TablePageSizes::default(),
         }
     }
 }
@@ -167,6 +172,28 @@ mod tests {
         let settings: InterfaceSettings =
             serde_json::from_str(r#"{"show_date_range_support":true}"#).unwrap(); // allow-unwrap: test setup.
         assert_eq!(settings.addresses_chart_view, AddressesChartView::Holdings);
+    }
+    #[test]
+    fn table_page_sizes_default_and_round_trip_through_json() {
+        let table = crate::domain::table::TableId::ExchangeTransactions;
+        let size = crate::domain::table::TablePageSize::OneHundred;
+        let mut settings = InterfaceSettings::default();
+        for id in crate::domain::table::TableId::ALL {
+            assert_eq!(
+                settings.table_page_sizes.get(id),
+                crate::domain::table::TablePageSize::Ten,
+            );
+        }
+        settings.table_page_sizes.set(table, size);
+        let encoded = serde_json::to_string(&settings).unwrap(); // allow-unwrap: test setup.
+        let decoded: InterfaceSettings = serde_json::from_str(&encoded).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(decoded.table_page_sizes.get(table), size);
+        let legacy: InterfaceSettings =
+            serde_json::from_str(r#"{"navigation_position":"top"}"#).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            legacy.table_page_sizes.get(table),
+            crate::domain::table::TablePageSize::Ten,
+        );
     }
     #[test]
     fn missing_serialized_navigation_position_defaults_to_auto() {

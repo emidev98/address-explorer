@@ -18,7 +18,7 @@ use crate::domain::address::{
 use crate::domain::civil_time::{self, SECONDS_PER_DAY};
 use crate::domain::table::TablePage;
 /// Largest table page the addresses overview may return.
-const MAX_PAGE_SIZE: u32 = 100;
+const MAX_PAGE_SIZE: u32 = 500;
 /// Failures of the address service.
 #[derive(Debug, thiserror::Error)]
 pub enum AddressServiceError {
@@ -455,6 +455,7 @@ mod tests {
     }
     #[test]
     fn overview_pages_the_listing_and_clamps_the_page_size() {
+        assert_eq!(MAX_PAGE_SIZE, 500);
         let database = Database::open_in_memory().unwrap();
         for index in 0..15 {
             address_repository::insert_address(

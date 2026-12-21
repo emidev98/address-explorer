@@ -581,6 +581,17 @@ select.md3-input option {
     text-align: center;
 }
 
+/* Rows-per-page selector at the start of the shared pagination bar. */
+.md3-pagination-size {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.md3-pagination-size .md3-input {
+    width: auto;
+}
+
 /* Single date-selection field: one input displays a from–to range (or one
    date in Single mode) and opens the Material 3 docked date picker. The
    trigger keeps the shared 40 px control height; calendar day targets use
