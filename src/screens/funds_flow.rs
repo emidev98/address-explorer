@@ -3,7 +3,7 @@
 use crate::api::flow::{
     flow_filter_options_api, flow_link_evidence_api, flow_link_table_api, flow_overview_api,
 };
-use crate::components::format::{format_address, format_btc, format_fiat};
+use crate::components::format::{format_address, format_btc};
 use crate::components::{
     use_fiat_currency, use_latest_price, use_table_page_size, use_table_state, BalanceKpi,
     DatePicker, FlowFiatContext, FundsFlowChart, Kpi, Modal, MultiSelect, MultiSelectOption,
@@ -348,12 +348,6 @@ pub fn FundsFlow() -> Element {
                 div { class: "md3-chart-header",
                     div {
                         h3 { class: "text-title-large text-on-surface", "Funds flow" }
-                        p { class: "text-body-small text-on-surface-variant",
-                            "{rendered_view.label()} view · origin → destination · BTC"
-                            if let (Some(price), Some(close_time)) = (latest_value, latest_price_time) {
-                                " · fiat at {format_fiat(price, &symbol)}/BTC · as of {civil_time::format_short_datetime(close_time)} UTC"
-                            }
-                        }
                         if let Some(excluded_sats) = circular_excluded_sats {
                             p { class: "text-body-small text-on-surface-variant",
                                 "{format_btc(excluded_sats)} of circular value was removed from this summary"

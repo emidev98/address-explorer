@@ -2603,11 +2603,6 @@
   /* ------------------------------------------------------------------
      Flow screen
      ------------------------------------------------------------------ */
-  .md3-flow-subtitle {
-    max-width: 52rem;
-    margin-top: 0.25rem;
-  }
-
   .md3-flow-filters {
     display: flex;
     flex-direction: column;
