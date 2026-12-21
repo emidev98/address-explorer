@@ -1069,7 +1069,7 @@ select.md3-input option {
     border: 0;
 }
 
-/* Historical Prices header: the single range field followed by Reset and
+/* Historical Prices header: the single range field, Default currency, and
    Sync Prices. */
 .md3-date-filter-bar {
     display: flex;

@@ -8,7 +8,7 @@
 //! observations when the free tier serves them, and converts the stored USD
 //! close times into another currency on request. The default-currency
 //! preparation reuses the same bulk conversion to materialize the stored USD
-//! history in whichever currency Settings selects. SQL stays in
+//! history in whichever default currency is selected. SQL stays in
 //! `data::repositories::prices`; the external sources stay behind the
 //! `CoinMetrics` and `Frankfurter` clients.
 use crate::clients::coinmetrics::catalog::CatalogAssetMetricsQuery;

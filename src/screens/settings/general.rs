@@ -1,29 +1,22 @@
-use crate::api::prices::ensure_currency_history_api;
 use crate::api::settings::{
-    save_default_fiat_currency_api, save_navigation_position_api, save_show_date_range_support_api,
-    save_theme_api,
+    save_navigation_position_api, save_show_date_range_support_api, save_theme_api,
 };
 use crate::components::{
-    use_fiat_currency, use_interface_settings, use_toast, BackendSettingsSection, Checkbox,
-    DataSettingsSection, FiatCurrency, InterfaceSettingsContext, PageHeader, Toast, ToastKind,
+    use_interface_settings, use_toast, BackendSettingsSection, Checkbox, DataSettingsSection,
+    InterfaceSettingsContext, PageHeader, Toast,
 };
 use crate::domain::interface_settings::NavigationPosition;
-use crate::domain::price::{CurrencyHistorySummary, FIAT_CURRENCIES, USD_SYMBOL};
 use crate::domain::theme::{ThemeMode, ThemePalette, ThemePreference};
 use dioxus::prelude::*;
-/// General settings: theme, currency, interface hints, backend, and data.
+/// General settings: theme, interface hints, backend, and data.
 #[component]
 pub fn SettingsGeneral() -> Element {
     let toast = use_toast();
     let theme = use_context::<Signal<ThemePreference>>();
     let saving = use_signal(|| false);
-    let currency = use_fiat_currency();
-    let currency_saving = use_signal(|| false);
-    let currency_status = use_signal(|| Option::<String>::None);
     let interface_settings = use_interface_settings();
     let support_saving = use_signal(|| false);
     let navigation_saving = use_signal(|| false);
-    let currency_code = currency.code();
     rsx! {
         PageHeader { title: "General".to_string() }
         div { class: "md3-settings-grid",
@@ -96,55 +89,6 @@ pub fn SettingsGeneral() -> Element {
                             },
                             "{position.label()}"
                         }
-                    }
-                }
-                hr { class: "md3-divider" }
-                div {
-                    h4 { class: "text-title-small leading-title-small text-on-surface",
-                        "Default fiat currency"
-                    }
-                    p { class: "text-body-medium text-on-surface-variant",
-                        "Fiat prices across the app are displayed in this currency. Selecting a currency also converts the stored BTC price history into it and saves the result for later use. Your selection is saved automatically."
-                    }
-                }
-                label {
-                    class: "text-body-medium text-on-surface-variant",
-                    r#for: "default-fiat-currency",
-                    "Currency"
-                }
-                div { class: "md3-text-field md3-settings-control",
-                    select {
-                        id: "default-fiat-currency",
-                        class: "md3-input",
-                        value: "{currency_code}",
-                        disabled: *currency_saving.read(),
-                        onchange: move |event| {
-                            persist_currency(
-                                currency,
-                                currency_saving,
-                                currency_status,
-                                toast,
-                                event.value(),
-                            );
-                        },
-                        for code in FIAT_CURRENCIES {
-                            option {
-                                value: "{code}",
-                                selected: *code == currency_code.as_str(),
-                                "{code}"
-                            }
-                        }
-                        if !FIAT_CURRENCIES.contains(&currency_code.as_str()) {
-                            option { value: "{currency_code}", selected: true, "{currency_code}" }
-                        }
-                    }
-                }
-                if let Some(status) = currency_status() {
-                    p {
-                        class: "text-body-small text-on-surface-variant",
-                        role: "status",
-                        aria_live: "polite",
-                        "{status}"
                     }
                 }
                 hr { class: "md3-divider" }
@@ -331,87 +275,4 @@ fn persist_theme(
         }
         saving.set(false);
     });
-}
-/// Apply the new default fiat currency immediately, then persist it. If the
-/// write fails, restore the previous value so the UI never presents an
-/// uncommitted currency as saved. A successful save is followed by a
-/// best-effort conversion of the stored USD history into the new currency:
-/// that conversion is independent from the preference, so its failure keeps
-/// the saved value and is reported as a warning instead of a rollback.
-///
-/// The control is disabled while the workflow is in flight so rapid changes
-/// cannot leave the database with an older value than the UI.
-fn persist_currency(
-    currency: FiatCurrency,
-    mut saving: Signal<bool>,
-    mut status: Signal<Option<String>>,
-    mut toast: Toast,
-    next: String,
-) {
-    if next == currency.code() {
-        return;
-    }
-    let previous = currency.code();
-    currency.set(next.clone());
-    saving.set(true);
-    status.set(Some("Saving the default fiat currency…".to_string()));
-    spawn(async move {
-        let saved = match save_default_fiat_currency_api(next).await {
-            Ok(saved) => saved,
-            Err(error) => {
-                currency.set(previous);
-                status.set(None);
-                saving.set(false);
-                toast
-                    .error(
-                        format!(
-                            "Could not save the default fiat currency: {error}. The previous value was restored.",
-                        ),
-                    );
-                return;
-            }
-        };
-        currency.set(saved.clone());
-        if saved == USD_SYMBOL {
-            status.set(None);
-            saving.set(false);
-            toast.success("Default fiat currency saved.");
-            return;
-        }
-        status.set(Some(format!("Preparing {saved} historical prices…")));
-        match ensure_currency_history_api(saved.clone()).await {
-            Ok(summary) => {
-                let (kind, message) = currency_change_message(&saved, &summary);
-                status.set(summary.warning);
-                toast.show(kind, message);
-            }
-            Err(error) => {
-                let message = format!(
-                    "Default fiat currency saved to {saved}, but historical prices could not be converted: {error}. Historical Prices will retry.",
-                );
-                status.set(Some(message.clone()));
-                toast.show(ToastKind::Info, message);
-            }
-        }
-        saving.set(false);
-    });
-}
-/// Toast copy for a successful preference save followed by history
-/// preparation.
-fn currency_change_message(symbol: &str, summary: &CurrencyHistorySummary) -> (ToastKind, String) {
-    let mut message = if summary.stored > 0 {
-        format!(
-            "Default fiat currency saved. Converted {} historical prices to {symbol}.",
-            summary.stored,
-        )
-    } else {
-        "Default fiat currency saved.".to_string()
-    };
-    if let Some(warning) = &summary.warning {
-        message.push(' ');
-        message.push_str(warning);
-        (ToastKind::Info, message)
-    } else {
-        (ToastKind::Success, message)
-    }
 }
