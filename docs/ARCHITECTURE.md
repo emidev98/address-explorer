@@ -344,7 +344,7 @@ protocol version.
 | --- | --- | --- | --- |
 | Database schema | `24` | `src/data/migrations.rs` | A new migration is appended |
 | API contract | `16` | `src/domain/health.rs` | An endpoint path or request/response shape changes incompatibly |
-| Worker protocol | `15` | `crates/core/src/lib.rs` | An RPC request/response variant or payload shape changes |
+| Worker protocol | `16` | `crates/core/src/lib.rs` | An RPC request/response variant or payload shape changes |
 | Application version | Package version | `Cargo.toml` | A release is published |
 | Service-worker cache | `address-explorer-v1` | `public/sw.js` | The stable precache list or caching semantics change |
 

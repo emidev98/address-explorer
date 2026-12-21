@@ -21,7 +21,6 @@ pub async fn call<T: DeserializeOwned>(
     if crate::backend::is_remote() {
         crate::api::remote::call(remote.method, remote.path, remote.query, remote.body).await
     } else {
-        let _activity = crate::request_activity::begin_worker(endpoint);
         crate::web::worker::call(endpoint, payload).await
     }
 }
@@ -42,7 +41,6 @@ pub async fn call_with_timeout<T: DeserializeOwned>(
         )
         .await
     } else {
-        let _activity = crate::request_activity::begin_worker(endpoint);
         crate::web::worker::call(endpoint, payload).await
     }
 }

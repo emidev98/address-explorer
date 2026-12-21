@@ -4,8 +4,9 @@
 //! `MessagePort`; requests are correlated with monotonic ids and responses are
 //! delivered through oneshot channels.
 
+use crate::domain::ProgressUpdate;
 use address_explorer_core::{
-    WorkerHello, WorkerReady, WorkerRequest, WorkerResponse, WORKER_PROTOCOL_VERSION,
+    WorkerHello, WorkerMessage, WorkerReady, WorkerRequest, WORKER_PROTOCOL_VERSION,
 };
 use dioxus_fullstack_core::ServerFnError;
 use serde::de::DeserializeOwned;
@@ -21,8 +22,12 @@ thread_local! {
     static READY: RefCell<Option<WorkerReady>> = const { RefCell::new(None) };
 }
 
-type PendingMap =
-    std::rc::Rc<RefCell<HashMap<u64, tokio::sync::oneshot::Sender<Result<Value, String>>>>>;
+struct PendingRequest {
+    response: tokio::sync::oneshot::Sender<Result<Value, String>>,
+    tracker_id: Option<u64>,
+}
+
+type PendingMap = std::rc::Rc<RefCell<HashMap<u64, PendingRequest>>>;
 
 struct WorkerClient {
     port: MessagePort,
@@ -40,8 +45,8 @@ impl WorkerClient {
         let onerror = Closure::<dyn FnMut(web_sys::ErrorEvent)>::new(
             move |event: web_sys::ErrorEvent| {
                 let message = event.message();
-                for (_, sender) in pending_for_error.borrow_mut().drain() {
-                    let _ = sender.send(Err(format!(
+                for (_, pending) in pending_for_error.borrow_mut().drain() {
+                    let _ = pending.response.send(Err(format!(
                     "the browser-local worker failed: {message}. Rebuild the web app with `dx serve` or `dx build --web`."
                 )));
                 }
@@ -54,8 +59,27 @@ impl WorkerClient {
             let Some(text) = event.data().as_string() else {
                 return;
             };
-            let Ok(response) = serde_json::from_str::<WorkerResponse>(&text) else {
+            let Ok(message) = serde_json::from_str::<WorkerMessage>(&text) else {
                 return;
+            };
+            let response = match message {
+                WorkerMessage::Progress(progress) => {
+                    let tracker_id = pending_for_message
+                        .borrow()
+                        .get(&progress.id)
+                        .and_then(|pending| pending.tracker_id);
+                    if let Some(tracker_id) = tracker_id {
+                        crate::request_activity::update_request(
+                            tracker_id,
+                            ProgressUpdate {
+                                completed: progress.completed,
+                                total: progress.total,
+                            },
+                        );
+                    }
+                    return;
+                }
+                WorkerMessage::Response(response) => response,
             };
             if response.id == 0 {
                 // A write happened in another tab. Reload so this tab refetches
@@ -67,7 +91,7 @@ impl WorkerClient {
                 }
                 return;
             }
-            if let Some(sender) = pending_for_message.borrow_mut().remove(&response.id) {
+            if let Some(pending) = pending_for_message.borrow_mut().remove(&response.id) {
                 let value = if response.ok {
                     Ok(response.result.unwrap_or(Value::Null))
                 } else {
@@ -75,7 +99,7 @@ impl WorkerClient {
                         "the browser-local worker returned an unknown error".to_string()
                     }))
                 };
-                let _ = sender.send(value);
+                let _ = pending.response.send(value);
             }
         });
         port.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
@@ -92,11 +116,18 @@ impl WorkerClient {
         &mut self,
         endpoint: &str,
         payload: Value,
+        tracker_id: Option<u64>,
     ) -> Result<tokio::sync::oneshot::Receiver<Result<Value, String>>, String> {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        self.pending.borrow_mut().insert(id, sender);
+        self.pending.borrow_mut().insert(
+            id,
+            PendingRequest {
+                response: sender,
+                tracker_id,
+            },
+        );
         let request = WorkerRequest {
             id,
             endpoint: endpoint.to_string(),
@@ -140,6 +171,7 @@ pub async fn init(seed_url: &str) -> Result<WorkerReady, String> {
                 reset: false,
             })
             .map_err(|error| format!("could not encode the worker hello: {error}"))?,
+            None,
         )
     })?;
 
@@ -161,8 +193,12 @@ pub async fn init(seed_url: &str) -> Result<WorkerReady, String> {
 
 /// Call one endpoint in the browser-local backend.
 pub async fn call<T: DeserializeOwned>(endpoint: &str, payload: Value) -> Result<T, ServerFnError> {
-    let receiver =
-        with_client(|client| client.submit(endpoint, payload)).map_err(ServerFnError::new)?;
+    let activity = crate::request_activity::begin_worker(endpoint);
+    let tracker_id = activity
+        .as_ref()
+        .map(crate::request_activity::RequestActivityGuard::id);
+    let receiver = with_client(|client| client.submit(endpoint, payload, tracker_id))
+        .map_err(ServerFnError::new)?;
     let value = receiver
         .await
         .map_err(|_| ServerFnError::new("the browser-local worker stopped before replying"))?

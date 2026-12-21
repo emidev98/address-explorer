@@ -1,5 +1,6 @@
 //! SharedWorker bootstrap and sequential request loop.
 
+use crate::application::ProgressReporter;
 use crate::data::encryption::{
     derive_key, generate_salt, is_plaintext_sqlite, VaultKey, SALT_LEN, VAULT_LOCKED_MESSAGE,
 };
@@ -8,9 +9,10 @@ use crate::domain::encryption::{IdleTimeout, UnlockResult};
 use crate::rpc;
 use crate::vault::WorkerVault;
 use address_explorer_core::{
-    DataChanged, WorkerHello, WorkerReady, WorkerRequest, WorkerResponse, WORKER_PROTOCOL_VERSION,
+    DataChanged, WorkerHello, WorkerProgress, WorkerReady, WorkerRequest, WorkerResponse,
+    WORKER_PROTOCOL_VERSION,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tokio::sync::mpsc::UnboundedReceiver;
 use wasm_bindgen::prelude::*;
@@ -256,7 +258,8 @@ async fn handle_message(state: &mut State, port: &MessagePort, text: &str) {
         return;
     };
 
-    match rpc::dispatch(db, &request.endpoint, request.payload).await {
+    let progress = worker_progress_reporter(port, request.id);
+    match rpc::dispatch(db, &request.endpoint, request.payload, progress).await {
         Ok(result) => {
             if rpc::is_write(&request.endpoint) {
                 if let Err(error) = db.wait_committed().await {
@@ -1013,10 +1016,35 @@ fn encode<T: serde::Serialize>(value: T) -> Result<serde_json::Value, String> {
     serde_json::to_value(value).map_err(|error| format!("could not encode the response: {error}"))
 }
 
-fn post(port: &MessagePort, response: &WorkerResponse) {
-    if let Ok(text) = serde_json::to_string(response) {
+fn post_json<T: serde::Serialize>(port: &MessagePort, message: &T) {
+    if let Ok(text) = serde_json::to_string(message) {
         let _ = port.post_message(&JsValue::from_str(&text));
     }
+}
+
+fn post(port: &MessagePort, response: &WorkerResponse) {
+    post_json(port, response);
+}
+
+fn worker_progress_reporter(port: &MessagePort, id: u64) -> ProgressReporter {
+    let port = port.clone();
+    let last_sent_ms = Rc::new(Cell::new(f64::NEG_INFINITY));
+    ProgressReporter::new(move |update| {
+        let now_ms = js_sys::Date::now();
+        let complete = update.total.is_none_or(|total| update.completed >= total);
+        if !complete && now_ms - last_sent_ms.get() < 50.0 {
+            return;
+        }
+        last_sent_ms.set(now_ms);
+        post_json(
+            &port,
+            &WorkerProgress {
+                id,
+                completed: update.completed,
+                total: update.total,
+            },
+        );
+    })
 }
 
 fn broadcast(source: &MessagePort, value: &serde_json::Value) {
