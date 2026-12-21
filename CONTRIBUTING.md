@@ -613,14 +613,15 @@ Every screen that lists rows in a table **MUST** use the shared backend-driven t
 **Query contract.**
 
 - A table listing endpoint **MUST** be a server function taking a single query struct that flattens the shared [`TableQuery`](src/domain/table.rs) (`#[serde(flatten)]`) and adds the table's specific filters as typed fields (for example `PriceTableQuery` adds `symbol`, `from_time`, `to_time`). It **MUST** return the shared `TablePage<T>` (`items` plus the filtered `total` across all pages).
-- `TableQuery` carries the 0-based `page`, the `page_size`, and the optional `sort_by` key with its `sort_dir`. Page numbers are 0-based in the query and 1-based in the UI. Services **MUST** clamp `page_size` to a documented maximum.
-- Every listing table **MUST** send the shared `DEFAULT_PAGE_SIZE` from `src/domain/table.rs` (10 rows) as its `page_size`, so all tables display at most 10 rows per page. Screens **MUST NOT** define their own page-size constant.
+- `TableQuery` carries the 0-based `page`, the `page_size`, and the optional `sort_by` key with its `sort_dir`. Page numbers are 0-based in the query and 1-based in the UI. Services **MUST** clamp `page_size` to a documented maximum of `500` (`1..=500`).
+- Each listing table **MUST** offer a persisted per-screen/table `page_size` chosen from `10`, `25`, `50`, `100`, or `500`, defaulting to `10`. The choice **MUST** be stored in the existing `setting` key/value table under the table's stable screen+table key and loaded by the app root through `InterfaceSettings`; screens **MUST NOT** fetch the page-size setting independently or define a separate fixed constant. Missing or invalid stored values **MUST** fall back to `10`; a failed save **MUST** revert only that table's value and report an error.
 - Any change to filters or sorting **MUST** reset the page to 0.
 
 **Pagination bar.**
 
-- Screens **MUST** render the shared `TablePagination` component (from `src/components/table_controls.rs`) directly below the table, so the data stays the first thing the page shows: Previous and Next buttons around an editable 1-based page index and the totals (` of N · M entries`).
+- Screens **MUST** render the shared `TablePagination` component (from `src/components/table_controls.rs`) directly below the table, so the data stays the first thing the page shows: Previous and Next buttons around an editable 1-based page index, the totals (` of N · M entries`), and an accessible rows-per-page selector with the five allowed values.
 - The page index **MUST** be editable: entering a number navigates to that page, clamped to the valid range. The endpoint **MUST** therefore accept arbitrary page indexes, not only previous/next steps.
+- Changing the page size **MUST** reset the table to page 0, persist the choice for that screen and table, and preserve row selection. Page changes and page-size changes **MUST NOT** clear selection.
 
 **Sorting.**
 
@@ -636,9 +637,11 @@ Every screen that lists rows in a table **MUST** use the shared backend-driven t
 **Multi-select and bulk actions.**
 
 - Multi-selection is opt-in per table. A table with one or more bulk actions uses `use_table_selection` and renders `TableSelectionHeader` as its first header cells and `TableSelectionCell` as the first body cell of every row. Tables without a bulk action **MUST NOT** render selection cells. Screens **MUST NOT** hand-roll checkboxes, select-all state, or selected-row classes; the shared `Checkbox` component provides the control, including the indeterminate state when only some rows are selected.
-- `TableSelectionHeader` owns the select-all checkbox and the `th` directly next to it. Bulk action buttons (for example deletion or transaction sync) **MUST** be passed as its children so they read as applying to the selection; row-level actions stay in the second body cell.
+- `TableSelectionHeader` owns the select-all checkbox and the `th` directly next to it; select-all remains scoped to the current page. Bulk action buttons (for example deletion or transaction sync) **MUST** be passed as its children so they read as applying to the selection; row-level actions stay in the second body cell. Bulk buttons **MUST** be disabled only while their operation is in flight, not when the selection is empty.
 - The selector `th`/`td` use `.md3-table-select-cell` and the bulk-action header uses `.md3-table-select-actions`; these cells shrink to their content. A row whose checkbox is checked carries `.md3-table-row-selected` so CSS can mark the whole row.
-- Selection **MUST** be cleared whenever the page, sort, or filter changes and after a successful bulk action. Bulk commands **MUST** call one batch endpoint that rejects an empty selection and deduplicates ids. A batch that only performs local writes **MUST** apply them in a single transaction and return the affected count. A batch that performs external I/O per item (for example syncing each address) **MUST NOT** hold a database transaction across those requests; each item changes atomically and the endpoint returns a per-item summary that the UI reports, including partial failures.
+- Selection **MUST** persist across table page changes and page-size changes; it **MUST** be cleared on sort or filter changes, after a successful bulk action (partial external-I/O batches keep existing partial-success retention), and on route leave. A successful row-level delete removes only that row id from the selection. Selection is component-local and transient; route/reload persistence is not required.
+- Header bulk commands **MUST** target the explicit selection when non-empty, otherwise every row matching the active table filters/scope, resolved server-side using the same predicates as the listing query. Endpoints **MUST** accept a typed selection-or-all target; an explicit empty selection remains invalid, ids are deduplicated, and `All` carries no client-collected ids. Existing 100-id caps **MUST NOT** apply; large target lists must be handled safely (for example chunked bound deletes inside one transaction).
+- A batch that only performs local writes **MUST** apply them in a single transaction and return the affected count. A batch that performs external I/O per item (for example syncing each address) **MUST NOT** hold a database transaction across those requests; each item changes atomically and the endpoint returns a per-item summary that the UI reports, including partial failures.
 
 ### 5.12 Catalog settings (Wallet Types and Exchange Types)
 
