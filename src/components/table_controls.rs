@@ -413,7 +413,7 @@ pub fn TableMessageRow(
                     if let Some(retry) = retry {
                         button {
                             r#type: "button",
-                            class: "md3-text-button",
+                            class: "md3-button-text",
                             onclick: move |_| retry.call(()),
                             "Retry"
                         }
