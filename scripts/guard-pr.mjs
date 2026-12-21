@@ -45,7 +45,6 @@ const LIMITS = {
 
 const MAX_FILES = 20;
 const MAX_CRATES = 1;
-const MAX_DESCRIPTION_CHARS = 2000;
 const MAX_WHAT_CHARS = 140;
 const MAX_WHY_BULLETS = 3;
 const MAX_CHANGE_BULLETS = 5;
@@ -176,19 +175,13 @@ function countChecked(text) {
   return (text.match(/^\s*[-*]\s+\[x\]/gim) ?? []).length;
 }
 
-function validateDescription(pr, body, changes) {
+function validateDescription(body, changes) {
   const problems = [];
   const notes = [];
 
   const cleaned = stripHtmlComments(body).trim();
   if (!cleaned) {
     return { problems: ["description is empty; use the pull request template"], notes };
-  }
-
-  if (cleaned.length > MAX_DESCRIPTION_CHARS) {
-    problems.push(
-      `description is ${cleaned.length} characters; the limit is ${MAX_DESCRIPTION_CHARS}. Cut it to the required sections.`,
-    );
   }
 
   const found = headings(cleaned).map((h) => h.toLowerCase());
