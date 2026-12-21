@@ -9,6 +9,157 @@ use serde::{Deserialize, Serialize};
 /// the table query's `page_size`; services still clamp it to their own
 /// maximum.
 pub const DEFAULT_PAGE_SIZE: u32 = 10;
+/// Rows-per-page choice persisted per table. The decimal string is both the
+/// SQLite value and the wire shape so stored data stays easy to inspect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum TablePageSize {
+    #[default]
+    #[serde(rename = "10")]
+    Ten,
+    #[serde(rename = "25")]
+    TwentyFive,
+    #[serde(rename = "50")]
+    Fifty,
+    #[serde(rename = "100")]
+    OneHundred,
+    #[serde(rename = "500")]
+    FiveHundred,
+}
+impl TablePageSize {
+    pub const ALL: [Self; 5] = [
+        Self::Ten,
+        Self::TwentyFive,
+        Self::Fifty,
+        Self::OneHundred,
+        Self::FiveHundred,
+    ];
+    pub const fn rows(self) -> u32 {
+        match self {
+            Self::Ten => 10,
+            Self::TwentyFive => 25,
+            Self::Fifty => 50,
+            Self::OneHundred => 100,
+            Self::FiveHundred => 500,
+        }
+    }
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ten => "10",
+            Self::TwentyFive => "25",
+            Self::Fifty => "50",
+            Self::OneHundred => "100",
+            Self::FiveHundred => "500",
+        }
+    }
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|size| size.as_str() == value)
+    }
+    pub fn from_rows(rows: u32) -> Option<Self> {
+        Self::ALL.into_iter().find(|size| size.rows() == rows)
+    }
+}
+/// Stable screen+table identity for the persisted page-size preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TableId {
+    #[serde(rename = "addresses.addresses")]
+    Addresses,
+    #[serde(rename = "exchanges.accounts")]
+    ExchangeAccounts,
+    #[serde(rename = "exchange_account_detail.transactions")]
+    ExchangeTransactions,
+    #[serde(rename = "historical_prices.prices")]
+    HistoricalPrices,
+    #[serde(rename = "settings.wallet_types.types")]
+    WalletTypes,
+    #[serde(rename = "settings.exchange_types.types")]
+    ExchangeTypes,
+    #[serde(rename = "funds_flow.links")]
+    FlowLinks,
+    #[serde(rename = "funds_flow.evidence")]
+    FlowEvidence,
+}
+impl TableId {
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub const ALL: [Self; 8] = [
+        Self::Addresses,
+        Self::ExchangeAccounts,
+        Self::ExchangeTransactions,
+        Self::HistoricalPrices,
+        Self::WalletTypes,
+        Self::ExchangeTypes,
+        Self::FlowLinks,
+        Self::FlowEvidence,
+    ];
+    #[cfg_attr(not(feature = "server"), allow(dead_code))]
+    pub const fn storage_key(self) -> &'static str {
+        match self {
+            Self::Addresses => "table_page_size.addresses.addresses",
+            Self::ExchangeAccounts => "table_page_size.exchanges.accounts",
+            Self::ExchangeTransactions => "table_page_size.exchange_account_detail.transactions",
+            Self::HistoricalPrices => "table_page_size.historical_prices.prices",
+            Self::WalletTypes => "table_page_size.settings.wallet_types.types",
+            Self::ExchangeTypes => "table_page_size.settings.exchange_types.types",
+            Self::FlowLinks => "table_page_size.funds_flow.links",
+            Self::FlowEvidence => "table_page_size.funds_flow.evidence",
+        }
+    }
+}
+/// Persisted page size of every paginated table, kept `Copy` so
+/// [`crate::domain::interface_settings::InterfaceSettings`] stays copyable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TablePageSizes {
+    pub addresses: TablePageSize,
+    pub exchange_accounts: TablePageSize,
+    pub exchange_transactions: TablePageSize,
+    pub historical_prices: TablePageSize,
+    pub wallet_types: TablePageSize,
+    pub exchange_types: TablePageSize,
+    pub flow_links: TablePageSize,
+    pub flow_evidence: TablePageSize,
+}
+impl TablePageSizes {
+    pub fn get(self, table: TableId) -> TablePageSize {
+        match table {
+            TableId::Addresses => self.addresses,
+            TableId::ExchangeAccounts => self.exchange_accounts,
+            TableId::ExchangeTransactions => self.exchange_transactions,
+            TableId::HistoricalPrices => self.historical_prices,
+            TableId::WalletTypes => self.wallet_types,
+            TableId::ExchangeTypes => self.exchange_types,
+            TableId::FlowLinks => self.flow_links,
+            TableId::FlowEvidence => self.flow_evidence,
+        }
+    }
+    pub fn set(&mut self, table: TableId, size: TablePageSize) {
+        match table {
+            TableId::Addresses => self.addresses = size,
+            TableId::ExchangeAccounts => self.exchange_accounts = size,
+            TableId::ExchangeTransactions => self.exchange_transactions = size,
+            TableId::HistoricalPrices => self.historical_prices = size,
+            TableId::WalletTypes => self.wallet_types = size,
+            TableId::ExchangeTypes => self.exchange_types = size,
+            TableId::FlowLinks => self.flow_links = size,
+            TableId::FlowEvidence => self.flow_evidence = size,
+        }
+    }
+}
+impl Default for TablePageSizes {
+    fn default() -> Self {
+        Self {
+            addresses: TablePageSize::Ten,
+            exchange_accounts: TablePageSize::Ten,
+            exchange_transactions: TablePageSize::Ten,
+            historical_prices: TablePageSize::Ten,
+            wallet_types: TablePageSize::Ten,
+            exchange_types: TablePageSize::Ten,
+            flow_links: TablePageSize::Ten,
+            flow_evidence: TablePageSize::Ten,
+        }
+    }
+}
 /// Sort direction of a table query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -88,6 +239,37 @@ mod tests {
     fn missing_fields_deserialize_to_the_defaults() {
         let query: TableQuery = serde_json::from_str("{}").unwrap();
         assert_eq!(query, TableQuery::default());
+    }
+    #[test]
+    fn table_page_sizes_offer_only_supported_rows_and_round_trip() {
+        assert_eq!(
+            TablePageSize::ALL.map(TablePageSize::rows),
+            [10, 25, 50, 100, 500]
+        );
+        assert_eq!(TablePageSize::default(), TablePageSize::Ten);
+        assert_eq!(TablePageSize::default().rows(), DEFAULT_PAGE_SIZE);
+        for size in TablePageSize::ALL {
+            assert_eq!(TablePageSize::from_value(size.as_str()), Some(size));
+            assert_eq!(TablePageSize::from_rows(size.rows()), Some(size));
+        }
+        assert_eq!(TablePageSize::from_value("97"), None);
+        assert_eq!(TablePageSize::from_rows(0), None);
+    }
+    #[test]
+    fn table_ids_have_unique_storage_keys_and_default_to_ten() {
+        let mut keys = std::collections::HashSet::new();
+        let mut sizes = TablePageSizes::default();
+        for table in TableId::ALL {
+            assert!(keys.insert(table.storage_key()));
+            assert_eq!(sizes.get(table), TablePageSize::Ten);
+            sizes.set(table, TablePageSize::FiveHundred);
+            assert_eq!(sizes.get(table), TablePageSize::FiveHundred);
+        }
+        assert_eq!(keys.len(), TableId::ALL.len());
+        assert_eq!(
+            serde_json::to_string(&TableId::WalletTypes).unwrap(), // allow-unwrap: test setup.
+            "\"settings.wallet_types.types\"",
+        );
     }
     #[test]
     fn sort_direction_serializes_lowercase_and_toggles() {

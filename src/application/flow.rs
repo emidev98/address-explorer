@@ -11,7 +11,7 @@ use crate::domain::flow::{
 };
 use crate::domain::table::{SortDirection, TablePage};
 use std::cmp::Ordering;
-const MAX_PAGE_SIZE: u32 = 100;
+const MAX_PAGE_SIZE: u32 = 500;
 #[derive(Debug, thiserror::Error)]
 pub enum FlowServiceError {
     #[error("{0}")]
@@ -324,6 +324,10 @@ mod tests {
             exchange_activity: Default::default(),
             warnings: Vec::new(),
         }
+    }
+    #[test]
+    fn page_size_clamp_allows_the_largest_table_option() {
+        assert_eq!(super::MAX_PAGE_SIZE, 500);
     }
     #[test]
     fn link_rows_have_a_share_of_the_rendered_total() {

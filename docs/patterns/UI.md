@@ -85,12 +85,15 @@ and propagation stop.
 
 **Status:** Required
 **Applies to:** `src/screens/**`
-**Rule:** A table **MUST** use `use_table_state`, `DEFAULT_PAGE_SIZE`,
-`SortableHeader`, optional `use_table_selection` with `TableSelectionHeader` and
-`TableSelectionCell`, and `TablePagination`. Selection **MUST** persist across
-table page changes and be included in bulk actions even when selected on another
-page. Sort or filter changes **MUST** reset the page and clear selection;
-successful bulk actions clear it.
+**Rule:** A table **MUST** use `use_table_state`, `SortableHeader`, optional
+`use_table_selection` with `TableSelectionHeader` and `TableSelectionCell`, the
+shared `use_table_page_size(TableId)` hook, and `TablePagination`. Each table
+persists its page size (10, 25, 50, 100, or 500; default 10) in root-loaded
+`InterfaceSettings`; changing page size **MUST** reset the page to 0 and
+preserve selection. Selection **MUST** persist across table page changes and be
+included in bulk actions even when selected on another page. Sort or filter
+changes **MUST** reset the page and clear selection; successful bulk actions
+clear it.
 **Why:** The shared state keeps pagination, sorting, and bulk actions consistent.
 **Canonical:** `src/screens/historical_prices.rs:88-98,328-488`.
 **Reject when:** a local pagination bar, sort header, select-all checkbox, or
@@ -147,7 +150,8 @@ It **MUST NOT** expose a raw option to the screen.
 **Applies to:** `src/app.rs`, `src/components/**`
 **Rule:** App-wide context **MUST** be provided once by the root and read through
 a `use_*` accessor. A screen **MUST NOT** refetch the same setting or keep a
-second mutable copy.
+second mutable copy. Persisted per-table page sizes live in `InterfaceSettings`
+and are read through `use_table_page_size(TableId)`.
 **Why:** One provider keeps every surface synchronized.
 **Canonical:** `src/app.rs:324` — fiat provider; `src/components/fiat_currency.rs:22-23`
 — accessor.

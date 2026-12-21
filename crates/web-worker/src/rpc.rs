@@ -570,6 +570,14 @@ pub async fn dispatch(
                     .map_err(|error| error.to_string())?,
             )
         }
+        "settings.save_table_page_size" => {
+            let table: domain::table::TableId = arg(&payload, "table")?;
+            let page_size: domain::table::TablePageSize = arg(&payload, "page_size")?;
+            encode(
+                application::settings::save_table_page_size(database, table, page_size)
+                    .map_err(|error| error.to_string())?,
+            )
+        }
         "settings.get_security" => encode(
             application::settings::load_security_settings(database)
                 .map_err(|error| error.to_string())?,

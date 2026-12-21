@@ -2,7 +2,7 @@ use super::*;
 /// Largest page the listing endpoint serves; bigger requests are clamped
 /// instead of rejected so a misbehaving client cannot force a full-table
 /// scan into one response.
-pub const MAX_PAGE_SIZE: u32 = 100;
+pub const MAX_PAGE_SIZE: u32 = 500;
 /// Read one page of the stored history of `symbol` matching `query` — the
 /// shared table contract of pagination and sorting — bounded to
 /// `[from_time, to_time]` (a bound of `0` or less leaves that side open).

@@ -5,9 +5,9 @@ use crate::api::flow::{
 };
 use crate::components::format::{format_address, format_btc, format_fiat};
 use crate::components::{
-    use_fiat_currency, use_latest_price, use_table_state, BalanceKpi, DatePicker, FlowFiatContext,
-    FundsFlowChart, Kpi, Modal, MultiSelect, MultiSelectOption, PageHeader, SortableHeader,
-    TablePagination, TableState,
+    use_fiat_currency, use_latest_price, use_table_page_size, use_table_state, BalanceKpi,
+    DatePicker, FlowFiatContext, FundsFlowChart, Kpi, Modal, MultiSelect, MultiSelectOption,
+    PageHeader, SortableHeader, TablePagination, TableState,
 };
 use crate::domain::civil_time::{self, end_of_day, start_of_day};
 use crate::domain::date_selection::{DateSelection, IsoDate};
@@ -15,7 +15,7 @@ use crate::domain::flow::{
     FlowAddressOption, FlowEvidenceQuery, FlowEvidenceRow, FlowFilterOption, FlowLinkRow,
     FlowLinkTableQuery, FlowQuery, FlowTimeBounds, FlowView, FlowWarningKind,
 };
-use crate::domain::table::{SortDirection, DEFAULT_PAGE_SIZE};
+use crate::domain::table::{SortDirection, TableId, TablePageSize};
 use dioxus::prelude::*;
 fn flow_span(bounds: &FlowTimeBounds) -> Option<(i64, i64)> {
     let first = [bounds.first_tx_time, bounds.first_ledger_time]
@@ -42,6 +42,8 @@ pub fn FundsFlow() -> Element {
     let mut force_transactions = use_signal(|| false);
     let mut link_table = use_table_state(SortDirection::Desc);
     let mut evidence_table = use_table_state(SortDirection::Desc);
+    let link_page_size = use_table_page_size(TableId::FlowLinks);
+    let evidence_page_size = use_table_page_size(TableId::FlowEvidence);
     let mut evidence_link = use_signal(|| Option::<FlowLinkRow>::None);
     let date_state = FlowDateState {
         selection: date_selection,
@@ -82,7 +84,7 @@ pub fn FundsFlow() -> Element {
             view(),
             force_transactions(),
         );
-        let table = link_table.query(DEFAULT_PAGE_SIZE);
+        let table = link_table.query(link_page_size.get().rows());
         async move {
             flow_link_table_api(FlowLinkTableQuery { flow: query, table })
                 .await
@@ -99,7 +101,7 @@ pub fn FundsFlow() -> Element {
             view(),
             force_transactions(),
         );
-        let table = evidence_table.query(DEFAULT_PAGE_SIZE);
+        let table = evidence_table.query(evidence_page_size.get().rows());
         async move {
             let link = link?;
             Some(
@@ -546,10 +548,15 @@ pub fn FundsFlow() -> Element {
                     }
                     TablePagination {
                         page: link_table.page(),
-                        page_size: DEFAULT_PAGE_SIZE,
+                        page_size: link_page_size.get(),
                         total: page_data.total,
                         on_page: move | next | link_table
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 .page.set(next),
+                        on_page_size: move |next| {
+                            link_table.reset_page();
+                            link_page_size.set(next);
+                        },
+                        page_size_disabled: link_page_size.saving(),
                     }
                 }
             }
@@ -559,6 +566,12 @@ pub fn FundsFlow() -> Element {
                 link,
                 evidence: evidence(),
                 table: evidence_table,
+                page_size: evidence_page_size.get(),
+                on_page_size: move |next| {
+                    evidence_table.reset_page();
+                    evidence_page_size.set(next);
+                },
+                page_size_disabled: evidence_page_size.saving(),
                 on_close: move | _ |
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         evidence_link.set(None),
             }
@@ -721,6 +734,9 @@ fn FlowEvidenceDialog(
     link: FlowLinkRow,
     evidence: Option<Option<Result<crate::domain::table::TablePage<FlowEvidenceRow>, String>>>,
     table: TableState,
+    page_size: TablePageSize,
+    on_page_size: EventHandler<TablePageSize>,
+    page_size_disabled: bool,
     on_close: EventHandler<()>,
 ) -> Element {
     let state = evidence.flatten();
@@ -783,9 +799,11 @@ fn FlowEvidenceDialog(
                     }
                     TablePagination {
                         page: table.page(),
-                        page_size: DEFAULT_PAGE_SIZE,
+                        page_size,
                         total: page_data.total,
                         on_page: move |next| table.page.set(next),
+                        on_page_size,
+                        page_size_disabled,
                     }
                 },
             }

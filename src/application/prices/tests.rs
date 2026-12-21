@@ -346,6 +346,7 @@ fn query(page: u32, page_size: u32) -> TableQuery {
 }
 #[test]
 fn list_price_page_normalizes_the_symbol_and_clamps_the_page_size() {
+    assert_eq!(MAX_PAGE_SIZE, 500);
     let database = Database::open_in_memory().unwrap();
     for index in 0..3 {
         price_repository::store_price(

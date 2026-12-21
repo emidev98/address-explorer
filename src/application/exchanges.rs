@@ -30,7 +30,7 @@ use crate::domain::table::{SortDirection, TablePage};
 use std::collections::{BTreeMap, HashMap};
 const MAX_CSV_BYTES: usize = 25 * 1024 * 1024;
 const MAX_CSV_ROWS: usize = 200_000;
-const MAX_PAGE_SIZE: u32 = 100;
+const MAX_PAGE_SIZE: u32 = 500;
 /// Largest number of rows one bulk action may address.
 const MAX_BULK_IDS: usize = 100;
 /// Provider addresses visited by one gap index run at most.
@@ -2028,6 +2028,10 @@ mod tests {
             service.link_gap_addresses(&transaction).unwrap(), // allow-unwrap: test setup.
             [TEST_ADDRESS.to_string()],
         );
+    }
+    #[test]
+    fn page_size_clamp_allows_the_largest_table_option() {
+        assert_eq!(super::MAX_PAGE_SIZE, 500);
     }
     #[test]
     fn gap_addresses_fall_back_to_provider_addresses() {

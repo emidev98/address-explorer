@@ -7,6 +7,7 @@ use crate::domain::interface_settings::{
     AddressesChartView, InterfaceSettings, NavigationPosition,
 };
 use crate::domain::price::USD_SYMBOL;
+use crate::domain::table::{TableId, TablePageSize, TablePageSizes};
 use crate::domain::theme::{ThemeMode, ThemePalette, ThemePreference};
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 const PALETTE_KEY: &str = "theme";
@@ -101,12 +102,33 @@ pub fn load_interface_settings(database: &Database) -> Result<InterfaceSettings,
     let confirm_destructive_actions = read_setting(&connection, CONFIRM_DESTRUCTIVE_KEY)?
         .and_then(|value| value.parse::<bool>().ok())
         .unwrap_or(true);
+    let table_page_sizes = load_table_page_sizes(&connection)?;
     Ok(InterfaceSettings {
         navigation_position,
         side_nav_collapsed,
         addresses_chart_view,
         confirm_destructive_actions,
+        table_page_sizes,
     })
+}
+fn load_table_page_sizes(connection: &Connection) -> Result<TablePageSizes, DatabaseError> {
+    let mut sizes = TablePageSizes::default();
+    for table in TableId::ALL {
+        let size = read_setting(connection, table.storage_key())?
+            .and_then(|value| TablePageSize::from_value(&value))
+            .unwrap_or_default();
+        sizes.set(table, size);
+    }
+    Ok(sizes)
+}
+/// Persist one table's page size without touching the other tables' rows.
+pub fn save_table_page_size(
+    database: &Database,
+    table: TableId,
+    page_size: TablePageSize,
+) -> Result<(), DatabaseError> {
+    let connection = database.connection()?;
+    write_setting(&connection, table.storage_key(), page_size.as_str())
 }
 /// Persist the primary-navigation placement.
 pub fn save_navigation_position(
@@ -224,6 +246,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn table_page_sizes_default_round_trip_and_fall_back_per_key() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        for table in TableId::ALL {
+            assert_eq!(
+                load_interface_settings(&database)
+                    .unwrap() // allow-unwrap: test setup.
+                    .table_page_sizes
+                    .get(table),
+                TablePageSize::Ten,
+            );
+        }
+        for table in TableId::ALL {
+            for size in TablePageSize::ALL {
+                save_table_page_size(&database, table, size).unwrap(); // allow-unwrap: test setup.
+                assert_eq!(
+                    load_interface_settings(&database)
+                        .unwrap() // allow-unwrap: test setup.
+                        .table_page_sizes
+                        .get(table),
+                    size,
+                );
+                let count: i64 = database
+                    .connection()
+                    .unwrap() // allow-unwrap: test setup.
+                    .query_row(
+                        "SELECT COUNT(*) FROM setting WHERE key = ?1",
+                        [table.storage_key()],
+                        |row| row.get(0),
+                    )
+                    .unwrap(); // allow-unwrap: test setup.
+                assert_eq!(count, 1);
+            }
+        }
+        save_table_page_size(&database, TableId::Addresses, TablePageSize::FiveHundred).unwrap(); // allow-unwrap: test setup.
+        database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .execute(
+                "UPDATE setting SET value = '97' WHERE key = ?1",
+                [TableId::Addresses.storage_key()],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        let loaded = load_interface_settings(&database).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            loaded.table_page_sizes.get(TableId::Addresses),
+            TablePageSize::Ten,
+        );
+        assert_eq!(
+            loaded.table_page_sizes.get(TableId::ExchangeAccounts),
+            TablePageSize::FiveHundred,
+        );
+    }
     #[test]
     fn missing_settings_use_defaults() {
         let database = Database::open_in_memory().unwrap();

@@ -79,6 +79,7 @@ pub(crate) const ENDPOINTS: &[(&str, bool)] = &[
     ("settings.save_on_chain_link_scoring", true),
     ("settings.save_security", true),
     ("settings.save_side_nav_collapsed", true),
+    ("settings.save_table_page_size", true),
     ("settings.save_theme", true),
     ("transactions.sync_address", true),
     ("transactions.sync_addresses", true),
