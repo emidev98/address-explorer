@@ -9,15 +9,13 @@ pub enum Destination {
     Exchanges,
     HistoricalPrices,
     SettingsGeneral,
-    SettingsSecurity,
     SettingsWalletTypes,
     SettingsExchangeTypes,
 }
 impl Destination {
     pub const PRIMARY: [Self; 3] = [Self::Addresses, Self::FundsFlow, Self::Exchanges];
-    pub const SETTINGS: [Self; 5] = [
+    pub const SETTINGS: [Self; 4] = [
         Self::SettingsGeneral,
-        Self::SettingsSecurity,
         Self::SettingsWalletTypes,
         Self::SettingsExchangeTypes,
         Self::HistoricalPrices,
@@ -28,8 +26,7 @@ impl Destination {
             Self::FundsFlow => "Funds Flow",
             Self::Exchanges => "Exchanges",
             Self::HistoricalPrices => "Historical Prices",
-            Self::SettingsGeneral => "General",
-            Self::SettingsSecurity => "Security",
+            Self::SettingsGeneral => "Settings",
             Self::SettingsWalletTypes => "Wallet Types",
             Self::SettingsExchangeTypes => "Exchange Types",
         }
@@ -40,10 +37,9 @@ impl Destination {
             Self::FundsFlow => IconName::Flowsheet,
             Self::Exchanges => IconName::Exchanges,
             Self::HistoricalPrices => IconName::Prices,
-            Self::SettingsGeneral
-            | Self::SettingsSecurity
-            | Self::SettingsWalletTypes
-            | Self::SettingsExchangeTypes => IconName::Settings,
+            Self::SettingsGeneral | Self::SettingsWalletTypes | Self::SettingsExchangeTypes => {
+                IconName::Settings
+            }
         }
     }
     pub const fn route(self) -> Route {
@@ -53,7 +49,6 @@ impl Destination {
             Self::Exchanges => Route::Exchanges {},
             Self::HistoricalPrices => Route::HistoricalPrices {},
             Self::SettingsGeneral => Route::SettingsGeneral {},
-            Self::SettingsSecurity => Route::SettingsSecurity {},
             Self::SettingsWalletTypes => Route::SettingsWalletTypes {},
             Self::SettingsExchangeTypes => Route::SettingsExchangeTypes {},
         }
@@ -62,7 +57,6 @@ impl Destination {
         matches!(
             self,
             Self::SettingsGeneral
-                | Self::SettingsSecurity
                 | Self::SettingsWalletTypes
                 | Self::SettingsExchangeTypes
                 | Self::HistoricalPrices
@@ -76,7 +70,6 @@ impl Destination {
             Route::Exchanges {} | Route::ExchangeAccountDetail { .. } => Some(Self::Exchanges),
             Route::HistoricalPrices {} => Some(Self::HistoricalPrices),
             Route::SettingsGeneral {} => Some(Self::SettingsGeneral),
-            Route::SettingsSecurity {} => Some(Self::SettingsSecurity),
             Route::SettingsWalletTypes {} => Some(Self::SettingsWalletTypes),
             Route::SettingsExchangeTypes {} => Some(Self::SettingsExchangeTypes),
         }
@@ -94,7 +87,7 @@ mod tests {
             .chain(Destination::SETTINGS)
             .map(Destination::label)
             .collect::<HashSet<_>>();
-        assert_eq!(labels.len(), 8);
+        assert_eq!(labels.len(), 7);
     }
     #[test]
     fn primary_navigation_excludes_historical_prices() {
@@ -113,7 +106,6 @@ mod tests {
             Destination::SETTINGS,
             [
                 Destination::SettingsGeneral,
-                Destination::SettingsSecurity,
                 Destination::SettingsWalletTypes,
                 Destination::SettingsExchangeTypes,
                 Destination::HistoricalPrices,

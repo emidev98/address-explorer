@@ -1,12 +1,12 @@
 use crate::api::settings::{save_navigation_position_api, save_theme_api};
 use crate::components::{
     use_interface_settings, use_toast, BackendSettingsSection, DataSettingsSection,
-    InterfaceSettingsContext, PageHeader, Toast,
+    EncryptionSettings, InterfaceSettingsContext, PageHeader, SecuritySettingsSection, Toast,
 };
 use crate::domain::interface_settings::NavigationPosition;
 use crate::domain::theme::{ThemeMode, ThemePalette, ThemePreference};
 use dioxus::prelude::*;
-/// General settings: theme, navigation, backend, and data.
+/// Settings: theme, navigation, backend, data, encryption, and security policy.
 #[component]
 pub fn SettingsGeneral() -> Element {
     let toast = use_toast();
@@ -15,7 +15,7 @@ pub fn SettingsGeneral() -> Element {
     let interface_settings = use_interface_settings();
     let navigation_saving = use_signal(|| false);
     rsx! {
-        PageHeader { title: "General".to_string() }
+        PageHeader { title: "Settings".to_string() }
         div { class: "md3-settings-grid",
             section { class: "md3-settings-section md3-settings-span",
                 div {
@@ -91,6 +91,8 @@ pub fn SettingsGeneral() -> Element {
             }
             BackendSettingsSection {}
             DataSettingsSection {}
+            section { class: "md3-settings-section md3-settings-span", EncryptionSettings {} }
+            SecuritySettingsSection {}
         }
     }
 }
