@@ -9,7 +9,7 @@ use crate::domain::cost_basis::{
     CostProvider,
 };
 use crate::domain::price::{normalize_symbol, USD_SYMBOL};
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 #[derive(Debug, thiserror::Error)]
 pub enum AddressCostBasisServiceError {
     #[error("{0}")]
@@ -104,6 +104,8 @@ impl AddressCostBasisService {
             .into_iter()
             .map(|(provider_id, lots)| CostProvider { provider_id, lots })
             .collect();
+        let mut wallet_balances: BTreeMap<String, i64> = BTreeMap::new();
+        let mut provider_balances: BTreeMap<i64, i64> = BTreeMap::new();
         let mut rate_limited_count: i64 = 0;
         let mut holdings_sats: i64 = 0;
         for balance in &balances {
@@ -111,13 +113,32 @@ impl AddressCostBasisService {
                 rate_limited_count = rate_limited_count.saturating_add(1);
             }
             holdings_sats = holdings_sats.saturating_add(balance.balance_sats);
+            if let Some(exchange_id) = balance.exchange_id {
+                let entry = provider_balances.entry(exchange_id).or_default();
+                *entry = entry.saturating_add(balance.balance_sats);
+            } else {
+                let entry = wallet_balances.entry(balance.address.clone()).or_default();
+                *entry = entry.saturating_add(balance.balance_sats);
+            }
         }
-        let mut buckets: Vec<Vec<CostBasisLot>> = Vec::new();
-        for lots in wallet_lots.into_values() {
-            buckets.push(lots);
+        let mut buckets: Vec<(Vec<CostBasisLot>, i64)> = Vec::new();
+        for (address, balance_sats) in wallet_balances {
+            let lots = wallet_lots.remove(&address).unwrap_or_default();
+            buckets.push((lots, balance_sats));
         }
+        let mut provider_ids_with_lots: BTreeSet<i64> = BTreeSet::new();
         for provider in providers {
-            buckets.push(provider.lots.into_iter().collect());
+            provider_ids_with_lots.insert(provider.provider_id);
+            let balance_sats = provider_balances
+                .get(&provider.provider_id)
+                .copied()
+                .unwrap_or(0);
+            buckets.push((provider.lots.into_iter().collect(), balance_sats));
+        }
+        for (provider_id, balance_sats) in provider_balances {
+            if !provider_ids_with_lots.contains(&provider_id) {
+                buckets.push((Vec::new(), balance_sats));
+            }
         }
         let mut warnings = Vec::new();
         if rate_limited_count > 0 {
@@ -419,6 +440,51 @@ mod tests {
                 CostBasisWarning::RateLimited { count: 1 },
                 CostBasisWarning::MissingPrice { sats: 100_000_000 },
             ]
+        );
+    }
+    #[test]
+    fn balance_without_matching_transactions_reports_a_mismatch_warning() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: "bc1qwallet".into(),
+                wallet_id: Some(1),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .execute(
+                "UPDATE addresses SET chain_funded_txo_sum = 100000000
+                 WHERE address = 'bc1qwallet'",
+                [],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        insert_lot(
+            &database,
+            "wallet",
+            "bc1qwallet",
+            90_000_000,
+            Some(10.0),
+            "price",
+            1_000,
+        );
+        let service = AddressCostBasisService::connect(database);
+        let result = block_on(service.cost_basis(&AddressCostBasisQuery {
+            scope: AddressScopeFilter::Wallets,
+            currency: "USD".into(),
+        }))
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(result.priced_sats, 90_000_000);
+        assert_eq!(result.unpriced_sats, 10_000_000);
+        assert!((result.cost_basis - 9.0).abs() < 1e-9);
+        assert_eq!(result.coverage_percent, Some(90.0));
+        assert_eq!(
+            result.warnings,
+            vec![CostBasisWarning::BalanceMismatch { sats: 10_000_000 }]
         );
     }
     #[test]

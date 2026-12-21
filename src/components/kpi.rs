@@ -7,8 +7,11 @@
 //! corner. Hovering the help button previews the details, and clicking it
 //! pins the overlay open until it is clicked again. Only the help button
 //! reveals the overlay, so moving the pointer over the rest of the card does
-//! not change what is shown.
+//! not change what is shown. Any card may also carry its own warning messages,
+//! shown as a warning icon next to the help button with a hover/focus/click
+//! tooltip.
 use crate::components::format::{format_btc, format_fiat};
+use crate::components::icon::{Icon, IconName};
 use crate::domain::civil_time::format_day_month_datetime;
 use crate::domain::cost_basis::AddressCostBasis;
 use crate::domain::price::{sats_to_fiat, Price};
@@ -20,6 +23,7 @@ pub fn Kpi(
     value: Option<String>,
     #[props(default)] secondary_value: Option<String>,
     #[props(default)] supporting_value: Option<String>,
+    #[props(default)] warnings: Vec<String>,
     #[props(default)] loading: bool,
     #[props(default)] value_class: String,
     #[props(default)] value_aria_label: String,
@@ -38,10 +42,20 @@ pub fn Kpi(
         )
     };
     let has_details = secondary_value.is_some() || supporting_value.is_some();
+    let has_warnings = !warnings.is_empty();
     let mut details_open = use_signal(|| false);
     let mut help_hovered = use_signal(|| false);
+    let mut warning_open = use_signal(|| false);
+    let mut warning_hovered = use_signal(|| false);
     let help_label = format!("KPI details for {title}");
+    let warning_label = format!("KPI warnings for {title}");
     let details_visible = has_details && (details_open() || help_hovered());
+    let warning_visible = has_warnings && (warning_open() || warning_hovered());
+    let warning_tooltip_class = if warning_visible {
+        "md3-tooltip md3-kpi-tooltip md3-tooltip-open"
+    } else {
+        "md3-tooltip md3-kpi-tooltip"
+    };
     rsx! {
         section { class: if details_visible { "md3-card md3-card-elevated md3-kpi md3-kpi-details-open" } else { "md3-card md3-card-elevated md3-kpi" },
             span {
@@ -52,25 +66,69 @@ pub fn Kpi(
             span { class: "md3-kpi-title text-title-small leading-title-small text-on-surface-variant",
                 "{title}"
             }
-            if has_details {
-                button {
-                    r#type: "button",
-                    class: "md3-kpi-help",
-                    aria_label: "{help_label}",
-                    aria_expanded: details_open().to_string(),
-                    onmouseenter: move |_| help_hovered.set(true),
-                    onmouseleave: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        help_hovered.set(false),
-                    onclick: move |_| {
-                        if details_open() {
-                            details_open.set(false);
-                            help_hovered.set(false);
-                        } else {
-                            details_open.set(true);
+            if has_warnings || has_details {
+                div { class: "md3-kpi-actions",
+                    if has_warnings {
+                        div {
+                            class: "md3-kpi-warning",
+                            role: "button",
+                            tabindex: "0",
+                            aria_label: "{warning_label}",
+                            aria_expanded: warning_open().to_string(),
+                            onmouseenter: move |_| warning_hovered.set(true),
+                            onmouseleave: move |_| warning_hovered.set(false),
+                            onfocus: move |_| warning_hovered.set(true),
+                            onblur: move |_| {
+                                warning_hovered.set(false);
+                                warning_open.set(false);
+                            },
+                            onclick: move |_| {
+                                if warning_open() {
+                                    warning_open.set(false);
+                                    warning_hovered.set(false);
+                                } else {
+                                    warning_open.set(true);
+                                }
+                            },
+                            span {
+                                class: "md3-icon-warning",
+                                role: "img",
+                                aria_label: "Warning",
+                                Icon { name: IconName::Warning, size: 20 }
+                            }
+                            div {
+                                class: "{warning_tooltip_class}",
+                                role: "tooltip",
+                                onclick: move |event| event.stop_propagation(),
+                                for message in warnings.iter() {
+                                    span { class: "md3-tooltip-row text-body-small", "{message}" }
+                                }
+                            }
                         }
-                    },
-                    "?"
+                    }
+                    if has_details {
+                        button {
+                            r#type: "button",
+                            class: "md3-kpi-help",
+                            aria_label: "{help_label}",
+                            aria_expanded: details_open().to_string(),
+                            onmouseenter: move |_| help_hovered.set(true),
+                            onmouseleave: move | _ |
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        help_hovered.set(false),
+                            onclick: move |_| {
+                                if details_open() {
+                                    details_open.set(false);
+                                    help_hovered.set(false);
+                                } else {
+                                    details_open.set(true);
+                                }
+                            },
+                            "?"
+                        }
+                    }
                 }
+            }
+            if has_details {
                 div { class: "md3-kpi-details",
                     if let Some(secondary) = &secondary_value {
                         div { class: "md3-kpi-detail-row",
@@ -102,6 +160,7 @@ pub fn BalanceKpi(
     #[props(default)] latest_price: Option<f64>,
     #[props(default)] latest_price_time: Option<i64>,
     #[props(default)] currency: String,
+    #[props(default)] warnings: Vec<String>,
     #[props(default)] loading: bool,
 ) -> Element {
     let (value, secondary_value, supporting_value) =
@@ -112,6 +171,7 @@ pub fn BalanceKpi(
             value,
             secondary_value,
             supporting_value,
+            warnings,
             loading,
         }
     }
@@ -153,6 +213,7 @@ pub fn UnrealizedKpi(
     latest_price: Resource<Option<Price>>,
     #[props(default)] price_ready: bool,
     #[props(default)] currency: String,
+    #[props(default)] warnings: Vec<String>,
 ) -> Element {
     let cost_state = cost_basis();
     let latest_state = latest_price();
@@ -177,6 +238,7 @@ pub fn UnrealizedKpi(
             value: primary,
             secondary_value: None,
             supporting_value: supporting,
+            warnings,
             loading,
             value_class: tone.to_string(),
             value_aria_label: aria_label,

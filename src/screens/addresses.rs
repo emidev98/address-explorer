@@ -605,13 +605,7 @@ pub fn Addresses() -> Element {
                     latest_price: latest_price_resource,
                     price_ready: latest_price_ready,
                     currency: symbol.clone(),
-                }
-            }
-            if !cost_basis_warnings.is_empty() {
-                div { class: "md3-exchange-warning-banner", role: "status",
-                    for message in cost_basis_warnings {
-                        div { "{message}" }
-                    }
+                    warnings: cost_basis_warnings,
                 }
             }
             if overview_ready {

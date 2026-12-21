@@ -6,7 +6,7 @@ truth; this page is the derived entity-relationship view used for review. Every
 schema change **MUST** update this page in the same pull request as the
 migration.
 
-The current schema version is `25`, from `CURRENT_SCHEMA_VERSION` in
+The current schema version is `23`, from `CURRENT_SCHEMA_VERSION` in
 [`src/data/migrations.rs`](../src/data/migrations.rs). Native and browser
 databases run the same migration list. Foreign keys are declared in the schema
 but are enforced only when the connection enables `PRAGMA foreign_keys = ON`.
@@ -229,7 +229,6 @@ checks.
 | `transactions` | `idx_transactions_block_time` | Flow date range |
 | `transaction_inputs` | `idx_transaction_inputs_transaction` | Inputs of one transaction |
 | `transaction_inputs` | `idx_transaction_inputs_prevout_scriptpubkey_address` | Reverse prevout lookup |
-| `transaction_inputs` | `idx_transaction_inputs_prevout` | Unspent-output outpoint check |
 | `transaction_outputs` | `idx_transaction_outputs_transaction` | Outputs of one transaction |
 | `transaction_outputs` | `idx_transaction_outputs_scriptpubkey_address` | Reverse output lookup |
 | `historical_prices` | `idx_historical_prices_close_time` | All symbols at one close time |

@@ -35,6 +35,7 @@ pub enum CostBasisWarning {
     RateLimited { count: i64 },
     ApproximateLink { count: i64 },
     MissingPrice { sats: i64 },
+    BalanceMismatch { sats: i64 },
 }
 /// One open cost-basis lot: positive sats are held inventory, negative sats
 /// are a short created by a disposal that exceeded the FIFO queue.
@@ -123,18 +124,23 @@ pub fn coverage_percent(priced_sats: i64, unpriced_sats: i64) -> Option<f64> {
         Some(priced as f64 / total as f64 * 100.0)
     }
 }
-/// Summarize owner buckets of open lots into the endpoint response.
+/// Summarize owner buckets into the endpoint response. Each bucket is the
+/// owner's open lots and stored balance; a difference between the two becomes
+/// unpriced sats and a [`CostBasisWarning::BalanceMismatch`].
 pub fn summarize_buckets(
     currency: String,
     holdings_sats: i64,
-    buckets: &[Vec<CostBasisLot>],
-    warnings: Vec<CostBasisWarning>,
+    buckets: &[(Vec<CostBasisLot>, i64)],
+    mut warnings: Vec<CostBasisWarning>,
 ) -> AddressCostBasis {
     let mut priced_sats: i64 = 0;
     let mut unpriced_sats: i64 = 0;
     let mut cost_basis = 0.0_f64;
-    for lots in buckets {
+    let mut mismatch_sats: i64 = 0;
+    for (lots, balance_sats) in buckets {
+        let mut signed_sats: i64 = 0;
         for lot in lots {
+            signed_sats = signed_sats.saturating_add(lot.sats);
             let absolute = lot.sats.saturating_abs();
             let usable_basis = lot.basis.filter(|basis| basis.is_finite() && *basis > 0.0);
             match usable_basis {
@@ -147,6 +153,17 @@ pub fn summarize_buckets(
                 }
             }
         }
+        let difference = balance_sats.saturating_sub(signed_sats);
+        if difference != 0 {
+            let missing = difference.saturating_abs();
+            unpriced_sats = unpriced_sats.saturating_add(missing);
+            mismatch_sats = mismatch_sats.saturating_add(missing);
+        }
+    }
+    if mismatch_sats > 0 {
+        warnings.push(CostBasisWarning::BalanceMismatch {
+            sats: mismatch_sats,
+        });
     }
     AddressCostBasis {
         currency,
@@ -170,6 +187,9 @@ pub fn warning_message(warning: &CostBasisWarning) -> String {
         CostBasisWarning::MissingPrice { sats } => {
             format!("{sats} sats have no stored acquisition price and add to the gain at zero basis.")
         }
+        CostBasisWarning::BalanceMismatch { sats } => {
+            format!("{sats} sats in the stored balance have no matching transaction history.")
+        }
     }
 }
 /// User-facing copy of every warning, in response order.
@@ -189,7 +209,7 @@ mod tests {
         let summary = summarize_buckets(
             "USD".to_string(),
             50_000_000,
-            &[queue.into_iter().collect()],
+            &[(queue.into_iter().collect(), 50_000_000)],
             Vec::new(),
         );
         assert_eq!(summary.priced_sats, 50_000_000);
@@ -211,7 +231,7 @@ mod tests {
         let summary = summarize_buckets(
             "USD".to_string(),
             100_000_000,
-            &[queue.into_iter().collect()],
+            &[(queue.into_iter().collect(), 100_000_000)],
             Vec::new(),
         );
         assert_eq!(summary.cost_basis, 30_000.0);
@@ -244,25 +264,31 @@ mod tests {
         let summary = summarize_buckets(
             "USD".to_string(),
             50_000_000,
-            &[queue.into_iter().collect()],
+            &[(queue.into_iter().collect(), 50_000_000)],
             Vec::new(),
         );
         assert_eq!(summary.cost_basis, 12_500.0);
         assert_eq!(summary.unpriced_sats, 0);
     }
     #[test]
-    fn missing_price_counts_as_unpriced_without_a_warning() {
+    fn missing_price_counts_as_unpriced_and_balance_mismatch_is_warned() {
         let summary = summarize_buckets(
             "USD".to_string(),
             100_000_000,
-            &[vec![lot(90_000_000, None), lot(10_000_000, Some(40_000.0))]],
+            &[(
+                vec![lot(80_000_000, None), lot(10_000_000, Some(40_000.0))],
+                100_000_000,
+            )],
             Vec::new(),
         );
         assert_eq!(summary.priced_sats, 10_000_000);
         assert_eq!(summary.unpriced_sats, 90_000_000);
         assert_eq!(summary.cost_basis, 4_000.0);
         assert_eq!(summary.coverage_percent, Some(10.0));
-        assert!(summary.warnings.is_empty());
+        assert_eq!(
+            summary.warnings,
+            vec![CostBasisWarning::BalanceMismatch { sats: 10_000_000 }]
+        );
     }
     #[test]
     fn empty_holdings_report_zero_coverage_and_no_warnings() {
@@ -286,6 +312,10 @@ mod tests {
             warning_message(&CostBasisWarning::MissingPrice { sats: 1_000 }),
             "1000 sats have no stored acquisition price and add to the gain at zero basis."
         );
+        assert_eq!(
+            warning_message(&CostBasisWarning::BalanceMismatch { sats: 5 }),
+            "5 sats in the stored balance have no matching transaction history."
+        );
     }
     #[test]
     fn multiple_buckets_sum_without_double_counting() {
@@ -293,8 +323,8 @@ mod tests {
             "EUR".to_string(),
             150_000_000,
             &[
-                vec![lot(100_000_000, Some(100.0))],
-                vec![lot(50_000_000, Some(200.0))],
+                (vec![lot(100_000_000, Some(100.0))], 100_000_000),
+                (vec![lot(50_000_000, Some(200.0))], 50_000_000),
             ],
             vec![CostBasisWarning::MissingPrice { sats: 5 }],
         );

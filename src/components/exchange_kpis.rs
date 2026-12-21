@@ -76,6 +76,7 @@ impl AmountKpiKind {
 pub fn ExchangeKpiGrid(
     kpis: Option<ExchangeKpis>,
     #[props(default)] exchange_count: ExchangeCountKpi,
+    #[props(default)] warnings: Vec<String>,
     #[props(default)] loading: bool,
 ) -> Element {
     let count_value = exchange_count.value();
@@ -97,12 +98,14 @@ pub fn ExchangeKpiGrid(
                 kind: AmountKpiKind::Bought,
                 metric: kpis.as_ref().map(|kpis| kpis.bought),
                 currency: currency.clone(),
+                warnings: warnings.clone(),
                 loading,
             }
             ExchangeAmountKpi {
                 kind: AmountKpiKind::Sold,
                 metric: kpis.as_ref().map(|kpis| kpis.sold),
                 currency: currency.clone(),
+                warnings: warnings.clone(),
                 loading,
             }
             ExchangeAmountKpi {
@@ -110,6 +113,7 @@ pub fn ExchangeKpiGrid(
                 metric: kpis
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         .as_ref().map(| kpis | kpis.withdrawn),
                 currency: currency.clone(),
+                warnings: warnings.clone(),
                 loading,
             }
             ExchangeAmountKpi {
@@ -117,6 +121,7 @@ pub fn ExchangeKpiGrid(
                 metric: kpis.as_ref().map(|
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         kpis | kpis.deposited),
                 currency: currency.clone(),
+                warnings: warnings.clone(),
                 loading,
             }
             ExchangeAmountKpi {
@@ -124,12 +129,14 @@ pub fn ExchangeKpiGrid(
                 metric: kpis.as_ref().map(| kpis | kpis
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         .rewarded),
                 currency: currency.clone(),
+                warnings: warnings.clone(),
                 loading,
             }
             ExchangeAmountKpi {
                 kind: AmountKpiKind::Fees,
                 metric: kpis.as_ref().map(|kpis| kpis.fees),
                 currency,
+                warnings,
                 loading,
             }
             ExchangeOnChainKpi {
@@ -149,6 +156,7 @@ fn ExchangeAmountKpi(
     kind: AmountKpiKind,
     metric: Option<ExchangeKpiMetric>,
     #[props(default)] currency: String,
+    #[props(default)] warnings: Vec<String>,
     #[props(default)] loading: bool,
 ) -> Element {
     let (btc, fiat, count) = match metric {
@@ -164,6 +172,7 @@ fn ExchangeAmountKpi(
             value: btc,
             secondary_value: fiat,
             supporting_value: count,
+            warnings,
             loading,
         }
     }
@@ -174,6 +183,7 @@ fn ExchangeAmountKpi(
 fn ExchangeOnChainKpi(
     #[props(default)] matched: Option<i64>,
     #[props(default)] total: Option<i64>,
+    #[props(default)] warnings: Vec<String>,
     #[props(default)] loading: bool,
 ) -> Element {
     let value = matched
@@ -183,6 +193,7 @@ fn ExchangeOnChainKpi(
         Kpi {
             title: "matched on chain operations".to_string(),
             value,
+            warnings,
             loading,
         }
     }

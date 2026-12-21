@@ -112,10 +112,12 @@ pub fn ExchangeAccountDetail(
         .as_ref()
         .map(|kpi| kpi.fiat_currency.clone())
         .unwrap_or_else(|| fiat.code());
-    let conversion_warning = state
+    let conversion_warnings: Vec<String> = state
         .as_ref()
         .and_then(|result| result.as_ref().ok())
-        .and_then(|detail| detail.conversion_warning.clone());
+        .and_then(|detail| detail.conversion_warning.clone())
+        .into_iter()
+        .collect();
     let loading = state.is_none();
     let close_editor = use_callback(move |_: ()| {
         editor_open.set(false);
@@ -513,10 +515,7 @@ pub fn ExchangeAccountDetail(
                     }
                 }
             }
-            if let Some(warning) = conversion_warning {
-                div { class: "md3-exchange-warning-banner", "{warning}" }
-            }
-            ExchangeKpiGrid { kpis, loading: false }
+            ExchangeKpiGrid { kpis, warnings: conversion_warnings, loading: false }
             div { class: if editor_open() { "md3-exchange-workbench md3-exchange-workbench-inspector" } else { "md3-exchange-workbench" },
                 div { class: "md3-exchange-table-pane", {table_content} }
                 if editor_open() {
