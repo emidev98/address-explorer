@@ -338,6 +338,28 @@ WASM must not link `rusqlite`, SQLite C, the application layer, the data layer,
 or the external API clients. `crates/core` owns the worker envelope and
 protocol version.
 
+### Page transitions
+
+Destination changes inside `<main id="screens">` animate with four directional
+View Transitions derived from the navigation manifest. `PageTransition::between`
+classifies the pair from `Destination::menu_group` and the index in
+`PRIMARY` / `SETTINGS`; shell chrome is named separately so only the
+viewport-sized screen snapshot moves.
+
+| From | To | Transition |
+| --- | --- | --- |
+| Primary menu | Settings menu | Scale up / scale up |
+| Settings menu | Primary menu | Scale down / scale down |
+| Earlier item in a menu array | Later item | Scale down / from bottom |
+| Later item in a menu array | Earlier item | Scale down / from top |
+
+The setup script derives the path map and transition table from the manifest,
+so adding, removing, or reordering a destination changes behavior
+automatically. Initial load, same-destination navigation, and canceled
+navigation do not animate; Back/Forward uses the same classifier, rapid
+navigation keeps the latest destination, and unsupported APIs or reduced
+motion skip the transition.
+
 ## 6. Version contracts
 
 | Contract | Current value | Source of truth | Bump when |
