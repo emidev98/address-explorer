@@ -184,59 +184,37 @@ mod tests {
     #[test]
     fn manifest_groups_and_positions_are_exhaustive() {
         let listed = Destination::PRIMARY.into_iter().chain(Destination::SETTINGS).collect::<Vec<_>>();
-        let all = [
-            Destination::Addresses, Destination::FundsFlow, Destination::Exchanges,
-            Destination::SettingsGeneral, Destination::SettingsWalletTypes,
-            Destination::SettingsExchangeTypes, Destination::HistoricalPrices,
-        ];
+        let all = [Destination::Addresses, Destination::FundsFlow, Destination::Exchanges, Destination::SettingsGeneral, Destination::SettingsWalletTypes, Destination::SettingsExchangeTypes, Destination::HistoricalPrices];
         assert_eq!(listed, all);
-        let groups = [(MenuGroup::Primary, &Destination::PRIMARY[..]), (MenuGroup::Settings, &Destination::SETTINGS[..])];
-        for (group, destinations) in groups {
-            for (index, destination) in destinations.iter().enumerate() {
-                assert_eq!(destination.menu_group(), group);
-                assert_eq!(destination.menu_position(), Some((group, index)));
-            }
+        for (group, destinations) in [(MenuGroup::Primary, &Destination::PRIMARY[..]), (MenuGroup::Settings, &Destination::SETTINGS[..])] {
+            for (index, destination) in destinations.iter().enumerate() { assert_eq!((destination.menu_group(), destination.menu_position()), (group, Some((group, index)))); }
         }
     }
     #[test]
     fn transitions_follow_manifest_groups_and_order() {
-        for from in Destination::PRIMARY {
-            for to in Destination::SETTINGS {
-                assert_eq!(PageTransition::between(from, to), Some(PageTransition::ScaleUpScaleUp));
-                assert_eq!(PageTransition::between(to, from), Some(PageTransition::ScaleDownScaleDown));
-            }
-        }
+        for from in Destination::PRIMARY { for to in Destination::SETTINGS {
+            assert_eq!(PageTransition::between(from, to), Some(PageTransition::ScaleUpScaleUp));
+            assert_eq!(PageTransition::between(to, from), Some(PageTransition::ScaleDownScaleDown));
+        } }
         for group in [&Destination::PRIMARY[..], &Destination::SETTINGS[..]] {
-            for (from_index, from) in group.iter().enumerate() {
-                for (to_index, to) in group.iter().enumerate() {
-                    let expected = (from_index != to_index).then_some(
-                        if to_index > from_index { PageTransition::ScaleDownFromBottom } else { PageTransition::ScaleDownFromTop },
-                    );
-                    assert_eq!(PageTransition::between(*from, *to), expected);
-                }
-            }
+            for (i, from) in group.iter().enumerate() { for (j, to) in group.iter().enumerate() {
+                let expected = (i != j).then_some(if j > i { PageTransition::ScaleDownFromBottom } else { PageTransition::ScaleDownFromTop });
+                assert_eq!(PageTransition::between(*from, *to), expected);
+            } }
         }
         assert_eq!(Destination::HistoricalPrices.menu_group(), MenuGroup::Settings);
-        let last_two = (Destination::SettingsExchangeTypes, Destination::HistoricalPrices);
-        assert_eq!(PageTransition::between(last_two.0, last_two.1), Some(PageTransition::ScaleDownFromBottom));
-        assert_eq!(PageTransition::between(last_two.1, last_two.0), Some(PageTransition::ScaleDownFromTop));
+        assert_eq!(PageTransition::between(Destination::SettingsExchangeTypes, Destination::HistoricalPrices), Some(PageTransition::ScaleDownFromBottom));
+        assert_eq!(PageTransition::between(Destination::HistoricalPrices, Destination::SettingsExchangeTypes), Some(PageTransition::ScaleDownFromTop));
     }
     #[test]
     fn exchange_detail_query_changes_are_not_transitions() {
         let detail = |transaction_id| Route::ExchangeAccountDetail { account_id: 7, transaction_id };
-        for route in [detail(None), detail(Some("tx-1".into()))] {
-            assert_eq!(Destination::from_route(&route), Some(Destination::Exchanges));
-        }
+        for route in [detail(None), detail(Some("tx-1".into()))] { assert_eq!(Destination::from_route(&route), Some(Destination::Exchanges)); }
         assert_eq!(PageTransition::between(Destination::Exchanges, Destination::Exchanges), None);
     }
     #[test]
     fn transition_css_keys_match_animation_names() {
-        let expected = [
-            ("scale-up-scale-up", PageTransition::ScaleUpScaleUp),
-            ("scale-down-scale-down", PageTransition::ScaleDownScaleDown),
-            ("scale-down-from-bottom", PageTransition::ScaleDownFromBottom),
-            ("scale-down-from-top", PageTransition::ScaleDownFromTop),
-        ];
+        let expected = [("scale-up-scale-up", PageTransition::ScaleUpScaleUp), ("scale-down-scale-down", PageTransition::ScaleDownScaleDown), ("scale-down-from-bottom", PageTransition::ScaleDownFromBottom), ("scale-down-from-top", PageTransition::ScaleDownFromTop)];
         for (key, transition) in expected { assert_eq!(transition.css_key(), key); }
     }
 }

@@ -212,15 +212,13 @@ previous value with an error toast on failure.
 **Applies to:** `src/navigation.rs`, `src/app.rs`
 **Rule:** A screen **MUST** add one `Destination` with label, icon, and the
 primary/settings group, plus its route in the `Route` enum. The page header
-**MUST** use the same label. Its group and order in `PRIMARY`/`SETTINGS`
-**MUST** be the single source for menu order and page-transition direction;
-screens **MUST NOT** duplicate groups or per-page animation mappings.
-**Why:** Every shell presentation and transition stays in sync.
+**MUST** use the same label. Group and order in `PRIMARY`/`SETTINGS` also drive
+page transitions; screens **MUST NOT** duplicate groups or animation mappings.
+**Why:** Every shell presentation and page-transition direction stays in sync.
 **Canonical:** `src/navigation.rs:18-26`; routes `src/app.rs:21-46`.
-**Reject when:** a route lacks a destination, the label differs, or a screen
-duplicates navigation grouping or animation rules.
+**Reject when:** a route exists without a destination or the label differs.
 **Verify:** every shell width, the page header, and both transition directions.
-**Related:** `CONTRIBUTING.md` §5.3, §5.14; `docs/ARCHITECTURE.md`.
+**Related:** `CONTRIBUTING.md` §5.3, §5.14.
 **Approved by:** `CONTRIBUTING.md` §5.14.
 
 ### PAT-UI-015 — Give every control an accessible contract

@@ -490,26 +490,37 @@
     margin-inline: auto;
   }
 
-  /* The live page stays in flow; an outgoing clone sits beneath it only while
-     a transition runs. Timings and scale values intentionally copy the Codrops
-     Page Transitions reference rather than the Material motion tokens. */
-  .md3-screen-stage { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; }
-  .md3-screen-live, .md3-screen-snapshot { display: flex; flex-direction: column; gap: 1.5rem; width: 100%; min-width: 0; }
-  #screens[data-page-transition] .md3-screen-stage { overflow: clip; }
-  #screens[data-page-transition] .md3-screen-live { position: relative; z-index: 1; }
-  #screens[data-page-transition] .md3-page-exit-layer { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
-  #screens[data-page-transition] :is(.md3-screen-live, .md3-screen-snapshot) {
-    transform-origin: 50% 50vh;
-    transform-origin: 50% 50dvh;
+  /* Page transitions animate only the viewport-sized root snapshot; shell
+     chrome is named so it remains static. Timing and scale values copy the
+     Codrops Page Transitions reference rather than Material motion tokens. */
+  :root[data-page-transition] .md3-top-app-bar { view-transition-name: md3-top-bar; }
+  :root[data-page-transition] #md3-side-nav { view-transition-name: md3-side-nav; }
+  :root[data-page-transition] .md3-request-loader { view-transition-name: md3-request-loader; }
+  :root[data-page-transition] .md3-toast-host { view-transition-name: md3-toast-host; }
+  :root[data-page-transition] #md3-nav-drawer { view-transition-name: md3-nav-drawer; }
+  :root[data-page-transition] .md3-nav-drawer-scrim { view-transition-name: md3-nav-drawer-scrim; }
+  :root[data-page-transition]::view-transition-group(root),
+  :root[data-page-transition]::view-transition-group(md3-top-bar), :root[data-page-transition]::view-transition-group(md3-side-nav),
+  :root[data-page-transition]::view-transition-group(md3-request-loader), :root[data-page-transition]::view-transition-group(md3-toast-host),
+  :root[data-page-transition]::view-transition-group(md3-nav-drawer), :root[data-page-transition]::view-transition-group(md3-nav-drawer-scrim) { animation: none; }
+  :root[data-page-transition]::view-transition-old(md3-top-bar), :root[data-page-transition]::view-transition-old(md3-side-nav),
+  :root[data-page-transition]::view-transition-old(md3-request-loader), :root[data-page-transition]::view-transition-old(md3-toast-host),
+  :root[data-page-transition]::view-transition-old(md3-nav-drawer), :root[data-page-transition]::view-transition-old(md3-nav-drawer-scrim) { animation: none; opacity: 0; mix-blend-mode: normal; }
+  :root[data-page-transition]::view-transition-new(md3-top-bar), :root[data-page-transition]::view-transition-new(md3-side-nav),
+  :root[data-page-transition]::view-transition-new(md3-request-loader), :root[data-page-transition]::view-transition-new(md3-toast-host),
+  :root[data-page-transition]::view-transition-new(md3-nav-drawer), :root[data-page-transition]::view-transition-new(md3-nav-drawer-scrim) { animation: none; opacity: 1; mix-blend-mode: normal; }
+  :root[data-page-transition]::view-transition-old(root),
+  :root[data-page-transition]::view-transition-new(root) {
+    mix-blend-mode: normal; transform-origin: var(--md3-page-origin-x, 50vw) var(--md3-page-origin-y, 50vh);
   }
-  #screens[data-page-transition="scale-up-scale-up"] .md3-screen-live { animation: md3-page-scale-up 700ms ease 300ms both; }
-  #screens[data-page-transition="scale-up-scale-up"] .md3-screen-snapshot { animation: md3-page-scale-down-up 500ms ease both; }
-  #screens[data-page-transition="scale-down-scale-down"] .md3-screen-live { animation: md3-page-scale-up-down 500ms ease 300ms both; }
-  #screens[data-page-transition="scale-down-scale-down"] .md3-screen-snapshot { animation: md3-page-scale-down 700ms ease both; }
-  #screens[data-page-transition="scale-down-from-bottom"] .md3-screen-live { animation: md3-page-move-from-bottom 600ms ease both; }
-  #screens[data-page-transition="scale-down-from-bottom"] .md3-screen-snapshot,
-  #screens[data-page-transition="scale-down-from-top"] .md3-screen-snapshot { animation: md3-page-scale-down 700ms ease both; }
-  #screens[data-page-transition="scale-down-from-top"] .md3-screen-live { animation: md3-page-move-from-top 600ms ease both; }
+  :root[data-page-transition="scale-up-scale-up"]::view-transition-new(root) { animation: md3-page-scale-up 700ms ease 300ms both; }
+  :root[data-page-transition="scale-up-scale-up"]::view-transition-old(root) { animation: md3-page-scale-down-up 500ms ease both; }
+  :root[data-page-transition="scale-down-scale-down"]::view-transition-new(root) { animation: md3-page-scale-up-down 500ms ease 300ms both; }
+  :root[data-page-transition="scale-down-scale-down"]::view-transition-old(root) { animation: md3-page-scale-down 700ms ease both; }
+  :root[data-page-transition="scale-down-from-bottom"]::view-transition-new(root) { animation: md3-page-move-from-bottom 600ms ease both; }
+  :root[data-page-transition="scale-down-from-bottom"]::view-transition-old(root),
+  :root[data-page-transition="scale-down-from-top"]::view-transition-old(root) { animation: md3-page-scale-down 700ms ease both; }
+  :root[data-page-transition="scale-down-from-top"]::view-transition-new(root) { animation: md3-page-move-from-top 600ms ease both; }
   @keyframes md3-page-scale-up { from { opacity: 0; transform: scale(0.8); } to { opacity: 1; transform: scale(1); } }
   @keyframes md3-page-scale-down-up { from { opacity: 1; transform: scale(1); } to { opacity: 0; transform: scale(1.2); } }
   @keyframes md3-page-scale-up-down { from { opacity: 0; transform: scale(1.2); } to { opacity: 1; transform: scale(1); } }
@@ -517,8 +528,8 @@
   @keyframes md3-page-move-from-bottom { from { transform: translateY(100vh); transform: translateY(100dvh); } to { transform: translateY(0); } }
   @keyframes md3-page-move-from-top { from { transform: translateY(-100vh); transform: translateY(-100dvh); } to { transform: translateY(0); } }
   @media (prefers-reduced-motion: reduce) {
-    #screens[data-page-transition] :is(.md3-screen-live, .md3-screen-snapshot) { animation: none; animation-delay: 0s; }
-    .md3-page-exit-layer { display: none; }
+    :root[data-page-transition]::view-transition-group(root), :root[data-page-transition]::view-transition-old(root),
+    :root[data-page-transition]::view-transition-new(root) { animation: none; }
   }
 
   /* Fixed top request-progress overlay: out of layout flow so it never shifts

@@ -390,12 +390,12 @@ mod tests {
         assert!(TAILWIND_CSS.contains("--md-sys-color-primary"));
         assert!(TAILWIND_CSS.contains(".md3-checkbox"));
         assert!(TAILWIND_CSS.contains(".md3-table"));
-        assert!(TAILWIND_CSS.contains(".md3-screen-stage"));
         let css = TAILWIND_CSS;
-        assert!(css.contains("scale-up-scale-up") && css.contains("scale-down-scale-down"));
+        assert!(css.contains("view-transition-name") && css.contains("scale-up-scale-up"));
         assert!(css.contains("scale-down-from-bottom") && css.contains("scale-down-from-top"));
-        assert!(css.contains("md3-page-scale-up") && css.contains("md3-page-move-from-bottom"));
-        assert!(TAILWIND_CSS.contains("prefers-reduced-motion: reduce"));
+        assert!(
+            css.contains("md3-page-scale-up") && css.contains("prefers-reduced-motion: reduce")
+        );
         assert!(!TAILWIND_CSS.contains("</style"));
     }
 

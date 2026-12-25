@@ -66,7 +66,7 @@ pub use latest_price::use_latest_price;
 pub use modal::Modal;
 pub use multi_select::{MultiSelect, MultiSelectOption};
 pub use page_header::PageHeader;
-pub use page_transition::{use_page_transition_listener, PageTransitionLayer};
+pub use page_transition::{use_page_transition_listener, PageLink, PageTransitionLayer};
 pub use provider_badge::{BadgeSize, ProviderBadge};
 pub use security_settings::SecuritySettingsSection;
 pub use sync_prices_dialog::SyncPricesDialog;

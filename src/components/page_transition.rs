@@ -10,139 +10,166 @@ const PAGE_TRANSITION_KEYS: [&str; 4] = [
     "scale-down-from-top",
 ];
 
-// Registered in App before Router mounts so popstate still sees the old page.
-const PAGE_TRANSITION_SETUP_SCRIPT: &str = r##"
+const PAGE_TRANSITION_FALLBACK_SCRIPT: &str = r##"(() => { dioxus.send("instant"); })();"##;
+
+// Registered in App before Router mounts so popstate interrupts native routing.
+const PAGE_TRANSITION_SETUP_TEMPLATE: &str = r##"
 (() => {
-  if (typeof document === "undefined" || typeof window === "undefined" || typeof globalThis === "undefined") return;
-  if (globalThis.__addressExplorerPageTransitions) return;
-  let pendingSnapshot = null, cleanupTimer = null, animationCleanup = null, generation = 0;
-  const removeExitLayers = () => document.querySelectorAll(".md3-page-exit-layer").forEach((layer) => layer.remove());
-  const clearVisuals = () => {
-    if (cleanupTimer !== null) { clearTimeout(cleanupTimer); cleanupTimer = null; }
-    if (animationCleanup) { animationCleanup(); animationCleanup = null; }
-    removeExitLayers();
-    const screens = document.getElementById("screens");
-    if (screens) screens.removeAttribute("data-page-transition");
+  if (typeof document === "undefined" || typeof window === "undefined" || typeof globalThis === "undefined") return Promise.resolve();
+  const paths = __PATHS__, transitions = __TRANSITIONS__, bridge = globalThis.__addressExplorerPageTransitions || {};
+  bridge.dioxus = dioxus; globalThis.__addressExplorerPageTransitions = bridge;
+  if (bridge.installed) return new Promise(() => {});
+  bridge.installed = true; bridge.generation = 0;
+  bridge.destination = () => document.getElementById("screens")?.dataset.destination || "";
+  bridge.destinationForPath = (pathname) => Object.entries(paths).find(([path]) => path === pathname || (path !== "/" && pathname.startsWith(`${path}/`)))?.[1] || "";
+  bridge.supported = () => typeof document.startViewTransition === "function" && !window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  bridge.setOrigin = () => {
+    const rect = document.getElementById("screens")?.getBoundingClientRect(); if (!rect) return;
+    const x = (Math.max(rect.left, 0) + Math.min(rect.right, window.innerWidth)) / 2, y = (Math.max(rect.top, 0) + Math.min(rect.bottom, window.innerHeight)) / 2;
+    document.documentElement.style.setProperty("--md3-page-origin-x", `${x}px`); document.documentElement.style.setProperty("--md3-page-origin-y", `${y}px`);
   };
-  const snapshotLiveLayer = () => {
-    const live = document.querySelector(".md3-screen-live");
-    const clone = live && live.cloneNode(true);
-    if (!clone || !clone.classList) return;
-    clone.classList.remove("md3-screen-live");
-    clone.classList.add("md3-screen-snapshot");
-    const copyPair = (selector, copy) => {
-      const sources = live.querySelectorAll(selector), targets = clone.querySelectorAll(selector);
-      for (let i = 0; i < Math.min(sources.length, targets.length); i += 1) { try { copy(sources[i], targets[i]); } catch (_error) {} }
+  bridge.cleanup = (token) => {
+    if (token !== bridge.generation) return;
+    delete document.documentElement.dataset.pageTransition;
+    document.documentElement.style.removeProperty("--md3-page-origin-x"); document.documentElement.style.removeProperty("--md3-page-origin-y");
+  };
+  bridge.prepare = (kind) => !bridge.supported() ? false : (bridge.oldDestination = bridge.destination(), bridge.setOrigin(), document.documentElement.dataset.pageTransition = kind, true);
+  bridge.waitForDestination = (expected, token, timeout = 600) => new Promise((resolve) => {
+    const start = performance.now();
+    const check = () => {
+      if (token !== bridge.generation) return resolve(false);
+      const current = bridge.destination(), matched = expected ? current === expected : current !== bridge.oldDestination;
+      return matched || performance.now() - start >= timeout ? resolve(matched) : requestAnimationFrame(check);
     };
-    copyPair("canvas", (source, target) => {
-      target.width = source.width; target.height = source.height;
-      const context = target.getContext("2d");
-      if (context) context.drawImage(source, 0, 0);
-    });
-    copyPair("input, textarea, select", (source, target) => {
-      if (source.tagName !== target.tagName) return;
-      if (source.tagName === "SELECT") {
-        for (let i = 0; i < source.options.length; i += 1) if (source.options[i] && target.options[i]) target.options[i].selected = source.options[i].selected;
-      } else {
-        target.value = source.value;
-        if (typeof source.checked === "boolean") target.checked = source.checked;
-        if (typeof source.selected === "boolean") target.selected = source.selected;
-      }
-    });
-    clone.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
-    if (clone.hasAttribute("id")) clone.removeAttribute("id");
-    pendingSnapshot = clone;
+    requestAnimationFrame(check);
+  });
+  bridge.startClick = (kind, dioxus) => {
+    let sent = false; const send = (message) => { if (!sent) { sent = true; dioxus.send(message); } };
+    if (!bridge.prepare(kind)) return send("instant");
+    const token = ++bridge.generation, timer = setTimeout(() => { if (!sent) { bridge.cleanup(token); bridge.generation += 1; send("instant"); } }, 250);
+    try {
+      const transition = document.startViewTransition(async () => {
+        if (token !== bridge.generation) return send("stale");
+        send("update"); await bridge.waitForDestination(null, token); clearTimeout(timer);
+      });
+      transition.finished.catch(() => {}).finally(() => { clearTimeout(timer); bridge.cleanup(token); });
+    } catch (_error) { clearTimeout(timer); bridge.cleanup(token); send("instant"); }
   };
-  document.addEventListener("click", (event) => {
-    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const raw = event.target, element = raw && raw.nodeType === 1 ? raw : raw && raw.parentElement;
-    const anchor = element && typeof element.closest === "function" ? element.closest("a[href]") : null;
-    if (!anchor || anchor.hasAttribute("target") || anchor.hasAttribute("download")) return;
-    let url = null;
-    try { url = new URL(anchor.href, window.location.href); } catch (_error) { return; }
-    if (url && url.origin === window.location.origin && url.pathname !== window.location.pathname) snapshotLiveLayer();
-  }, { capture: true });
-  window.addEventListener("popstate", snapshotLiveLayer, { capture: true });
-  const cancel = () => { pendingSnapshot = null; generation += 1; clearVisuals(); };
-  const start = (kind) => {
-    const pending = pendingSnapshot;
-    pendingSnapshot = null;
-    clearVisuals();
-    if (typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    generation += 1;
-    const token = generation, screens = document.getElementById("screens"), stage = document.querySelector(".md3-screen-stage");
-    if (!screens || !stage) return;
-    if (pending) {
-      const layer = document.createElement("div");
-      layer.className = "md3-page-exit-layer";
-      layer.setAttribute("aria-hidden", "true");
-      layer.setAttribute("inert", "");
-      layer.appendChild(pending);
-      stage.appendChild(layer);
-    }
-    void stage.offsetWidth; // Observe the cleared attribute so repeated kinds restart.
-    screens.dataset.pageTransition = kind;
-    let completed = 0;
-    const expected = pending ? 2 : 1;
-    const finish = () => { if (token === generation) clearVisuals(); };
-    const onEnd = (event) => {
-      if (token !== generation || !event.animationName || !event.animationName.startsWith("md3-page-")) return;
-      completed += 1;
-      if (completed >= expected) finish();
+  window.addEventListener("popstate", (event) => {
+    if (!bridge.supported()) return;
+    const oldKey = bridge.destination(), newKey = bridge.destinationForPath(window.location.pathname);
+    const kind = newKey && oldKey && transitions[oldKey] ? transitions[oldKey][newKey] : null;
+    if (!kind) return;
+    event.stopImmediatePropagation();
+    const path = window.location.pathname + window.location.search + window.location.hash, savedState = event.state;
+    if (!bridge.prepare(kind)) return bridge.dioxus.send(path);
+    const token = ++bridge.generation; let restored = false;
+    const restore = () => {
+      if (restored || token !== bridge.generation) return; restored = true;
+      window.history.replaceState(savedState, "", window.location.href);
+      if (Array.isArray(savedState) && savedState.length >= 2) window.scrollTo(savedState[0], savedState[1]);
     };
-    stage.addEventListener("animationend", onEnd, true);
-    animationCleanup = () => stage.removeEventListener("animationend", onEnd, true);
-    cleanupTimer = setTimeout(finish, 1100);
-  };
-  globalThis.__addressExplorerPageTransitions = { capture: snapshotLiveLayer, start, cancel };
+    try {
+      const transition = document.startViewTransition(async () => {
+        if (token !== bridge.generation) return;
+        bridge.dioxus.send(path);
+        const arrived = await bridge.waitForDestination(newKey, token);
+        if (token !== bridge.generation) return;
+        if (!arrived) return window.location.reload();
+        restore();
+      });
+      transition.finished.catch(() => {}).finally(() => { if (token === bridge.generation) restore(); bridge.cleanup(token); });
+    } catch (_error) { bridge.cleanup(token); bridge.dioxus.send(path); window.setTimeout(restore, 150); }
+  }, true);
+  return new Promise(() => {});
 })();
 "##;
 
-const PAGE_TRANSITION_CANCEL_SCRIPT: &str = r##"(() => {
-  const bridge = globalThis.__addressExplorerPageTransitions;
-  if (bridge && typeof bridge.cancel === "function") bridge.cancel();
-})();"##;
+#[rustfmt::skip]
+fn json_string(value: &str) -> String { serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string()) }
 
-fn start_page_transition_script(kind: &str) -> String {
-    if !PAGE_TRANSITION_KEYS.contains(&kind) {
-        return PAGE_TRANSITION_CANCEL_SCRIPT.to_string();
-    }
-    format!(
-        r##"(() => {{
-  const bridge = globalThis.__addressExplorerPageTransitions;
-  if (bridge && typeof bridge.start === "function") bridge.start("{kind}");
-}})();"##
-    )
+#[rustfmt::skip]
+fn menu_destinations() -> impl Iterator<Item = Destination> { Destination::PRIMARY.into_iter().chain(Destination::SETTINGS) }
+
+#[rustfmt::skip]
+fn page_transition_setup_script() -> String {
+    let paths = menu_destinations().map(|d| format!("{}:{}", json_string(&d.route().to_string()), json_string(d.label()))).collect::<Vec<_>>().join(",");
+    let transitions = menu_destinations().map(|from| format!("{}:{{{}}}", json_string(from.label()), menu_destinations().filter_map(|to| PageTransition::between(from, to).map(|t| format!("{}:{}", json_string(to.label()), json_string(t.css_key())))).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",");
+    PAGE_TRANSITION_SETUP_TEMPLATE.replace("__PATHS__", &format!("{{{paths}}}")).replace("__TRANSITIONS__", &format!("{{{transitions}}}"))
 }
 
-/// Install the pre-router snapshot listeners once before the router mounts.
+#[rustfmt::skip]
+fn start_click_transition_script(kind: &str) -> String {
+    if !PAGE_TRANSITION_KEYS.contains(&kind) { return PAGE_TRANSITION_FALLBACK_SCRIPT.to_string(); }
+    format!(r##"(() => {{ const bridge = globalThis.__addressExplorerPageTransitions; if (!bridge || typeof bridge.startClick !== "function") {{ dioxus.send("instant"); return; }} bridge.startClick("{kind}", dioxus); }})();"##)
+}
+
+#[derive(Clone, Copy)]
+#[rustfmt::skip]
+struct PageTransitionController { generation: Signal<u64>, pending_popstate: Signal<Option<(u64, String)>> }
+
+/// Install the pre-router View Transition bridge and popstate listener once.
+#[rustfmt::skip]
 pub fn use_page_transition_listener() {
-    use_hook(|| document::eval(PAGE_TRANSITION_SETUP_SCRIPT));
+    let mut generation = use_signal(|| 0u64); let mut pending_popstate = use_signal(|| None::<(u64, String)>);
+    use_context_provider(|| PageTransitionController { generation, pending_popstate });
+    let mut eval = use_hook(|| document::eval(&page_transition_setup_script()));
+    use_future(move || async move {
+        while let Ok(path) = eval.recv::<String>().await {
+            let next = (generation)() + 1; generation.set(next); pending_popstate.set(Some((next, path)));
+        }
+    });
 }
 
-/// Outlet wrapper that animates resolved destination changes inside `#screens`.
+/// Menu anchor that runs a View Transition before pushing its destination.
+#[rustfmt::skip]
+#[component]
+pub fn PageLink(
+    to: Route,
+    #[props(default)] class: Option<String>, #[props(default)] aria_label: Option<String>,
+    #[props(default)] title: Option<String>, #[props(default)] aria_current: Option<String>,
+    #[props(default)] role: Option<String>, #[props(default)] onclick: EventHandler<MouseEvent>,
+    children: Element,
+) -> Element {
+    let navigator = use_navigator();
+    let current = use_route::<Route>();
+    let controller = use_context::<PageTransitionController>();
+    let mut generation = controller.generation;
+    let href = to.to_string();
+    let route = to.clone();
+    rsx! {
+        a {
+            href: "{href}", class, aria_label, title, aria_current, role,
+            onclick: move |event: MouseEvent| {
+                if !event.modifiers().is_empty() || event.trigger_button() != Some(dioxus::html::input_data::MouseButton::Primary) { return; }
+                event.prevent_default(); let next_generation = generation() + 1; generation.set(next_generation);
+                let transition = Destination::from_route(&current).zip(Destination::from_route(&route)).and_then(|(from, to)| PageTransition::between(from, to));
+                if let Some(kind) = transition {
+                    let script = start_click_transition_script(kind.css_key()); let route = route.clone();
+                    spawn(async move {
+                        let mut eval = document::eval(&script);
+                        if let Ok(message) = eval.recv::<String>().await { if matches!(message.as_str(), "update" | "instant") && generation() == next_generation { navigator.push(route); } }
+                    });
+                } else { navigator.push(route.clone()); }
+                onclick.call(event);
+            },
+            {children}
+        }
+    }
+}
+
+/// Resolves popstate navigation requests and keeps the outlet in place.
+#[rustfmt::skip]
 #[component]
 pub fn PageTransitionLayer() -> Element {
-    let current_route = use_route::<Route>();
-    let mut previous_destination = use_signal(|| Destination::from_route(&current_route));
-    use_effect(use_reactive((&current_route,), move |(route,)| {
-        let next = Destination::from_route(&route);
-        let transition = match (previous_destination(), next) {
-            (Some(from), Some(to)) => PageTransition::between(from, to),
-            _ => None,
-        };
-        previous_destination.set(next);
-        if let Some(kind) = transition {
-            document::eval(&start_page_transition_script(kind.css_key()));
-        } else {
-            document::eval(PAGE_TRANSITION_CANCEL_SCRIPT);
-        }
-    }));
-    rsx! {
-        div { class: "md3-screen-stage",
-            div { class: "md3-screen-live", Outlet::<Route> {} }
-        }
-    }
+    let navigator = use_navigator(); let controller = use_context::<PageTransitionController>();
+    let mut pending_popstate = controller.pending_popstate; let generation = controller.generation;
+    use_effect(move || {
+        let Some((request_generation, path)) = pending_popstate() else { return; };
+        pending_popstate.set(None); if generation() != request_generation { return; }
+        if let Ok(route) = path.parse::<Route>() { navigator.replace(route); }
+    });
+    rsx! { Outlet::<Route> {} }
 }
 
 #[cfg(test)]
@@ -150,29 +177,20 @@ pub fn PageTransitionLayer() -> Element {
 mod tests {
     use super::*;
     #[test]
-    fn setup_script_registers_capture_snapshot_and_safety_guards() {
-        let s = PAGE_TRANSITION_SETUP_SCRIPT;
-        assert!(s.contains("__addressExplorerPageTransitions") && s.contains("\"click\"") && s.contains("\"popstate\""));
-        assert!(s.contains("capture: true") && s.contains("cloneNode(true)") && s.contains("md3-screen-snapshot"));
-        assert!(s.contains("drawImage") && s.contains("input, textarea, select") && s.contains("removeAttribute(\"id\")"));
-        assert!(s.contains("inert") && s.contains("aria-hidden") && s.contains("md3-page-exit-layer"));
-        assert!(s.contains("prefers-reduced-motion: reduce") && s.contains("1100"));
-        assert!(!s.contains("preventDefault") && !s.contains("stopPropagation"));
+    fn setup_script_is_derived_from_the_manifest() {
+        let script = page_transition_setup_script();
+        for needle in ["globalThis.__addressExplorerPageTransitions = bridge", "startViewTransition", "stopImmediatePropagation", "prefers-reduced-motion: reduce", "/funds-flow", "Funds Flow", "Historical Prices", "scale-up-scale-up", "scale-down-scale-down", "scale-down-from-bottom", "scale-down-from-top"] {
+            assert!(script.contains(needle), "setup script missing {needle}");
+        }
+        assert!(!script.contains("__PATHS__") && !script.contains("__TRANSITIONS__") && !script.contains("cloneNode") && !script.contains("drawImage"));
     }
     #[test]
-    fn start_script_accepts_only_fixed_manifest_keys() {
-        for key in PAGE_TRANSITION_KEYS {
-            assert!(start_page_transition_script(key).contains(&format!("bridge.start(\"{key}\")")));
-        }
+    fn click_script_accepts_only_fixed_manifest_keys() {
+        for key in PAGE_TRANSITION_KEYS { assert!(start_click_transition_script(key).contains(&format!("bridge.startClick(\"{key}\", dioxus)"))); }
         for rejected in ["/funds-flow", "Settings", "\"); alert(1); //"] {
-            let script = start_page_transition_script(rejected);
-            assert_eq!(script, PAGE_TRANSITION_CANCEL_SCRIPT);
-            assert!(!script.contains(rejected));
+            let script = start_click_transition_script(rejected);
+            assert_eq!(script, PAGE_TRANSITION_FALLBACK_SCRIPT); assert!(!script.contains(rejected));
         }
-    }
-    #[test]
-    fn cancel_script_clears_bridge_state() {
-        let script = PAGE_TRANSITION_CANCEL_SCRIPT;
-        assert!(script.contains("bridge.cancel()") && !script.contains("bridge.start"));
+        assert!(PAGE_TRANSITION_FALLBACK_SCRIPT.contains("dioxus.send(\"instant\")"));
     }
 }

@@ -340,10 +340,11 @@ protocol version.
 
 ### Page transitions
 
-Destination changes inside `<main id="screens">` use four directional
-transitions derived from the navigation manifest. `PageTransition::between` in
-`src/navigation.rs` classifies the pair from `Destination::menu_group` and the
-position in `Destination::PRIMARY` / `Destination::SETTINGS`:
+Destination changes inside `<main id="screens">` animate with four directional
+View Transitions derived from the navigation manifest. `PageTransition::between`
+classifies the pair from `Destination::menu_group` and the index in
+`PRIMARY` / `SETTINGS`; shell chrome is named separately so only the
+viewport-sized screen snapshot moves.
 
 | From | To | Transition |
 | --- | --- | --- |
@@ -352,18 +353,12 @@ position in `Destination::PRIMARY` / `Destination::SETTINGS`:
 | Earlier item in a menu array | Later item | Scale down / from bottom |
 | Later item in a menu array | Earlier item | Scale down / from top |
 
-Only the stage inside `#screens` moves. `PageTransitionLayer` wraps the outlet
-in `.md3-screen-live`; a pre-router listener snapshots the outgoing live layer
-into an inert, `aria-hidden` `.md3-page-exit-layer` before the live page
-enters. Shell chrome, loaders, drawers, dialogs, and toasts stay fixed.
-
-The manifest is the only source of group and order: adding, removing, or
-reordering a `Destination` in `PRIMARY` or `SETTINGS` changes the transition
-automatically; never add per-page animation hooks or script mappings. Initial
-load, same-destination navigation (including `ExchangeAccountDetail` and
-`transaction_id` query updates), and canceled navigation do not animate. The
-animation never delays routing and is skipped when its bridge is unavailable or
-`prefers-reduced-motion: reduce` is active.
+The setup script derives the path map and transition table from the manifest,
+so adding, removing, or reordering a destination changes behavior
+automatically. Initial load, same-destination navigation, and canceled
+navigation do not animate; Back/Forward uses the same classifier, rapid
+navigation keeps the latest destination, and unsupported APIs or reduced
+motion skip the transition.
 
 ## 6. Version contracts
 

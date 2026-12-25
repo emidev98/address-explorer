@@ -3,7 +3,7 @@ use crate::api::settings::save_side_nav_collapsed_api;
 use crate::app::Route;
 use crate::components::{
     use_encryption, use_interface_settings, use_toast, EncryptionContext, Icon, IconName,
-    InterfaceSettingsContext, PageTransitionLayer, Toast,
+    InterfaceSettingsContext, PageLink, PageTransitionLayer, Toast,
 };
 use crate::navigation::Destination;
 use crate::request_activity::{self, ProgressMode, RequestPhase, RequestSnapshot};
@@ -112,7 +112,7 @@ fn NavLink(
     }
     let title = compact.then(|| label.clone());
     rsx! {
-        Link {
+        PageLink {
             to,
             class,
             aria_label: label.clone(),
@@ -463,7 +463,7 @@ pub fn AppShell() -> Element {
                         {
                             let active = current_destination == Some(destination);
                             rsx! {
-                                Link {
+                                PageLink {
                                     to: destination.route(),
                                     class: if active { "active" } else { "" },
                                     aria_current: if active { "page" } else { "false" },
@@ -481,7 +481,7 @@ pub fn AppShell() -> Element {
                             }
                         },
                         div { class: if settings_active { "md3-nav-dropdown-trigger active" } else { "md3-nav-dropdown-trigger" },
-                            Link {
+                            PageLink {
                                 to: Route::SettingsGeneral {},
                                 aria_current: if general_active { "page" } else { "false" },
                                 onclick: move | _ |
@@ -515,7 +515,7 @@ pub fn AppShell() -> Element {
                                 {
                                     let active = current_destination == Some(destination);
                                     rsx! {
-                                        Link {
+                                        PageLink {
                                             to: destination.route(),
                                             class: if active { "md3-nav-dropdown-item active" } else { "md3-nav-dropdown-item" },
                                             role: "menuitem",
@@ -603,7 +603,7 @@ pub fn AppShell() -> Element {
                                 {
                                     let active = current_destination == Some(destination);
                                     rsx! {
-                                        Link {
+                                        PageLink {
                                             to: destination.route(),
                                             class: if active { "md3-nav-compact-settings-item active" } else { "md3-nav-compact-settings-item" },
                                             role: "menuitem",
@@ -624,7 +624,7 @@ pub fn AppShell() -> Element {
                     }
                 }
             }
-            main { id: "screens", PageTransitionLayer {} }
+            main { id: "screens", "data-destination": current_destination.map(Destination::label).unwrap_or(""), PageTransitionLayer {} }
         }
         if mobile_menu_open() {
             div {
