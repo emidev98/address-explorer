@@ -787,7 +787,8 @@ pub fn Addresses() -> Element {
                                 r#type: "button",
                                 class: "md3-icon-button",
                                 title: "{swap_label}",
-                                aria_label: "{swap_label}",
+                                aria_label: "BTC price and transaction activity chart",
+                                aria_pressed: activity_open.to_string(),
                                 disabled: *chart_view_saving.read(),
                                 onclick: move |_| {
                                     let previous = interface_settings.get();
