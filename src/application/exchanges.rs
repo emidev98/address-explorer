@@ -1975,6 +1975,60 @@ mod tests {
         assert_eq!(row.on_chain_link.unwrap().linked_at, 1);
     }
     #[test]
+    fn manual_reuse_links_a_second_withdrawal_to_the_same_on_chain_transaction(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        seed_on_chain_transaction(
+            &database,
+            on_chain_tx("shared-tx", 100_250, TEST_BLOCK_TIME),
+        );
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", None)?;
+        let first = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        let second = save_withdrawal(&service, account.id, TEST_BLOCK_TIME + 1);
+        match service.link(first.id, "shared-tx", false)? {
+            ExchangeLinkOutcome::Linked(row) => {
+                assert_eq!(
+                    row.on_chain_link.as_ref().map(|link| link.txid.as_str()),
+                    Some("shared-tx")
+                );
+                assert_eq!(row.matched_tx_id.as_deref(), Some("shared-tx"));
+            }
+            ExchangeLinkOutcome::Duplicate(info) => {
+                panic!("unexpected duplicate: {}", info.transaction_id);
+            }
+        }
+        match service.link(second.id, "shared-tx", false)? {
+            ExchangeLinkOutcome::Duplicate(info) => {
+                assert_eq!(info.transaction_id, first.id);
+            }
+            ExchangeLinkOutcome::Linked(_) => {
+                panic!("second withdrawal was linked without reuse permission");
+            }
+        }
+        match service.link(second.id, "shared-tx", true)? {
+            ExchangeLinkOutcome::Linked(row) => {
+                assert_eq!(row.id, second.id);
+                assert_eq!(row.match_state, MatchState::ManualMatch);
+                assert_eq!(row.matched_tx_id.as_deref(), Some("shared-tx"));
+                assert_eq!(
+                    row.on_chain_link.as_ref().map(|link| link.txid.as_str()),
+                    Some("shared-tx")
+                );
+            }
+            ExchangeLinkOutcome::Duplicate(info) => {
+                panic!("unexpected duplicate: {}", info.transaction_id);
+            }
+        }
+        let rows = exchange_repository::list_account_transactions(&service.database, account.id)?;
+        let matched = rows
+            .iter()
+            .filter(|row| row.matched_tx_id.as_deref() == Some("shared-tx"))
+            .count();
+        assert_eq!(matched, 2);
+        Ok(())
+    }
+    #[test]
     fn import_extraction_validates_status_network_txid_and_address() {
         let mut raw = BTreeMap::new();
         raw.insert("Status".to_string(), "Failed".to_string());
