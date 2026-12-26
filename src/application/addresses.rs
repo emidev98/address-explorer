@@ -380,17 +380,17 @@ fn validate_owner(
         );
     }
     if let Some(id) = exchange_id {
-        let exists = catalog_repository::exchange_type_exists(database, id)
+        let exists = catalog_repository::exchange_provider_exists(database, id)
             .map_err(|err| err.to_string())?;
         if !exists {
-            return Err(format!("Unknown exchange type with id {id}."));
+            return Err(format!("Unknown exchange provider with id {id}."));
         }
     }
     if let Some(id) = wallet_id {
-        let exists =
-            catalog_repository::wallet_type_exists(database, id).map_err(|err| err.to_string())?;
+        let exists = catalog_repository::wallet_provider_exists(database, id)
+            .map_err(|err| err.to_string())?;
         if !exists {
-            return Err(format!("Unknown wallet type with id {id}."));
+            return Err(format!("Unknown wallet provider with id {id}."));
         }
     }
     Ok(())

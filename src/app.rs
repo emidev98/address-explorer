@@ -14,7 +14,7 @@ use crate::domain::price::USD_SYMBOL;
 use crate::domain::theme::ThemePreference;
 use crate::screens::{
     Addresses, ExchangeAccountDetail, Exchanges, FundsFlow, HistoricalPrices,
-    SettingsExchangeTypes, SettingsGeneral, SettingsLayout, SettingsWalletTypes,
+    SettingsExchangeProviders, SettingsGeneral, SettingsLayout, SettingsWalletProviders,
 };
 use dioxus::prelude::*;
 #[derive(Debug, Clone, Routable, PartialEq)]
@@ -34,10 +34,10 @@ pub enum Route {
     #[layout(SettingsLayout)]
     #[route("/settings")]
     SettingsGeneral {},
-    #[route("/settings/wallet-types")]
-    SettingsWalletTypes {},
-    #[route("/settings/exchange-types")]
-    SettingsExchangeTypes {},
+    #[route("/settings/wallet-providers")]
+    SettingsWalletProviders {},
+    #[route("/settings/exchange-providers")]
+    SettingsExchangeProviders {},
 }
 const FAVICON: Asset = asset!("/assets/favicon.ico");
 const MAIN_CSS: Asset = asset!("/assets/main.css");
@@ -417,17 +417,19 @@ mod tests {
     fn settings_routes_round_trip() {
         assert_eq!(Route::SettingsGeneral {}.to_string(), "/settings");
         assert_eq!(
-            Route::SettingsWalletTypes {}.to_string(),
-            "/settings/wallet-types"
+            Route::SettingsWalletProviders {}.to_string(),
+            "/settings/wallet-providers"
         );
         assert_eq!(
-            Route::SettingsExchangeTypes {}.to_string(),
-            "/settings/exchange-types",
+            Route::SettingsExchangeProviders {}.to_string(),
+            "/settings/exchange-providers",
         );
         assert!("/settings/security".parse::<Route>().is_err());
+        assert!("/settings/wallet-types".parse::<Route>().is_err());
+        assert!("/settings/exchange-types".parse::<Route>().is_err());
         assert_eq!(
-            "/settings/wallet-types".parse::<Route>().unwrap(), // allow-unwrap: test setup.
-            Route::SettingsWalletTypes {},
+            "/settings/wallet-providers".parse::<Route>().unwrap(), // allow-unwrap: test setup.
+            Route::SettingsWalletProviders {},
         );
         assert_eq!(Route::FundsFlow {}.to_string(), "/funds-flow");
         assert_eq!(Route::HistoricalPrices {}.to_string(), "/historical-prices");

@@ -101,38 +101,38 @@ pub async fn dispatch(
         }
 
         // ---- catalogs ----
-        "catalogs.list_types" => {
+        "catalogs.list_providers" => {
             let kind: String = arg(&payload, "kind")?;
             let query: domain::table::TableQuery = arg(&payload, "query")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
                     .with_progress(_progress.clone())
-                    .list_types(parse_kind(&kind)?, &query)
+                    .list_providers(parse_kind(&kind)?, &query)
                     .map_err(|error| error.to_string())?,
             )
         }
-        "catalogs.create_type" => {
+        "catalogs.create_provider" => {
             let kind: String = arg(&payload, "kind")?;
-            let draft: domain::catalog::CatalogTypeDraft = arg(&payload, "draft")?;
+            let draft: domain::catalog::CatalogProviderDraft = arg(&payload, "draft")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
                     .with_progress(_progress.clone())
-                    .create_type(parse_kind(&kind)?, draft)
+                    .create_provider(parse_kind(&kind)?, draft)
                     .map_err(|error| error.to_string())?,
             )
         }
-        "catalogs.update_type" => {
+        "catalogs.update_provider" => {
             let kind: String = arg(&payload, "kind")?;
             let id: i64 = arg(&payload, "id")?;
-            let draft: domain::catalog::CatalogTypeDraft = arg(&payload, "draft")?;
+            let draft: domain::catalog::CatalogProviderDraft = arg(&payload, "draft")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
                     .with_progress(_progress.clone())
-                    .update_type(parse_kind(&kind)?, id, draft)
+                    .update_provider(parse_kind(&kind)?, id, draft)
                     .map_err(|error| error.to_string())?,
             )
         }
-        "catalogs.types_delete_preview" => {
+        "catalogs.providers_delete_preview" => {
             let kind: String = arg(&payload, "kind")?;
             let target: domain::catalog::CatalogBulkTarget = arg(&payload, "target")?;
             encode(
@@ -142,14 +142,14 @@ pub async fn dispatch(
                     .map_err(|error| error.to_string())?,
             )
         }
-        "catalogs.delete_types" => {
+        "catalogs.delete_providers" => {
             let kind: String = arg(&payload, "kind")?;
             let target: domain::catalog::CatalogBulkTarget = arg(&payload, "target")?;
             let cascade: bool = arg(&payload, "cascade")?;
             encode(
                 application::catalogs::CatalogService::connect(database.clone())
                     .with_progress(_progress.clone())
-                    .delete_types(parse_kind(&kind)?, &target, cascade)
+                    .delete_providers(parse_kind(&kind)?, &target, cascade)
                     .map_err(|error| error.to_string())?,
             )
         }

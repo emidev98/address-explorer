@@ -2,68 +2,69 @@
 
 use crate::domain::catalog::{
     CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
-    CatalogImportPreview, CatalogImportSummary, CatalogType, CatalogTypeDraft, CatalogTypePage,
+    CatalogImportPreview, CatalogImportSummary, CatalogProvider, CatalogProviderDraft,
+    CatalogProviderPage,
 };
 use crate::domain::table::TableQuery;
 use dioxus_fullstack_core::ServerFnError;
 
-pub async fn list_catalog_types_api(
+pub async fn list_catalog_providers_api(
     kind: String,
     query: TableQuery,
-) -> Result<CatalogTypePage, ServerFnError> {
-    let path = format!("/api/settings/catalogs/{kind}/types/list");
+) -> Result<CatalogProviderPage, ServerFnError> {
+    let path = format!("/api/settings/catalogs/{kind}/providers/list");
     crate::web_post_body!(
-        "catalogs.list_types",
+        "catalogs.list_providers",
         &path,
         { "kind": kind, "query": query }
     )
 }
 
-pub async fn create_catalog_type_api(
+pub async fn create_catalog_provider_api(
     kind: String,
-    draft: CatalogTypeDraft,
-) -> Result<CatalogType, ServerFnError> {
-    let path = format!("/api/settings/catalogs/{kind}/types");
+    draft: CatalogProviderDraft,
+) -> Result<CatalogProvider, ServerFnError> {
+    let path = format!("/api/settings/catalogs/{kind}/providers");
     crate::web_post_body!(
-        "catalogs.create_type",
+        "catalogs.create_provider",
         &path,
         { "kind": kind, "draft": draft }
     )
 }
 
-pub async fn update_catalog_type_api(
+pub async fn update_catalog_provider_api(
     kind: String,
     id: i64,
-    draft: CatalogTypeDraft,
-) -> Result<CatalogType, ServerFnError> {
-    let path = format!("/api/settings/catalogs/{kind}/types/{id}");
+    draft: CatalogProviderDraft,
+) -> Result<CatalogProvider, ServerFnError> {
+    let path = format!("/api/settings/catalogs/{kind}/providers/{id}");
     crate::web_put_body!(
-        "catalogs.update_type",
+        "catalogs.update_provider",
         &path,
         { "kind": kind, "id": id, "draft": draft }
     )
 }
 
-pub async fn catalog_types_delete_preview_api(
+pub async fn catalog_providers_delete_preview_api(
     kind: String,
     target: CatalogBulkTarget,
 ) -> Result<CatalogDeletePreview, ServerFnError> {
-    let path = format!("/api/settings/catalogs/{kind}/types/delete-preview");
+    let path = format!("/api/settings/catalogs/{kind}/providers/delete-preview");
     crate::web_post_body!(
-        "catalogs.types_delete_preview",
+        "catalogs.providers_delete_preview",
         &path,
         { "kind": kind, "target": target }
     )
 }
 
-pub async fn delete_catalog_types_api(
+pub async fn delete_catalog_providers_api(
     kind: String,
     target: CatalogBulkTarget,
     cascade: bool,
 ) -> Result<CatalogDeleteOutcome, ServerFnError> {
-    let path = format!("/api/settings/catalogs/{kind}/types/delete");
+    let path = format!("/api/settings/catalogs/{kind}/providers/delete");
     crate::web_post_body!(
-        "catalogs.delete_types",
+        "catalogs.delete_providers",
         &path,
         { "kind": kind, "target": target, "cascade": cascade }
     )

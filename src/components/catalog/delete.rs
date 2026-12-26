@@ -19,8 +19,8 @@ pub fn CatalogDeleteImpact(
             .as_deref()
             .map(|phrase| typed().trim().eq_ignore_ascii_case(phrase.trim()))
             .unwrap_or(false);
-    let mut types = vec![(
-        "Types",
+    let mut impact_rows = vec![(
+        "Providers",
         preview.provider_count,
         if preview.provider_count == 1 {
             kind.singular_label()
@@ -29,7 +29,7 @@ pub fn CatalogDeleteImpact(
         },
     )];
     if preview.category_count > 0 {
-        types.push((
+        impact_rows.push((
             "Categories",
             preview.category_count,
             if preview.category_count == 1 {
@@ -44,7 +44,7 @@ pub fn CatalogDeleteImpact(
             "This permanently deletes the selected rows and all related data. This cannot be undone."
         }
         div { class: "md3-delete-impact",
-            for (label, count, noun) in types {
+            for (label, count, noun) in impact_rows {
                 div { class: "md3-delete-impact-row",
                     span { "{label}" }
                     strong { "{count} {noun}" }
@@ -97,7 +97,7 @@ pub fn CatalogDeleteImpact(
                     autofocus: true,
                     disabled: busy,
                     oninput: move | event |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        typed.set(event.value()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                typed.set(event.value()),
                 }
             }
         }
@@ -107,7 +107,7 @@ pub fn CatalogDeleteImpact(
                 class: "md3-button-text",
                 disabled: busy,
                 onclick: move | _
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | on_cancel.call(()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | on_cancel.call(()),
                 "Cancel"
             }
             button {
@@ -115,7 +115,7 @@ pub fn CatalogDeleteImpact(
                 class: "md3-button-danger",
                 disabled: busy || !phrase_matches,
                 onclick: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        on_confirm.call(()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        on_confirm.call(()),
                 if busy {
                     "Deleting..."
                 } else {
@@ -143,7 +143,7 @@ pub fn CatalogDeleteDialog(
             role: "alertdialog".to_string(),
             dismissible: !busy,
             on_close: move | _ | on_cancel
-                                                                                                                                                                                                                                                                                                                                                                                                                                                        .call(()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .call(()),
             CatalogDeleteImpact {
                 kind,
                 preview,

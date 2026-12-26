@@ -1,33 +1,33 @@
-//! Wallet Types / Exchange Types sub-settings: the provider table, filters,
-//! KPIs, CRUD dialogs, cascade deletion, and CSV import.
+//! Wallet Providers / Exchange Providers sub-settings: the provider table,
+//! filters, KPIs, CRUD dialogs, cascade deletion, and CSV import.
 use crate::api::addresses::validate_address_api;
 use crate::api::catalogs::{
-    catalog_types_delete_preview_api, delete_catalog_types_api, list_catalog_categories_api,
-    list_catalog_types_api,
+    catalog_providers_delete_preview_api, delete_catalog_providers_api,
+    list_catalog_categories_api, list_catalog_providers_api,
 };
 use crate::components::{
     catalog_delete_summary_message, import_result_toast, read_clipboard_text,
     use_interface_settings, use_table_page_size, use_table_selection, use_table_state, use_toast,
     BadgeSize, CatalogCategoriesDialog, CatalogDeleteDialog, CatalogImportDialog,
-    CatalogTypeDialog, Icon, IconName, ImportAddressDialog, ImportAddressOwner, Kpi, PageHeader,
-    ProviderBadge, SortableHeader, TableMessageRow, TablePagination, TableSelection,
+    CatalogProviderDialog, Icon, IconName, ImportAddressDialog, ImportAddressOwner, Kpi,
+    PageHeader, ProviderBadge, SortableHeader, TableMessageRow, TablePagination, TableSelection,
     TableSelectionCell, TableSelectionHeader, Toast,
 };
 use crate::domain::address::AddressImportResult;
 use crate::domain::catalog::{
     CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogKind,
-    CatalogType, CatalogTypePage,
+    CatalogProvider, CatalogProviderPage,
 };
 use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
 #[component]
-pub fn SettingsWalletTypes() -> Element {
+pub fn SettingsWalletProviders() -> Element {
     rsx! {
         CatalogSettingsPage { kind: CatalogKind::Wallet }
     }
 }
 #[component]
-pub fn SettingsExchangeTypes() -> Element {
+pub fn SettingsExchangeProviders() -> Element {
     rsx! {
         CatalogSettingsPage { kind: CatalogKind::Exchange }
     }
@@ -44,13 +44,13 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
     let mut toast = use_toast();
     let mut table = use_table_state(SortDirection::Asc);
     let table_id = match kind {
-        CatalogKind::Wallet => TableId::WalletTypes,
-        CatalogKind::Exchange => TableId::ExchangeTypes,
+        CatalogKind::Wallet => TableId::WalletProviders,
+        CatalogKind::Exchange => TableId::ExchangeProviders,
     };
     let page_size = use_table_page_size(table_id);
     let mut selection = use_table_selection::<i64>();
-    let mut show_type_dialog = use_signal(|| false);
-    let mut edit_target = use_signal(|| Option::<CatalogType>::None);
+    let mut show_provider_dialog = use_signal(|| false);
+    let mut edit_target = use_signal(|| Option::<CatalogProvider>::None);
     let mut show_categories = use_signal(|| false);
     let mut show_import = use_signal(|| false);
     let mut import_owner = use_signal(|| Option::<ImportAddressOwner>::None);
@@ -73,7 +73,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
     let mut list = use_resource(move || {
         let query = table.query(page_size.get().rows());
         async move {
-            list_catalog_types_api(kind.as_str().to_string(), query)
+            list_catalog_providers_api(kind.as_str().to_string(), query)
                 .await
                 .map_err(|error| error.to_string())
         }
@@ -145,7 +145,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                         TableSelectionHeader {
                             all_selected,
                             indeterminate: selection.some_selected(&page_ids) && !all_selected,
-                            select_all_label: "Select all types on this page".to_string(),
+                            select_all_label: "Select all providers on this page".to_string(),
                             disabled: page_ids.is_empty(),
                             on_toggle_all: move |checked| {
                                 selection.set_many(&page_ids, checked);
@@ -158,14 +158,13 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                 onclick: move |_| {
                                     let ids = selection.selected_ids();
                                     let (target, title) = if ids.is_empty() {
-                                        (
-                                            CatalogBulkTarget::All,
-                                            format!("Delete all {}", kind.plural_label()),
-                                        )
+                                        (CatalogBulkTarget::All, format!("Delete all {}", kind.plural_label()))
                                     } else {
                                         let count = ids.len();
                                         (
-                                            CatalogBulkTarget::Selection { ids },
+                                            CatalogBulkTarget::Selection {
+                                                ids,
+                                            },
                                             format!(
                                                 "Delete {count} selected {}",
                                                 if count == 1 { kind.singular_label() } else { kind.plural_label() },
@@ -313,7 +312,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                                             let row = edit_row.clone();
                                                             move |_| {
                                                                 edit_target.set(Some(row.clone()));
-                                                                show_type_dialog.set(true);
+                                                                show_provider_dialog.set(true);
                                                             }
                                                         },
                                                         Icon { name: IconName::Edit, size: 20 }
@@ -402,7 +401,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                     r#type: "button",
                     class: "md3-button-tonal",
                     onclick: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        show_categories.set(true),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                show_categories.set(true),
                     "Manage categories"
                 }
                 button {
@@ -416,7 +415,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                     class: "md3-button-filled",
                     onclick: move |_| {
                         edit_target.set(None);
-                        show_type_dialog.set(true);
+                        show_provider_dialog.set(true);
                     },
                     "New {kind.singular_label()}"
                 }
@@ -448,18 +447,18 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
             p { class: "text-body-small md3-settings-error", "Could not load categories: {error}" }
         }
         {content}
-        if show_type_dialog() {
-            CatalogTypeDialog {
+        if show_provider_dialog() {
+            CatalogProviderDialog {
                 kind,
                 entry: edit_target(),
                 categories: category_options.clone(),
                 on_close: move |_| {
-                    show_type_dialog.set(false);
+                    show_provider_dialog.set(false);
                     edit_target.set(None);
                 },
-                on_saved: move |saved: CatalogType| {
+                on_saved: move |saved: CatalogProvider| {
                     toast.success(format!("\"{}\" saved.", saved.name));
-                    show_type_dialog.set(false);
+                    show_provider_dialog.set(false);
                     edit_target.set(None);
                     list.restart();
                     categories.restart();
@@ -518,7 +517,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                 preview: request.preview,
                 busy: deleting(),
                 on_cancel: move | _ |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        delete_request.set(None),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        delete_request.set(None),
                 on_confirm: confirm_delete,
             }
         }
@@ -533,13 +532,14 @@ fn start_delete(
     confirm_destructive: bool,
     mut toast: Toast,
     mut delete_request: Signal<Option<DeleteRequest>>,
-    list: Resource<Result<CatalogTypePage, String>>,
+    list: Resource<Result<CatalogProviderPage, String>>,
     categories: Resource<Result<Vec<CatalogCategory>, String>>,
     selection: TableSelection<i64>,
     deleting: Signal<bool>,
 ) {
     spawn(async move {
-        match catalog_types_delete_preview_api(kind.as_str().to_string(), target.clone()).await {
+        match catalog_providers_delete_preview_api(kind.as_str().to_string(), target.clone()).await
+        {
             Ok(preview) => {
                 if preview.has_related_rows() || confirm_destructive {
                     delete_request.set(Some(DeleteRequest {
@@ -572,7 +572,7 @@ fn perform_delete(
     target: CatalogBulkTarget,
     bulk: bool,
     mut toast: Toast,
-    mut list: Resource<Result<CatalogTypePage, String>>,
+    mut list: Resource<Result<CatalogProviderPage, String>>,
     mut categories: Resource<Result<Vec<CatalogCategory>, String>>,
     mut selection: TableSelection<i64>,
     mut delete_request: Signal<Option<DeleteRequest>>,
@@ -585,7 +585,7 @@ fn perform_delete(
             CatalogBulkTarget::All => Vec::new(),
         };
         let target_for_retry = target.clone();
-        match delete_catalog_types_api(kind.as_str().to_string(), target, true).await {
+        match delete_catalog_providers_api(kind.as_str().to_string(), target, true).await {
             Ok(CatalogDeleteOutcome::Deleted(summary)) => {
                 toast.success(catalog_delete_summary_message(kind, &summary));
                 delete_request.set(None);

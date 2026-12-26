@@ -44,20 +44,20 @@ impl CatalogKind {
     /// Title of the sub-settings entry.
     pub fn label(self) -> &'static str {
         match self {
-            Self::Exchange => "Exchange Types",
-            Self::Wallet => "Wallet Types",
+            Self::Exchange => "Exchange Providers",
+            Self::Wallet => "Wallet Providers",
         }
     }
     pub fn singular_label(self) -> &'static str {
         match self {
-            Self::Exchange => "exchange type",
-            Self::Wallet => "wallet type",
+            Self::Exchange => "exchange provider",
+            Self::Wallet => "wallet provider",
         }
     }
     pub fn plural_label(self) -> &'static str {
         match self {
-            Self::Exchange => "exchange types",
-            Self::Wallet => "wallet types",
+            Self::Exchange => "exchange providers",
+            Self::Wallet => "wallet providers",
         }
     }
 }
@@ -127,7 +127,7 @@ impl WalletPlatform {
 }
 /// One provider row with its category resolved and its address usage counted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CatalogType {
+pub struct CatalogProvider {
     pub id: i64,
     pub name: String,
     pub slug: String,
@@ -143,7 +143,7 @@ pub struct CatalogType {
 /// Editable fields of a provider. `slug = None` derives it from the name.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct CatalogTypeDraft {
+pub struct CatalogProviderDraft {
     pub name: String,
     pub slug: Option<String>,
     pub category_id: Option<i64>,
@@ -154,7 +154,7 @@ pub struct CatalogTypeDraft {
 /// A draft whose textual fields have been normalized and whose kind-specific
 /// rules have been checked. Repositories only accept this type for writes.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NormalizedCatalogTypeDraft {
+pub struct NormalizedCatalogProviderDraft {
     pub name: String,
     pub slug: String,
     pub category_id: Option<i64>,
@@ -164,8 +164,8 @@ pub struct NormalizedCatalogTypeDraft {
 }
 /// One page of providers plus the global KPI totals of the collection.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CatalogTypePage {
-    pub page: TablePage<CatalogType>,
+pub struct CatalogProviderPage {
+    pub page: TablePage<CatalogProvider>,
     pub totals: CatalogTotals,
 }
 /// Global totals shown by the KPI cards.
@@ -333,14 +333,14 @@ impl std::error::Error for CatalogValidationError {}
 pub const MAX_NAME_LENGTH: usize = 100;
 /// Longest accepted slug.
 pub const MAX_SLUG_LENGTH: usize = 64;
-impl CatalogTypeDraft {
+impl CatalogProviderDraft {
     /// Trim and validate the textual fields, derive a missing slug, and
     /// enforce the kind-specific rules. Category existence is checked by the
     /// service because it needs database access.
     pub fn normalize(
         self,
         kind: CatalogKind,
-    ) -> Result<NormalizedCatalogTypeDraft, CatalogValidationError> {
+    ) -> Result<NormalizedCatalogProviderDraft, CatalogValidationError> {
         let name = normalize_name(&self.name)?;
         let slug = match self
             .slug
@@ -364,10 +364,10 @@ impl CatalogTypeDraft {
         if kind == CatalogKind::Exchange && self.platform.is_some() {
             return Err(CatalogValidationError::new(
                 CatalogField::Platform,
-                "Platform applies only to wallet types.",
+                "Platform applies only to wallet providers.",
             ));
         }
-        Ok(NormalizedCatalogTypeDraft {
+        Ok(NormalizedCatalogProviderDraft {
             name,
             slug,
             category_id: self.category_id,
@@ -506,7 +506,12 @@ mod tests {
         assert_eq!(CatalogKind::parse(" Wallets "), Some(CatalogKind::Wallet));
         assert_eq!(CatalogKind::parse("provider"), None);
         assert_eq!(CatalogKind::Exchange.as_str(), "exchange");
-        assert_eq!(CatalogKind::Wallet.label(), "Wallet Types");
+        assert_eq!(CatalogKind::Wallet.label(), "Wallet Providers");
+        assert_eq!(CatalogKind::Exchange.label(), "Exchange Providers");
+        assert_eq!(CatalogKind::Wallet.singular_label(), "wallet provider");
+        assert_eq!(CatalogKind::Exchange.singular_label(), "exchange provider");
+        assert_eq!(CatalogKind::Wallet.plural_label(), "wallet providers");
+        assert_eq!(CatalogKind::Exchange.plural_label(), "exchange providers");
     }
     #[test]
     fn slugs_are_derived_from_brand_names() {
@@ -546,17 +551,17 @@ mod tests {
     }
     #[test]
     fn drafts_derive_missing_slugs_and_reject_platform_on_exchanges() {
-        let draft = CatalogTypeDraft {
+        let draft = CatalogProviderDraft {
             name: "  OKX Wallet ".to_string(),
-            ..CatalogTypeDraft::default()
+            ..CatalogProviderDraft::default()
         };
         let normalized = draft.normalize(CatalogKind::Wallet).unwrap();
         assert_eq!(normalized.name, "OKX Wallet");
         assert_eq!(normalized.slug, "okx-wallet");
-        let draft = CatalogTypeDraft {
+        let draft = CatalogProviderDraft {
             name: "Binance".to_string(),
             platform: Some(WalletPlatform::Software),
-            ..CatalogTypeDraft::default()
+            ..CatalogProviderDraft::default()
         };
         let error = draft.normalize(CatalogKind::Exchange).unwrap_err();
         assert_eq!(error.field, CatalogField::Platform);

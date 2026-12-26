@@ -1041,7 +1041,7 @@ impl ExchangeService {
     }
     fn validate_provider(&self, provider_id: Option<i64>) -> Result<(), ExchangeServiceError> {
         if let Some(provider_id) = provider_id {
-            if !catalog_repository::exchange_type_exists(&self.database, provider_id)? {
+            if !catalog_repository::exchange_provider_exists(&self.database, provider_id)? {
                 return Err(ExchangeServiceError::Validation(
                     "Choose an existing exchange provider.".to_string(),
                 ));
