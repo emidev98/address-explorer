@@ -315,7 +315,9 @@ pub fn ExchangeLinkDialog(
     }
 }
 
-/// Evidence chips for one candidate, in stable display order.
+/// Evidence chips for one candidate, in stable display order: counterparty,
+/// provider, wallet destination, change, consolidation, pending, and
+/// already linked.
 fn candidate_evidence_labels(candidate: &OnChainLinkCandidateView) -> Vec<&'static str> {
     let mut labels = Vec::new();
     if candidate.counterparty_match {
@@ -339,6 +341,9 @@ fn candidate_evidence_labels(candidate: &OnChainLinkCandidateView) -> Vec<&'stat
     }
     if !candidate.confirmed {
         labels.push("Pending");
+    }
+    if candidate.is_already_linked {
+        labels.push("Already linked");
     }
     labels
 }
@@ -393,6 +398,8 @@ mod tests {
     fn evidence_labels_follow_the_candidate_flags() {
         let mut value = candidate();
         assert!(candidate_evidence_labels(&value).is_empty());
+        value.is_already_linked = true;
+        assert_eq!(candidate_evidence_labels(&value), ["Already linked"]);
         value.counterparty_match = true;
         value.counterparty_owned = true;
         value.provider_match = true;
@@ -409,6 +416,7 @@ mod tests {
                 "Change",
                 "Consolidation",
                 "Pending",
+                "Already linked",
             ]
         );
     }
