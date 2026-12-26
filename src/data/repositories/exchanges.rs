@@ -1235,7 +1235,7 @@ pub fn load_on_chain_transaction(
                     external_received_sats, external_spent_sats,
                     change_address_count
              FROM v_transaction_flow
-             WHERE txid = ?1
+             WHERE txid = ?1 COLLATE NOCASE
              ORDER BY transaction_id ASC
              LIMIT 1",
             [txid],

@@ -987,7 +987,12 @@ impl ExchangeService {
                 "Only deposits and withdrawals can be linked.".to_string(),
             ));
         }
-        let candidate = exchange_repository::load_on_chain_transaction(&self.database, txid)?
+        let txid = matching::normalize_txid(txid).ok_or_else(|| {
+            ExchangeServiceError::Validation(
+                "Enter a valid 64-character hexadecimal transaction id.".to_string(),
+            )
+        })?;
+        let candidate = exchange_repository::load_on_chain_transaction(&self.database, &txid)?
             .ok_or_else(|| {
                 ExchangeServiceError::Validation("On-chain transaction not found.".into())
             })?;
@@ -1003,13 +1008,13 @@ impl ExchangeService {
                     .as_ref()
                     .map(|link| link.txid.as_str())
                     .or(row.matched_tx_id.as_deref())
-                    == Some(txid)
+                    .is_some_and(|stored| stored.trim().eq_ignore_ascii_case(&txid))
         });
         if let (Some(duplicate), false) = (&duplicate, allow_duplicate) {
             return Ok(ExchangeLinkOutcome::Duplicate(duplicate_info(duplicate)));
         }
         let link = OnChainLink {
-            txid: txid.to_string(),
+            txid: txid.clone(),
             local_addresses: candidate.local_addresses.clone(),
             source: OnChainLinkSource::Manual,
             linked_at: civil_time::now_epoch_seconds(),
@@ -1019,7 +1024,7 @@ impl ExchangeService {
             transaction.exchange_id,
             transaction.id,
             MatchState::ManualMatch,
-            Some(txid),
+            Some(txid.as_str()),
             Some(&link),
             allow_duplicate,
         )?;
@@ -1981,28 +1986,26 @@ mod tests {
     fn manual_reuse_links_a_second_withdrawal_to_the_same_on_chain_transaction(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let database = Database::open_in_memory()?;
-        seed_on_chain_transaction(
-            &database,
-            on_chain_tx("shared-tx", 100_250, TEST_BLOCK_TIME),
-        );
+        let txid = "c".repeat(64);
+        seed_on_chain_transaction(&database, on_chain_tx(&txid, 100_250, TEST_BLOCK_TIME));
         let service = ExchangeService::connect(database);
         let account = service.create_account("Test", None)?;
         let first = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
         let second = save_withdrawal(&service, account.id, TEST_BLOCK_TIME + 1);
-        match service.link(first.id, "shared-tx", false)? {
+        match service.link(first.id, &txid, false)? {
             ExchangeLinkOutcome::Linked(row) => {
                 assert_eq!(
                     row.on_chain_link.as_ref().map(|link| link.txid.as_str()),
-                    Some("shared-tx")
+                    Some(txid.as_str())
                 );
-                assert_eq!(row.matched_tx_id.as_deref(), Some("shared-tx"));
+                assert_eq!(row.matched_tx_id.as_deref(), Some(txid.as_str()));
                 assert!(!row.is_intentional_duplicate);
             }
             ExchangeLinkOutcome::Duplicate(info) => {
                 panic!("unexpected duplicate: {}", info.transaction_id);
             }
         }
-        match service.link(second.id, "shared-tx", false)? {
+        match service.link(second.id, &txid, false)? {
             ExchangeLinkOutcome::Duplicate(info) => {
                 assert_eq!(info.transaction_id, first.id);
             }
@@ -2010,14 +2013,14 @@ mod tests {
                 panic!("second withdrawal was linked without reuse permission");
             }
         }
-        match service.link(second.id, "shared-tx", true)? {
+        match service.link(second.id, &txid, true)? {
             ExchangeLinkOutcome::Linked(row) => {
                 assert_eq!(row.id, second.id);
                 assert_eq!(row.match_state, MatchState::ManualMatch);
-                assert_eq!(row.matched_tx_id.as_deref(), Some("shared-tx"));
+                assert_eq!(row.matched_tx_id.as_deref(), Some(txid.as_str()));
                 assert_eq!(
                     row.on_chain_link.as_ref().map(|link| link.txid.as_str()),
-                    Some("shared-tx")
+                    Some(txid.as_str())
                 );
                 assert!(row.is_intentional_duplicate);
             }
@@ -2028,9 +2031,103 @@ mod tests {
         let rows = exchange_repository::list_account_transactions(&service.database, account.id)?;
         let matched = rows
             .iter()
-            .filter(|row| row.matched_tx_id.as_deref() == Some("shared-tx"))
+            .filter(|row| row.matched_tx_id.as_deref() == Some(txid.as_str()))
             .count();
         assert_eq!(matched, 2);
+        Ok(())
+    }
+    #[test]
+    fn manual_link_canonicalizes_uppercase_and_whitespace_txids(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let txid = "a".repeat(64);
+        seed_on_chain_transaction(
+            &database,
+            on_chain_tx(&txid.to_ascii_uppercase(), 100_250, TEST_BLOCK_TIME),
+        );
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", None)?;
+        let row = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        let input = format!("  {}  ", txid.to_ascii_uppercase());
+        match service.link(row.id, &input, false)? {
+            ExchangeLinkOutcome::Linked(linked) => {
+                assert_eq!(linked.matched_tx_id.as_deref(), Some(txid.as_str()));
+                assert_eq!(
+                    linked.on_chain_link.as_ref().map(|link| link.txid.as_str()),
+                    Some(txid.as_str())
+                );
+            }
+            ExchangeLinkOutcome::Duplicate(info) => {
+                panic!("unexpected duplicate: {}", info.transaction_id);
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn manual_link_rejects_malformed_txids_before_cached_lookup(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", None)?;
+        let row = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        let malformed = [
+            String::new(),
+            "short".to_string(),
+            "g".repeat(64),
+            "a".repeat(63),
+            "a".repeat(65),
+        ];
+        for value in &malformed {
+            match service.link(row.id, value, false) {
+                Err(ExchangeServiceError::Validation(message)) => {
+                    assert!(
+                        message.contains("64-character hexadecimal"),
+                        "unexpected validation message: {message}"
+                    );
+                }
+                other => panic!("malformed txid was not rejected: {other:?}"),
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn manual_link_keeps_the_unknown_cached_txid_error() -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", None)?;
+        let row = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        let txid = "9".repeat(64);
+        match service.link(row.id, &txid, false) {
+            Err(ExchangeServiceError::Validation(message)) => {
+                assert_eq!(message, "On-chain transaction not found.");
+            }
+            other => panic!("unknown txid did not keep the not-found error: {other:?}"),
+        }
+        Ok(())
+    }
+    #[test]
+    fn manual_link_detects_duplicate_txids_case_insensitively(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let txid = "b".repeat(64);
+        seed_on_chain_transaction(&database, on_chain_tx(&txid, 100_250, TEST_BLOCK_TIME));
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", None)?;
+        let first = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        let second = save_withdrawal(&service, account.id, TEST_BLOCK_TIME + 1);
+        assert!(matches!(
+            service.link(first.id, &txid, false)?,
+            ExchangeLinkOutcome::Linked(_)
+        ));
+        let uppercase = txid.to_ascii_uppercase();
+        match service.link(second.id, &uppercase, false)? {
+            ExchangeLinkOutcome::Duplicate(info) => {
+                assert_eq!(info.transaction_id, first.id);
+            }
+            ExchangeLinkOutcome::Linked(_) => {
+                panic!("differently-cased duplicate was linked without confirmation");
+            }
+        }
         Ok(())
     }
     #[test]
