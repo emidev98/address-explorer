@@ -2,6 +2,18 @@ use super::*;
 use crate::components::TxHashButton;
 use crate::domain::exchange::OnChainLinkCandidateView;
 use dioxus::prelude::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LinkReuseConfirmation {
+    txid: String,
+    info: ExchangeDuplicateInfo,
+}
+impl LinkReuseConfirmation {
+    fn new(txid: String, info: ExchangeDuplicateInfo) -> Self {
+        Self { txid, info }
+    }
+}
+
 /// Manual on-chain linking modal.
 #[component]
 pub fn ExchangeLinkDialog(
@@ -13,7 +25,7 @@ pub fn ExchangeLinkDialog(
     let mut search = use_signal(String::new);
     let mut loading = use_signal(|| false);
     let mut indexing = use_signal(|| false);
-    let mut duplicate = use_signal(|| Option::<(String, ExchangeDuplicateInfo)>::None);
+    let mut duplicate = use_signal(|| Option::<LinkReuseConfirmation>::None);
     let tx_id = transaction.id;
     let current_txid = transaction
         .on_chain_link
@@ -33,6 +45,7 @@ pub fn ExchangeLinkDialog(
             return;
         }
         loading.set(true);
+        let requested_txid = txid.clone();
         spawn(async move {
             match link_exchange_transaction_api(tx_id, txid, allow_duplicate).await {
                 Ok(ExchangeLinkOutcome::Linked(_)) => {
@@ -42,7 +55,7 @@ pub fn ExchangeLinkDialog(
                 }
                 Ok(ExchangeLinkOutcome::Duplicate(info)) => {
                     loading.set(false);
-                    duplicate.set(Some((info.transaction_id.to_string(), info)));
+                    duplicate.set(Some(LinkReuseConfirmation::new(requested_txid, info)));
                 }
                 Err(error) => {
                     loading.set(false);
@@ -282,20 +295,20 @@ pub fn ExchangeLinkDialog(
                 }
             }
         }
-        if let Some((txid, info)) = duplicate() {
+        if let Some(confirmation) = duplicate() {
             ConfirmDialog {
                 title: "Reuse on-chain transaction"
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         .to_string(),
                 message: if privacy_mode.enabled() { "This on-chain transaction is already linked to another exchange row. Link this row to the same transaction too?"
                     .to_string() } else { format!(
                     "This on-chain transaction is already linked to another exchange row: {}. Link this row to the same transaction too?",
-                    duplicate_summary(&info),
+                    duplicate_summary(&confirmation.info),
                 ) },
                 confirm_text: "Link anyway".to_string(),
                 cancel_text: "Cancel".to_string(),
                 on_cancel: move |_| duplicate.set(None),
                 on_confirm: move |_| {
-                    link.call((txid.clone(), true));
+                    link.call((confirmation.txid.clone(), true));
                 },
             }
         }
@@ -356,6 +369,24 @@ mod tests {
             confirmed: true,
             price_deviation: None,
         }
+    }
+
+    #[test]
+    fn reuse_confirmation_keeps_requested_txid_and_duplicate_row() {
+        let requested_txid = "requested-on-chain-txid".to_string();
+        let info = ExchangeDuplicateInfo {
+            transaction_id: 42,
+            tx_type: ExchangeTxType::Deposit,
+            amount_sats: 100_000,
+            currency: "BTC".to_string(),
+            timestamp: 1_700_000_000,
+            tx_hash: None,
+            description: Some("Already linked exchange row".to_string()),
+        };
+        let confirmation = LinkReuseConfirmation::new(requested_txid.clone(), info);
+        assert_eq!(confirmation.txid, requested_txid);
+        assert_ne!(confirmation.txid, 42.to_string());
+        assert_eq!(confirmation.info.transaction_id, 42);
     }
 
     #[test]
