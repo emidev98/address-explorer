@@ -740,7 +740,7 @@ fn score_candidate(
         .saturating_sub(on_chain.external_received_sats)
         .saturating_sub(on_chain.wallet_received_sats);
     let fee_ratio = (tx.tx_type == ExchangeTxType::Withdrawal && implied_fee > 0)
-        .then(|| on_chain.fee_sats as f64 / implied_fee as f64);
+        .then_some(|| on_chain.fee_sats as f64 / implied_fee as f64);
     let scores = Scores {
         amount: amounts.score,
         amount_evidence: amounts.evidence,
