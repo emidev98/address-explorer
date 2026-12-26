@@ -31,6 +31,7 @@ mod sync_prices_dialog;
 mod table_controls;
 pub mod theme;
 mod toast;
+mod tx_hash;
 pub use app_shell::AppShell;
 pub use backend_settings::{request_app_reload, BackendSettingsContext, BackendSettingsSection};
 pub use catalog::{
@@ -78,3 +79,5 @@ pub use table_controls::{
     TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, TableState,
 };
 pub use toast::{use_toast, use_toast_provider, Toast, ToastHost, ToastKind};
+pub(crate) use tx_hash::non_empty_tx_hash;
+pub use tx_hash::TxHashButton;
