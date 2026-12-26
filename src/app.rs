@@ -3,7 +3,8 @@ use crate::api::settings::{
     get_default_fiat_currency_api, get_interface_settings_api, get_theme_api,
 };
 use crate::components::theme::{
-    apply as apply_theme, attribute_script, default_attribute_script, FontFaces,
+    apply as apply_theme, attribute_script, default_attribute_script, FontFaces, MAIN_CSS_LINK_ID,
+    TAILWIND_STYLE_ID,
 };
 use crate::components::{
     use_toast, use_toast_provider, AppShell, BackendSettingsContext, FiatCurrency,
@@ -43,6 +44,11 @@ const FAVICON: Asset = asset!("/assets/favicon.ico");
 const MAIN_CSS: Asset = asset!("/assets/main.css");
 /// Compiled by `build.rs` from `styles/tailwind.css` for the active profile.
 const TAILWIND_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/tailwind.css"));
+const CLIENT_STYLE_GATE: bool = cfg!(any(
+    target_arch = "wasm32",
+    feature = "desktop",
+    feature = "mobile"
+));
 
 /// Application root: provides the backend preference and owns the mobile
 /// hard-reload remount. Desktop/web perform a process/page reload instead.
@@ -51,7 +57,7 @@ const TAILWIND_CSS: &str = include_str!(concat!(env!("OUT_DIR"), "/tailwind.css"
 pub fn Root() -> Element {
     rsx! {
         DocumentHead {}
-        RootContent {}
+        StyleGate { RootContent {} }
     }
 }
 
@@ -62,7 +68,102 @@ pub fn Root() -> Element {
 pub fn Root() -> Element {
     rsx! {
         DocumentHead {}
-        WebBootGate {}
+        StyleGate { WebBootGate {} }
+    }
+}
+
+/// Hold client content until the styles and bundled fonts are ready, so the
+/// first painted screen already has its final layout. Pure-server SSR emits
+/// head styles before body markup and bypasses the probe.
+#[component]
+fn StyleGate(children: Element) -> Element {
+    let mut ready = use_signal(|| !CLIENT_STYLE_GATE);
+    let mut failed = use_signal(|| false);
+    let mut retrying = use_signal(|| false);
+    let mut attempt = use_signal(|| 0u32);
+
+    use_effect(move || {
+        if !CLIENT_STYLE_GATE {
+            return;
+        }
+        let attempt_value = attempt();
+        spawn(async move {
+            let mut eval = document::eval(&crate::components::theme::style_readiness_script(
+                attempt_value > 0,
+            ));
+            let outcome = match eval.recv::<String>().await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    eprintln!("style readiness check failed to report: {error}");
+                    "eval".to_string()
+                }
+            };
+            if outcome == "ready" {
+                ready.set(true);
+                failed.set(false);
+                retrying.set(false);
+            } else {
+                eprintln!("styles and fonts are not ready: {outcome}");
+                failed.set(true);
+                retrying.set(false);
+            }
+        });
+    });
+
+    if ready() {
+        return children;
+    }
+    if failed() {
+        return rsx! {
+            StyleGateFailure {
+                retrying: retrying(),
+                on_retry: move |_| {
+                    if retrying() {
+                        return;
+                    }
+                    retrying.set(true);
+                    attempt.set(attempt() + 1);
+                },
+            }
+        };
+    }
+    rsx! {}
+}
+
+/// Shown only when the readiness probe fails, so it cannot depend on the CSS
+/// or fonts whose load failed. The CSS variables resolve when styles exist,
+/// and the hex fallbacks match the default Ocean/Dark boot palette.
+#[component]
+fn StyleGateFailure(retrying: bool, on_retry: EventHandler<()>) -> Element {
+    let button_style = if retrying {
+        "min-height: 2.5rem; padding: 0.625rem 1.5rem; border: none; border-radius: 9999px; background: var(--md-primary, #A8C7FF); color: var(--md-on-primary, #082E63); font: inherit; font-weight: 500; opacity: 0.6; cursor: default;"
+    } else {
+        "min-height: 2.5rem; padding: 0.625rem 1.5rem; border: none; border-radius: 9999px; background: var(--md-primary, #A8C7FF); color: var(--md-on-primary, #082E63); font: inherit; font-weight: 500; cursor: pointer;"
+    };
+    rsx! {
+        div { style: "min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 1.5rem; box-sizing: border-box; background: var(--md-background, #101318); color: var(--md-on-background, #E2E2E9); font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;",
+            section { style: "width: 100%; max-width: 32rem;",
+                h1 { style: "margin: 0 0 0.75rem; font-size: 1.5rem; line-height: 1.3; font-weight: 500;",
+                    "Address Explorer could not load its styles"
+                }
+                p {
+                    role: "alert",
+                    style: "margin: 0 0 1.25rem; font-size: 1rem; line-height: 1.5; color: var(--md-on-surface-variant, #C3C6D0);",
+                    "The application styles or bundled fonts could not be loaded. Check the connection or installation, then try again."
+                }
+                button {
+                    r#type: "button",
+                    disabled: retrying,
+                    style: "{button_style}",
+                    onclick: move |_| on_retry.call(()),
+                    if retrying {
+                        "Retrying…"
+                    } else {
+                        "Retry"
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -208,8 +309,8 @@ fn DocumentHead() -> Element {
         }
         FontFaces {}
         document::Link { rel: "icon", href: FAVICON }
-        document::Link { rel: "stylesheet", href: MAIN_CSS }
-        document::Style { {TAILWIND_CSS} }
+        document::Link { id: MAIN_CSS_LINK_ID, rel: "stylesheet", href: MAIN_CSS }
+        document::Style { id: TAILWIND_STYLE_ID, {TAILWIND_CSS} }
         if register_service_worker {
             document::Script { src: "/sw-register.js" }
         }

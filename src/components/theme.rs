@@ -7,11 +7,15 @@ const FONT_FRAUNCES: Asset = asset!("/assets/fonts/fraunces-variable.woff2");
 const FONT_INTER: Asset = asset!("/assets/fonts/inter-variable.woff2");
 const FONT_PLEX_MONO_REGULAR: Asset = asset!("/assets/fonts/ibm-plex-mono-400.woff2");
 const FONT_PLEX_MONO_MEDIUM: Asset = asset!("/assets/fonts/ibm-plex-mono-500.woff2");
+pub(crate) const FONT_FACE_STYLE_ID: &str = "app-font-faces";
+pub(crate) const TAILWIND_STYLE_ID: &str = "app-tailwind";
+pub(crate) const MAIN_CSS_LINK_ID: &str = "app-main-css";
+pub(crate) const STYLE_READINESS_TIMEOUT_MS: u32 = 10_000;
 /// Render the bundled `@font-face` declarations once in the document head.
 #[component]
 pub fn FontFaces() -> Element {
     rsx! {
-        document::Style { {font_face_css()} }
+        document::Style { id: FONT_FACE_STYLE_ID, {font_face_css()} }
     }
 }
 /// Build the `@font-face` rules for the bundled families.
@@ -93,6 +97,136 @@ pub fn default_attribute_script() -> String {
 pub fn apply(preference: ThemePreference) {
     document::eval(&attribute_script(preference));
 }
+
+/// Wait until the document head styles, default theme attributes, and bundled
+/// fonts are all ready before client screens mount. The probe survives Dioxus
+/// injecting head elements in effects after the first render and sends one
+/// fixed outcome code to Rust.
+pub(crate) fn style_readiness_script(retry: bool) -> String {
+    format!(
+        r#"
+(async () => {{
+  const fontStyleId = "{font_style_id}";
+  const tailwindStyleId = "{tailwind_style_id}";
+  const mainLinkId = "{main_link_id}";
+  const timeoutMs = {timeout_ms};
+  const retry = {retry};
+  const fontSpecs = [
+    '400 1em "Roboto"',
+    '400 1em "Fraunces"',
+    '400 1em "Inter"',
+    '400 1em "IBM Plex Mono"',
+    '500 1em "IBM Plex Mono"',
+  ];
+  let sent = false;
+  let timer = 0;
+  const finish = (outcome) => {{
+    if (sent) return;
+    sent = true;
+    clearTimeout(timer);
+    dioxus.send(outcome);
+  }};
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const deadline = Date.now() + timeoutMs;
+  timer = setTimeout(() => finish("timeout"), timeoutMs);
+  const waitFor = async (check, missingCode) => {{
+    while (!sent) {{
+      const value = check();
+      if (value) return value;
+      if (Date.now() >= deadline) {{
+        finish(missingCode);
+        return null;
+      }}
+      await sleep(16);
+    }}
+    return null;
+  }};
+  try {{
+    const nodes = await waitFor(() => {{
+      const fontStyle = document.getElementById(fontStyleId);
+      const tailwindStyle = document.getElementById(tailwindStyleId);
+      const link = document.getElementById(mainLinkId);
+      if (!fontStyle || !tailwindStyle || !link) return null;
+      return {{ fontStyle, tailwindStyle, link }};
+    }}, "head");
+    if (!nodes) return;
+    const themeReady = await waitFor(() => {{
+      const root = document.documentElement;
+      return !!(root && root.dataset.theme && root.dataset.mode);
+    }}, "theme");
+    if (!themeReady) return;
+    let link = nodes.link;
+    if (retry) {{
+      if (!link.sheet) {{
+        const replacement = link.cloneNode(false);
+        link.parentNode.replaceChild(replacement, link);
+        link = replacement;
+      }}
+      const oldFontStyle = document.getElementById(fontStyleId);
+      if (oldFontStyle && oldFontStyle.parentNode) {{
+        // A failed CSS font face stays in the error state until its rule is
+        // removed; cache-busting the source makes the browser fetch it again.
+        const cssText = oldFontStyle.textContent || "";
+        oldFontStyle.remove();
+        await sleep(16);
+        if (cssText) {{
+          const retryCss = cssText.replace(
+            /url\((["']?)([^"')]+)\1\)/g,
+            (_match, quote, source) => {{
+              const separator = source.includes("?") ? "&" : "?";
+              return "url(" + quote + source + separator + "retry=" + Date.now() + quote + ")";
+            }}
+          );
+          const freshFontStyle = document.createElement("style");
+          freshFontStyle.id = fontStyleId;
+          freshFontStyle.textContent = retryCss;
+          document.head.appendChild(freshFontStyle);
+          await sleep(16);
+        }}
+      }}
+    }}
+    let linkFailed = false;
+    link.addEventListener("error", () => {{ linkFailed = true; }}, {{ once: true }});
+    while (!sent && !linkFailed && !link.sheet) {{
+      if (Date.now() >= deadline) {{
+        finish("stylesheet");
+        return;
+      }}
+      await sleep(16);
+    }}
+    if (sent) return;
+    if (linkFailed || !link.sheet) {{
+      finish("stylesheet");
+      return;
+    }}
+    try {{
+      const loadedFontFaces = await Promise.all(
+        fontSpecs.map((spec) => document.fonts.load(spec))
+      );
+      if (sent) return;
+      if (loadedFontFaces.some((faces) => !faces || faces.length === 0)) {{
+        finish("fonts");
+        return;
+      }}
+      await document.fonts.ready;
+    }} catch (_error) {{
+      finish("fonts");
+      return;
+    }}
+    if (sent) return;
+    finish("ready");
+  }} catch (_error) {{
+    finish("head");
+  }}
+}})();
+"#,
+        font_style_id = FONT_FACE_STYLE_ID,
+        tailwind_style_id = TAILWIND_STYLE_ID,
+        main_link_id = MAIN_CSS_LINK_ID,
+        timeout_ms = STYLE_READINESS_TIMEOUT_MS,
+        retry = retry,
+    )
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +258,50 @@ mod tests {
         assert!(css.contains("font-family: \"IBM Plex Mono\""));
         assert!(css.contains("font-weight: 100 900"));
         assert_eq!(css.matches("font-family: \"IBM Plex Mono\"").count(), 2);
+    }
+
+    #[test]
+    fn style_readiness_script_waits_for_head_theme_stylesheet_and_fonts() {
+        let script = style_readiness_script(false);
+        assert_eq!(FONT_FACE_STYLE_ID, "app-font-faces");
+        assert_eq!(TAILWIND_STYLE_ID, "app-tailwind");
+        assert_eq!(MAIN_CSS_LINK_ID, "app-main-css");
+        assert!(script.contains("const fontStyleId = \"app-font-faces\";"));
+        assert!(script.contains("const tailwindStyleId = \"app-tailwind\";"));
+        assert!(script.contains("const mainLinkId = \"app-main-css\";"));
+        assert!(script.contains("root.dataset.theme"));
+        assert!(script.contains("root.dataset.mode"));
+        assert!(script.contains("link.sheet"));
+        assert!(script.contains("document.fonts.load"));
+        assert!(script.contains("document.fonts.ready"));
+        assert!(script.contains("'400 1em \"Roboto\"'"));
+        assert!(script.contains("'400 1em \"Fraunces\"'"));
+        assert!(script.contains("'400 1em \"Inter\"'"));
+        assert!(script.contains("'400 1em \"IBM Plex Mono\"'"));
+        assert!(script.contains("'500 1em \"IBM Plex Mono\"'"));
+        assert!(script.contains("10000"));
+        assert!(script.contains("dioxus.send(outcome)"));
+        assert!(script.contains("finish(\"ready\")"));
+        assert!(script.contains("finish(\"head\")"));
+        assert!(script.contains("\"theme\""));
+        assert!(script.contains("finish(\"stylesheet\")"));
+        assert!(script.contains("finish(\"fonts\")"));
+        assert!(script.contains("finish(\"timeout\")"));
+    }
+
+    #[test]
+    fn style_readiness_retry_recreates_failed_head_resources_in_place() {
+        let first = style_readiness_script(false);
+        let retry = style_readiness_script(true);
+        assert!(first.contains("const retry = false;"));
+        assert!(retry.contains("const retry = true;"));
+        assert!(first.contains("if (retry)"));
+        assert!(retry.contains("link.cloneNode(false)"));
+        assert!(retry.contains("parentNode.replaceChild(replacement, link)"));
+        assert!(retry.contains("oldFontStyle.remove()"));
+        assert!(retry.contains("oldFontStyle.textContent"));
+        assert!(retry.contains("\"retry=\" + Date.now()"));
+        assert!(retry.contains("createElement(\"style\")"));
+        assert!(retry.contains("document.head.appendChild(freshFontStyle)"));
     }
 }
