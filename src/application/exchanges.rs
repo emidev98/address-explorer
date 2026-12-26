@@ -1021,6 +1021,7 @@ impl ExchangeService {
             MatchState::ManualMatch,
             Some(txid),
             Some(&link),
+            allow_duplicate,
         )?;
         Ok(ExchangeLinkOutcome::Linked(Box::new(updated)))
     }
@@ -1037,6 +1038,7 @@ impl ExchangeService {
             MatchState::Unmatched,
             None,
             None,
+            false,
         )?)
     }
     fn validate_provider(&self, provider_id: Option<i64>) -> Result<(), ExchangeServiceError> {
@@ -1966,6 +1968,7 @@ mod tests {
             row.match_state,
             row.matched_tx_id.as_deref(),
             Some(&old_link),
+            false,
         )
         .unwrap();
         block_on(service.reconcile(account.id)).unwrap();
@@ -1993,6 +1996,7 @@ mod tests {
                     Some("shared-tx")
                 );
                 assert_eq!(row.matched_tx_id.as_deref(), Some("shared-tx"));
+                assert!(!row.is_intentional_duplicate);
             }
             ExchangeLinkOutcome::Duplicate(info) => {
                 panic!("unexpected duplicate: {}", info.transaction_id);
@@ -2015,6 +2019,7 @@ mod tests {
                     row.on_chain_link.as_ref().map(|link| link.txid.as_str()),
                     Some("shared-tx")
                 );
+                assert!(row.is_intentional_duplicate);
             }
             ExchangeLinkOutcome::Duplicate(info) => {
                 panic!("unexpected duplicate: {}", info.transaction_id);
@@ -2026,6 +2031,138 @@ mod tests {
             .filter(|row| row.matched_tx_id.as_deref() == Some("shared-tx"))
             .count();
         assert_eq!(matched, 2);
+        Ok(())
+    }
+    #[test]
+    fn reconciliation_shares_a_reused_manual_link_claim() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let database = Database::open_in_memory()?;
+        let txid = "d".repeat(64);
+        seed_on_chain_transaction(&database, on_chain_tx(&txid, 100_250, TEST_BLOCK_TIME));
+        let service = ExchangeService::connect(database);
+        set_loose_minimum(&service);
+        let account = service.create_account("Test", None)?;
+        let first = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        let second = save_withdrawal(&service, account.id, TEST_BLOCK_TIME + 1);
+        let third = save_withdrawal(&service, account.id, TEST_BLOCK_TIME + 2);
+        assert!(matches!(
+            service.link(first.id, &txid, false)?,
+            ExchangeLinkOutcome::Linked(_)
+        ));
+        assert!(matches!(
+            service.link(second.id, &txid, true)?,
+            ExchangeLinkOutcome::Linked(_)
+        ));
+        block_on(service.reconcile(account.id))?;
+        let rows = exchange_repository::list_account_transactions(&service.database, account.id)?;
+        let first_row = rows.iter().find(|row| row.id == first.id);
+        assert!(first_row.is_some_and(|row| {
+            row.match_state == MatchState::ManualMatch
+                && row.matched_tx_id.as_deref() == Some(txid.as_str())
+                && !row.is_intentional_duplicate
+        }));
+        let second_row = rows.iter().find(|row| row.id == second.id);
+        assert!(second_row.is_some_and(|row| {
+            row.match_state == MatchState::ManualMatch
+                && row.matched_tx_id.as_deref() == Some(txid.as_str())
+                && row.is_intentional_duplicate
+        }));
+        let third_row = rows.iter().find(|row| row.id == third.id);
+        assert!(third_row.is_some_and(|row| {
+            row.match_state == MatchState::AmountDateMatch
+                && row.matched_tx_id.as_deref() == Some(txid.as_str())
+                && !row.is_intentional_duplicate
+        }));
+        Ok(())
+    }
+    #[test]
+    fn editing_and_clearing_a_reused_link_preserve_the_duplicate_flag(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let txid = "e".repeat(64);
+        seed_on_chain_transaction(&database, on_chain_tx(&txid, 100_250, TEST_BLOCK_TIME));
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", None)?;
+        let first = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        let second = save_withdrawal(&service, account.id, TEST_BLOCK_TIME + 1);
+        let _ = service.link(first.id, &txid, false)?;
+        let linked = match service.link(second.id, &txid, true)? {
+            ExchangeLinkOutcome::Linked(row) => *row,
+            ExchangeLinkOutcome::Duplicate(info) => {
+                panic!("unexpected duplicate: {}", info.transaction_id);
+            }
+        };
+        assert!(linked.is_intentional_duplicate);
+        let edit = ExchangeTransactionSaveRequest {
+            exchange_id: account.id,
+            transaction_id: Some(second.id),
+            draft: ExchangeTransactionDraft {
+                description: Some("edited".into()),
+                ..withdrawal_draft(TEST_BLOCK_TIME + 1)
+            },
+            duplicate_choice: None,
+        };
+        let edited = match block_on(service.save_transaction(&edit))? {
+            ExchangeTransactionSaveOutcome::Saved(row) => *row,
+            ExchangeTransactionSaveOutcome::Duplicate(info) => {
+                panic!("unexpected duplicate: {}", info.transaction_id);
+            }
+        };
+        assert!(edited.is_intentional_duplicate);
+        assert_eq!(edited.match_state, MatchState::ManualMatch);
+        assert_eq!(edited.matched_tx_id.as_deref(), Some(txid.as_str()));
+        assert_eq!(
+            edited.on_chain_link.as_ref().map(|link| link.txid.as_str()),
+            Some(txid.as_str())
+        );
+        let cleared = service.clear_link(second.id)?;
+        assert_eq!(cleared.match_state, MatchState::Unmatched);
+        assert_eq!(cleared.matched_tx_id, None);
+        assert!(cleared.on_chain_link.is_none());
+        assert!(cleared.is_intentional_duplicate);
+        Ok(())
+    }
+    #[test]
+    fn duplicate_save_choices_set_and_clear_the_intentional_duplicate_flag(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", None)?;
+        let draft = withdrawal_draft(TEST_BLOCK_TIME);
+        let first = save_with_draft(&service, account.id, draft.clone());
+        assert!(!first.is_intentional_duplicate);
+        let request = |choice| ExchangeTransactionSaveRequest {
+            exchange_id: account.id,
+            transaction_id: None,
+            draft: draft.clone(),
+            duplicate_choice: choice,
+        };
+        match block_on(service.save_transaction(&request(None)))? {
+            ExchangeTransactionSaveOutcome::Duplicate(info) => {
+                assert_eq!(info.transaction_id, first.id);
+            }
+            ExchangeTransactionSaveOutcome::Saved(_) => {
+                panic!("duplicate draft saved without a choice");
+            }
+        }
+        let kept = match block_on(
+            service.save_transaction(&request(Some(ExchangeDuplicateChoice::KeepBoth))),
+        )? {
+            ExchangeTransactionSaveOutcome::Saved(row) => *row,
+            ExchangeTransactionSaveOutcome::Duplicate(info) => {
+                panic!("unexpected duplicate: {}", info.transaction_id);
+            }
+        };
+        assert!(kept.is_intentional_duplicate);
+        let replaced = match block_on(
+            service.save_transaction(&request(Some(ExchangeDuplicateChoice::Replace))),
+        )? {
+            ExchangeTransactionSaveOutcome::Saved(row) => *row,
+            ExchangeTransactionSaveOutcome::Duplicate(info) => {
+                panic!("unexpected duplicate: {}", info.transaction_id);
+            }
+        };
+        assert!(!replaced.is_intentional_duplicate);
         Ok(())
     }
     #[test]
@@ -2357,6 +2494,7 @@ mod tests {
                 source: OnChainLinkSource::Manual,
                 linked_at: 1,
             }),
+            false,
         )
         .unwrap(); // allow-unwrap: test setup.
         let (reporter, seen) = collecting_reporter();

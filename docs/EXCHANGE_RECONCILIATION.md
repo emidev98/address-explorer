@@ -89,7 +89,12 @@ missing price or fee is neutral. Equal or close top scores stay unmatched.
 Amount/date matching is one-to-one per account. Claims seed from manual links,
 then from matches made in the same pass. A claimed transaction is skipped unless
 the current or claiming row is an intentional duplicate. Newest rows are
-processed first.
+processed first. Confirming **Link anyway** on a reused on-chain transaction
+marks that manual link as an intentional duplicate, so later rows may share the
+same transaction when the normal score, margin, and policy gates allow it.
+Ordinary manual links do not set the flag, and editing or clearing a link
+preserves the row's intentional-duplicate flag so ledger duplicate choices are
+never silently changed.
 
 ## 4. Import
 
