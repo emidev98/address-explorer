@@ -4,12 +4,13 @@
 //! The base card always shows the primary value and its title. Cards that
 //! carry detail values (the default-currency equivalent and the ledger entry
 //! count of the exchange ledger KPIs) render a help button in the top-right
-//! corner. Hovering the help button previews the details, and clicking it
-//! pins the overlay open until it is clicked again. Only the help button
-//! reveals the overlay, so moving the pointer over the rest of the card does
-//! not change what is shown. Any card may also carry its own warning messages,
-//! shown as a warning icon next to the help button with a hover/focus/click
-//! tooltip.
+//! corner. Hovering the help button previews the details, moving onto the
+//! details overlay keeps the preview open, and clicking the help button pins
+//! the overlay until it is clicked again. Pressing Escape dismisses an open
+//! details overlay. Only the help button reveals the overlay, so moving the
+//! pointer over the rest of the card does not change what is shown. Any card
+//! may also carry its own warning messages, shown as a warning icon next to
+//! the help button with a hover/focus/click tooltip.
 use super::privacy::{PrivateValue, ProtectedText, TextPart};
 use crate::components::format::{format_btc, format_fiat};
 use crate::components::icon::{Icon, IconName};
@@ -17,6 +18,14 @@ use crate::domain::civil_time::format_day_month_datetime;
 use crate::domain::cost_basis::AddressCostBasis;
 use crate::domain::price::{sats_to_fiat, Price};
 use dioxus::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering};
+static NEXT_KPI_DETAILS_ID: AtomicU64 = AtomicU64::new(1);
+fn next_kpi_details_id() -> String {
+    format!(
+        "kpi-details-{}",
+        NEXT_KPI_DETAILS_ID.fetch_add(1, Ordering::Relaxed)
+    )
+}
 /// One KPI card of a page header row.
 #[component]
 pub fn Kpi(
@@ -52,11 +61,42 @@ pub fn Kpi(
     let primary_sensitive = sensitive_value && !loading && primary != "-";
     let mut details_open = use_signal(|| false);
     let mut help_hovered = use_signal(|| false);
+    let mut details_hovered = use_signal(|| false);
     let mut warning_open = use_signal(|| false);
     let mut warning_hovered = use_signal(|| false);
+    let listener_id = use_hook(next_kpi_details_id);
     let help_label = format!("KPI details for {title}");
     let warning_label = format!("KPI warnings for {title}");
-    let details_visible = has_details && (details_open() || help_hovered());
+    let details_visible = details_overlay_visible(
+        has_details,
+        details_open(),
+        help_hovered(),
+        details_hovered(),
+    );
+    use_effect(use_reactive((&details_visible,), {
+        let listener_id = listener_id.clone();
+        move |(visible,)| {
+            if !visible {
+                document::eval(&remove_details_escape_listener_script(&listener_id));
+                return;
+            }
+            let listener_id = listener_id.clone();
+            spawn(async move {
+                let mut eval = document::eval(&details_escape_listener_script(&listener_id));
+                while eval.recv::<bool>().await.is_ok() {
+                    details_open.set(false);
+                    help_hovered.set(false);
+                    details_hovered.set(false);
+                }
+            });
+        }
+    }));
+    use_drop({
+        let listener_id = listener_id.clone();
+        move || {
+            document::eval(&remove_details_escape_listener_script(&listener_id));
+        }
+    });
     let warning_visible = has_warnings && (warning_open() || warning_hovered());
     let warning_tooltip_class = if warning_visible {
         "md3-tooltip md3-kpi-tooltip md3-tooltip-open"
@@ -139,6 +179,7 @@ pub fn Kpi(
                                 if details_open() {
                                     details_open.set(false);
                                     help_hovered.set(false);
+                                    details_hovered.set(false);
                                 } else {
                                     details_open.set(true);
                                 }
@@ -149,7 +190,10 @@ pub fn Kpi(
                 }
             }
             if has_details {
-                div { class: "md3-kpi-details",
+                div {
+                    class: "md3-kpi-details",
+                    onmouseenter: move |_| details_hovered.set(true),
+                    onmouseleave: move |_| details_hovered.set(false),
                     if let Some(secondary) = &secondary_value {
                         div { class: "md3-kpi-detail-row",
                             span { class: "md3-kpi-detail-value",
@@ -178,6 +222,61 @@ pub fn Kpi(
             }
         }
     }
+}
+fn details_overlay_visible(
+    has_details: bool,
+    details_open: bool,
+    help_hovered: bool,
+    details_hovered: bool,
+) -> bool {
+    has_details && (details_open || help_hovered || details_hovered)
+}
+fn details_escape_listener_script(listener_id: &str) -> String {
+    let listener_id = serde_json::to_string(listener_id).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"
+(async () => {{
+  const id = {listener_id};
+  const registry = (globalThis.__addressExplorerKpiDetails ||= {{ entries: {{}} }});
+  const previous = registry.entries[id];
+  if (previous) {{
+    document.removeEventListener("keydown", previous.listener);
+    previous.finish();
+  }}
+  let finish;
+  const closed = new Promise((resolve) => {{ finish = resolve; }});
+  const listener = (event) => {{
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      target.closest("input, textarea, select, [contenteditable='true'], [role='dialog']")
+    ) {{
+      return;
+    }}
+    dioxus.send(true);
+  }};
+  registry.entries[id] = {{ listener, finish }};
+  document.addEventListener("keydown", listener);
+  await closed;
+}})();
+"#,
+    )
+}
+fn remove_details_escape_listener_script(listener_id: &str) -> String {
+    let listener_id = serde_json::to_string(listener_id).unwrap_or_else(|_| "\"\"".to_string());
+    format!(
+        r#"
+(() => {{
+  const registry = globalThis.__addressExplorerKpiDetails;
+  const entry = registry?.entries?.[{listener_id}];
+  if (!entry) return;
+  document.removeEventListener("keydown", entry.listener);
+  entry.finish();
+  delete registry.entries[{listener_id}];
+}})();
+"#,
+    )
 }
 /// Balance card of the addresses and flow screens.
 ///
@@ -405,7 +504,8 @@ pub(crate) fn gain_values(
 #[cfg(test)]
 mod tests {
     use super::{
-        balance_supporting_parts, balance_values, cost_basis_supporting_parts, gain_values,
+        balance_supporting_parts, balance_values, cost_basis_supporting_parts,
+        details_overlay_visible, gain_values,
     };
     use crate::components::privacy::TextPart;
     use crate::domain::civil_time::epoch_seconds;
@@ -434,6 +534,15 @@ mod tests {
             close_time: CLOSE_TIME,
             close,
         }
+    }
+    #[test]
+    fn details_overlay_visibility_tracks_open_and_both_hover_targets() {
+        assert!(details_overlay_visible(true, true, false, false));
+        assert!(details_overlay_visible(true, false, true, false));
+        assert!(details_overlay_visible(true, false, false, true));
+        assert!(details_overlay_visible(true, true, true, true));
+        assert!(!details_overlay_visible(true, false, false, false));
+        assert!(!details_overlay_visible(false, true, true, true));
     }
     #[test]
     fn balance_values_show_btc_and_the_default_currency_value() {
