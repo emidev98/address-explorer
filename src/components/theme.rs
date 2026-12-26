@@ -1,18 +1,35 @@
 //! Presentation-side helpers that apply a [`ThemePreference`] to the
 //! document. The types themselves live in `domain::theme`.
 use crate::domain::theme::ThemePreference;
+use base64::Engine;
 use dioxus::prelude::*;
 const FONT_ROBOTO: Asset = asset!("/assets/fonts/roboto-variable.woff2");
 const FONT_FRAUNCES: Asset = asset!("/assets/fonts/fraunces-variable.woff2");
 const FONT_INTER: Asset = asset!("/assets/fonts/inter-variable.woff2");
 const FONT_PLEX_MONO_REGULAR: Asset = asset!("/assets/fonts/ibm-plex-mono-400.woff2");
 const FONT_PLEX_MONO_MEDIUM: Asset = asset!("/assets/fonts/ibm-plex-mono-500.woff2");
+/// Bundled backdrop image; embedding avoids a runtime request and keeps the
+/// pure-server and offline web builds self-contained.
+const APP_BACKGROUND_IMAGE: &[u8] =
+    include_bytes!("../../assets/backgrounds/white-and-purple-abstract-painting.webp");
 /// Render the bundled `@font-face` declarations once in the document head.
 #[component]
 pub fn FontFaces() -> Element {
     rsx! {
         document::Style { {font_face_css()} }
     }
+}
+/// Render the bundled backdrop data URL once in the document head.
+#[component]
+pub fn AppBackgroundStyle() -> Element {
+    rsx! {
+        document::Style { {app_background_css()} }
+    }
+}
+/// Build the `:root` custom property that carries the bundled backdrop.
+fn app_background_css() -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(APP_BACKGROUND_IMAGE);
+    format!(":root {{ --app-background-image: url(\"data:image/webp;base64,{encoded}\"); }}")
 }
 /// Build the `@font-face` rules for the bundled families.
 ///
@@ -124,5 +141,31 @@ mod tests {
         assert!(css.contains("font-family: \"IBM Plex Mono\""));
         assert!(css.contains("font-weight: 100 900"));
         assert_eq!(css.matches("font-family: \"IBM Plex Mono\"").count(), 2);
+    }
+
+    #[test]
+    fn background_style_embeds_the_bundled_webp_as_a_data_uri() {
+        let css = app_background_css();
+        let prefix = ":root { --app-background-image: url(\"data:image/webp;base64,";
+        let Some(encoded) = css
+            .strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix("\"); }"))
+        else {
+            panic!("unexpected background style wrapper");
+        };
+        assert!(!encoded.contains("http://"));
+        assert!(!encoded.contains("https://"));
+        assert!(!css.contains("</style"));
+        let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(encoded) else {
+            panic!("background image is not valid base64");
+        };
+        assert_eq!(decoded, APP_BACKGROUND_IMAGE);
+    }
+
+    #[test]
+    fn bundled_background_is_a_webp_image() {
+        assert!(APP_BACKGROUND_IMAGE.len() > 12);
+        assert_eq!(&APP_BACKGROUND_IMAGE[..4], b"RIFF");
+        assert_eq!(&APP_BACKGROUND_IMAGE[8..12], b"WEBP");
     }
 }
