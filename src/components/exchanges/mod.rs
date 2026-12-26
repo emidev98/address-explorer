@@ -15,7 +15,8 @@ use crate::api::exchanges::{
 };
 use crate::components::format::{format_address, format_btc, format_fiat, format_tx_hash};
 use crate::components::{
-    use_fiat_currency, use_toast, CatalogOptionsSelect, ConfirmDialog, CsvDropzone, ToastKind,
+    use_fiat_currency, use_privacy_mode, use_toast, CatalogOptionsSelect, ConfirmDialog,
+    CsvDropzone, PrivateValue, ProtectedText, TextPart, ToastKind,
 };
 use crate::domain::catalog::CatalogKind;
 use crate::domain::civil_time;

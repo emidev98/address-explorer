@@ -7,7 +7,7 @@ use crate::components::theme::{
 };
 use crate::components::{
     use_toast, use_toast_provider, AppShell, BackendSettingsContext, FiatCurrency,
-    InterfaceSettingsContext, ToastHost, VaultGate,
+    InterfaceSettingsContext, PrivacyMode, ToastHost, VaultGate,
 };
 use crate::domain::interface_settings::InterfaceSettings;
 use crate::domain::price::USD_SYMBOL;
@@ -230,6 +230,9 @@ fn RootContent() -> Element {
     // The toast channel lives above the vault gate so the locked screen and its
     // backend switcher can report outcomes too.
     use_toast_provider();
+    let privacy_enabled = use_signal(crate::privacy_preference::load);
+    let privacy_generation = use_signal(|| 0u64);
+    use_context_provider(|| PrivacyMode::new(privacy_enabled, privacy_generation));
 
     use_effect(move || {
         if reloading() {

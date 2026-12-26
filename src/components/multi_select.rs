@@ -3,6 +3,7 @@
 //! The control is presentational: it receives already-resolved options and
 //! reports the new selection through `on_change`. The screen owns the query
 //! state and the backend decides how the selection is applied.
+use super::privacy::{ProtectedText, TextPart};
 use dioxus::prelude::*;
 /// One option of a [`MultiSelect`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -10,6 +11,9 @@ pub struct MultiSelectOption {
     pub id: String,
     pub label: String,
     pub description: Option<String>,
+    /// Structured description used when only part of the copy is private.
+    /// Empty falls back to the plain `description`.
+    pub description_parts: Vec<TextPart>,
     /// Group heading; options are shown grouped in this order.
     pub group: String,
     /// Optional catalog/provider accent color.
@@ -193,7 +197,14 @@ pub fn MultiSelect(
                                                         }
                                                         span { class: "md3-multiselect-option-text",
                                                             span { class: "md3-multiselect-option-label", "{option.label}" }
-                                                            if let Some(description) = &option.description {
+                                                            if !option.description_parts.is_empty() {
+                                                                span { class: "md3-multiselect-option-description",
+                                                                    ProtectedText {
+                                                                        parts: option.description_parts.clone(),
+                                                                        revealable: false,
+                                                                    }
+                                                                }
+                                                            } else if let Some(description) = &option.description {
                                                                 span { class: "md3-multiselect-option-description", "{description}" }
                                                             }
                                                         }
@@ -236,6 +247,7 @@ mod tests {
             id: id.to_string(),
             label: label.to_string(),
             description: None,
+            description_parts: Vec::new(),
             group: group.to_string(),
             color: None,
             count: None,

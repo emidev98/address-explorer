@@ -8,7 +8,8 @@
 //! finer data; loading, empty, and error states stay with the screen.
 use super::echarts::EChartsZoomHost;
 use super::theme;
-use crate::components::format::{format_address, format_btc};
+use crate::components::format::{format_address, format_btc, mask_financial_text};
+use crate::components::privacy::use_privacy_mode;
 use crate::domain::address::{AddressActivityDetail, AddressActivityPoint};
 use crate::domain::civil_time::{civil_from_days, epoch_seconds, format_datetime, SECONDS_PER_DAY};
 use crate::domain::price::Price;
@@ -34,16 +35,22 @@ pub fn PriceTrendChart(
     #[props(default)] on_zoom: EventHandler<(f64, f64)>,
     #[props(default = "Price trend".to_string())] aria_label: String,
 ) -> Element {
-    let option = build_option(&points, &markers, window_start, window_end, &symbol).to_string();
+    let private = use_privacy_mode().enabled();
+    let option = build_option_with_privacy(
+        &points,
+        &markers,
+        window_start,
+        window_end,
+        &symbol,
+        private,
+    )
+    .to_string();
     rsx! {
-        EChartsZoomHost {
-            option,
-            aria_label,
-            on_datazoom: on_zoom,
-        }
+        EChartsZoomHost { option, aria_label, on_datazoom: on_zoom }
     }
 }
-/// Build the complete ECharts option for the supplied window of closes.
+/// Build the complete ECharts option with privacy off.
+#[cfg(test)]
 fn build_option(
     points: &[Price],
     markers: &[AddressActivityPoint],
@@ -51,14 +58,35 @@ fn build_option(
     window_end: i64,
     symbol: &str,
 ) -> Value {
+    build_option_with_privacy(points, markers, window_start, window_end, symbol, false)
+}
+/// Build the complete ECharts option for the supplied window of closes. Privacy
+/// mode masks financial axis and tooltip values while keeping dates, marker
+/// positions, and the line data unchanged.
+fn build_option_with_privacy(
+    points: &[Price],
+    markers: &[AddressActivityPoint],
+    window_start: i64,
+    window_end: i64,
+    symbol: &str,
+    private: bool,
+) -> Value {
     let data: Vec<Value> = points
         .iter()
         .map(|price| json!([price.close_time * 1000, price.close]))
         .collect();
     let mut tooltip = theme::tooltip("axis");
-    tooltip["formatter"] = json!("@activity-tooltip");
+    tooltip["formatter"] = json!(if private {
+        "@private-activity-tooltip"
+    } else {
+        "@activity-tooltip"
+    });
     tooltip["renderMode"] = json!("richText");
-    tooltip["valueFormatter"] = json!(theme::TOOLTIP_TWO_DECIMALS);
+    tooltip["valueFormatter"] = json!(if private {
+        "@private-number"
+    } else {
+        theme::TOOLTIP_TWO_DECIMALS
+    });
     let mut series = vec![json!(
         { "name" : symbol, "type" : "line", "showSymbol" : false, "sampling" : "lttb",
         "lineStyle" : { "color" : theme::PRIMARY, "width" : 2, }, "itemStyle" : {
@@ -74,6 +102,7 @@ fn build_option(
         markers
             .iter()
             .filter(|point| matches!(point.detail, AddressActivityDetail::OnChain { .. })),
+        private,
     );
     if onchain["data"]
         .as_array()
@@ -90,6 +119,7 @@ fn build_option(
         markers
             .iter()
             .filter(|point| matches!(point.detail, AddressActivityDetail::ExchangePurchase { .. })),
+        private,
     );
     if purchases["data"]
         .as_array()
@@ -110,11 +140,15 @@ fn build_option(
         "axisLabel" : date_labels, "axisLine" : { "lineStyle" : { "color" :
         theme::OUTLINE_VARIANT, }, }, }
     );
+    let mut y_labels = theme::axis_label();
+    if private {
+        y_labels["formatter"] = json!("@private-axis");
+    }
     json!(
         { "animation" : false, "aria" : { "enabled" : true, }, "textStyle" :
         theme::text_style(), "grid" : { "left" : 90, "right" : 24, "top" : 24, "bottom" :
         72, }, "graphic" : slider_years, "tooltip" : tooltip, "xAxis" : x_axis,
-        "yAxis" : { "type" : "value", "scale" : true, "axisLabel" : theme::axis_label(),
+        "yAxis" : { "type" : "value", "scale" : true, "axisLabel" : y_labels,
         "splitLine" : { "lineStyle" : { "color" : theme::OUTLINE_VARIANT, }, }, },
         "dataZoom" : [{ "type" : "inside", "xAxisIndex" : 0, "start" : 0, "end" :
         100, }, { "type" : "slider", "xAxisIndex" : 0, "left" : 8, "right" : 8,
@@ -205,6 +239,7 @@ fn marker_series<'a>(
     border: &'static str,
     points: &[Price],
     markers: impl Iterator<Item = &'a AddressActivityPoint>,
+    private: bool,
 ) -> Value {
     let data: Vec<Value> = markers
         .filter_map(|marker| {
@@ -214,7 +249,7 @@ fn marker_series<'a>(
                 .close;
             Some(json!(
                 { "name" : marker_name(marker), "value" : [marker.time * 1000, price],
-                "tooltipText" : marker_tooltip(marker), }
+                "tooltipText" : marker_tooltip(marker, private), }
             ))
         })
         .collect();
@@ -239,7 +274,7 @@ fn marker_name(marker: &AddressActivityPoint) -> String {
 }
 /// Tooltip body of one marker. Exchange purchases name their BTC amount; both
 /// kinds carry their UTC timestamp.
-fn marker_tooltip(marker: &AddressActivityPoint) -> String {
+fn marker_tooltip(marker: &AddressActivityPoint, private: bool) -> String {
     let time = format_datetime(marker.time);
     match &marker.detail {
         AddressActivityDetail::OnChain {
@@ -257,10 +292,15 @@ fn marker_tooltip(marker: &AddressActivityPoint) -> String {
         AddressActivityDetail::ExchangePurchase {
             provider,
             amount_sats,
-        } => format!(
-            "{provider}\nExchange purchase\n{} · {time} UTC",
-            format_btc(*amount_sats)
-        ),
+        } => {
+            let amount = format_btc(*amount_sats);
+            let amount = if private {
+                mask_financial_text(&amount)
+            } else {
+                amount
+            };
+            format!("{provider}\nExchange purchase\n{amount} · {time} UTC")
+        }
     }
 }
 #[cfg(test)]
@@ -388,6 +428,36 @@ mod tests {
         assert!(series[2]["data"][0]["tooltipText"]
             .as_str()
             .is_some_and(|text| text.contains("0.0001 ₿")));
+    }
+    #[test]
+    fn privacy_mode_masks_axis_and_tooltip_values_without_changing_geometry() {
+        let points = [point(100, 1.5), point(200, 2.5)];
+        let markers = [
+            onchain(
+                140,
+                "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+                Some("Savings"),
+            ),
+            purchase(260, "Binance", 10_000),
+        ];
+        let public = build_option_with_privacy(&points, &markers, 100, 300, "USD", false);
+        let private = build_option_with_privacy(&points, &markers, 100, 300, "USD", true);
+        assert_eq!(private["tooltip"]["formatter"], "@private-activity-tooltip");
+        assert_eq!(private["tooltip"]["valueFormatter"], "@private-number");
+        assert_eq!(private["yAxis"]["axisLabel"]["formatter"], "@private-axis");
+        assert_eq!(public["series"][0]["data"], private["series"][0]["data"]);
+        assert_eq!(
+            public["series"][2]["data"][0]["value"],
+            private["series"][2]["data"][0]["value"]
+        );
+        assert_eq!(private["xAxis"]["axisLabel"]["formatter"], "{d} {MMM}");
+        let tooltip = private["series"][2]["data"][0]["tooltipText"]
+            .as_str()
+            .expect("tooltip"); // allow-unwrap: test setup.
+        assert!(tooltip.contains("Exchange purchase"));
+        assert!(tooltip.contains("•"));
+        assert!(tooltip.contains("UTC"));
+        assert!(!tooltip.contains("0.0001"));
     }
     #[test]
     fn colors_are_theme_tokens_the_host_resolves() {

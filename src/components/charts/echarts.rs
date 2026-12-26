@@ -182,7 +182,20 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
       const number = Number(raw);
       return Number.isFinite(number) ? number.toFixed(2) : String(raw);
     }},
+    "@private-number": (value) => {{
+      const raw = Array.isArray(value) ? value[value.length - 1] : value;
+      const number = Number(raw);
+      return maskFinancialText(
+        Number.isFinite(number) ? number.toFixed(2) : String(raw)
+      );
+    }},
   }};
+
+  // Privacy mode hides financial digits while preserving label width and
+  // punctuation. Canvas text cannot be blurred selectively, so the option
+  // builders select these private formatter markers instead.
+  const maskFinancialText = (value) =>
+    String(value).replace(/[0-9]/g, "•");
 
   // Tooltip formatters are declarative markers too: the chart component puts
   // preformatted plain text on each data item, and this host swaps the marker
@@ -203,6 +216,21 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
         ? String(params.value)
         : "";
     }},
+    "@private-flow-tooltip": (params) => {{
+      const data = params && params.data;
+      if (data && typeof data.tooltipText === "string") {{
+        return data.tooltipText;
+      }}
+      if (params && typeof params.name === "string") {{
+        return typeof params.value === "undefined"
+          ? params.name
+          : `${{params.name}}: ${{maskFinancialText(params.value)}}`;
+      }}
+      return params && typeof params.value !== "undefined"
+        ? maskFinancialText(params.value)
+        : "";
+    }},
+    "@private-axis": (value) => maskFinancialText(value),
     "@activity-tooltip": (params) => {{
       const list = Array.isArray(params) ? params : [params];
       return list
@@ -219,6 +247,25 @@ fn render_script(chart_id: &str, aria_label: &str, option: &str) -> String {
             ? number.toFixed(2)
             : String(raw);
           return `${{param.seriesName}}: ${{formatted}}`;
+        }})
+        .join("\\n");
+    }},
+    "@private-activity-tooltip": (params) => {{
+      const list = Array.isArray(params) ? params : [params];
+      return list
+        .map((param) => {{
+          const data = param && param.data;
+          if (data && typeof data.tooltipText === "string") {{
+            return data.tooltipText;
+          }}
+          const raw = Array.isArray(data)
+            ? data[data.length - 1]
+            : param && param.value;
+          const number = Number(raw);
+          const formatted = Number.isFinite(number)
+            ? number.toFixed(2)
+            : String(raw);
+          return `${{param.seriesName}}: ${{maskFinancialText(formatted)}}`;
         }})
         .join("\\n");
     }},
@@ -562,9 +609,19 @@ mod tests {
     fn render_script_resolves_declarative_value_formatters() {
         let script = render_script("echarts-7", "Price trend", "{}");
         assert!(script.contains(r#""@two-decimals": (value) => {"#));
+        assert!(script.contains(r#""@private-number": (value) => {"#));
         assert!(script.contains("number.toFixed(2)"));
         assert!(script.contains("const resolveValueFormatters = (node) => {"));
         assert!(script.contains(r#"key === "valueFormatter""#));
+    }
+    #[test]
+    fn render_script_masks_financial_chart_values_for_privacy_mode() {
+        let script = render_script("echarts-7", "Charts", "{}");
+        assert!(script.contains("const maskFinancialText = (value) =>"));
+        assert!(script.contains(r#"String(value).replace(/[0-9]/g, "•")"#));
+        assert!(script.contains(r#""@private-flow-tooltip": (params) =>"#));
+        assert!(script.contains(r#""@private-activity-tooltip": (params) =>"#));
+        assert!(script.contains(r#""@private-axis": (value) => maskFinancialText(value)"#));
     }
     #[test]
     fn render_script_reapplies_options_when_the_theme_changes() {

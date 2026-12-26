@@ -5,10 +5,11 @@ use crate::api::prices::{
 use crate::api::settings::save_default_fiat_currency_api;
 use crate::components::format::format_fiat;
 use crate::components::{
-    use_fiat_currency, use_interface_settings, use_table_page_size, use_table_selection,
-    use_table_state, use_toast, ConfirmDialog, DatePicker, EditPriceDialog, Icon, IconName, Modal,
-    PageHeader, PriceTrendChart, SortableHeader, SyncPricesDialog, TableMessageRow,
-    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, TableState, Toast,
+    use_fiat_currency, use_interface_settings, use_privacy_mode, use_table_page_size,
+    use_table_selection, use_table_state, use_toast, ConfirmDialog, DatePicker, EditPriceDialog,
+    Icon, IconName, Modal, PageHeader, PriceTrendChart, PrivateValue, SortableHeader,
+    SyncPricesDialog, TableMessageRow, TablePagination, TableSelection, TableSelectionCell,
+    TableSelectionHeader, TableState, Toast,
 };
 use crate::domain::civil_time::{end_of_day, format_datetime, start_of_day};
 use crate::domain::date_selection::{DateSelection, IsoDate};
@@ -98,6 +99,7 @@ enum ConversionState {
 #[component]
 pub fn HistoricalPrices() -> Element {
     let mut toast = use_toast();
+    let privacy = use_privacy_mode();
     let fiat = use_fiat_currency();
     let mut prepared = use_resource(move || {
         let symbol = fiat.code();
@@ -501,7 +503,11 @@ pub fn HistoricalPrices() -> Element {
                                                             }
                                                         }
                                                         td { "{format_datetime(close_time)}" }
-                                                        td { "{format_fiat(row.price.close, &row.price.symbol)}" }
+                                                        td {
+                                                            PrivateValue {
+                                                                text: format_fiat(row.price.close, &row.price.symbol),
+                                                            }
+                                                        }
                                                         td {
                                                             if row.other_symbols.is_empty() {
                                                                 "-"
@@ -556,13 +562,15 @@ pub fn HistoricalPrices() -> Element {
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | _ | edit_target.set(None),
                     on_saved: move |updated: Price| {
                         edit_target.set(None);
-                        toast
-                            .success(
-                                format!(
-                                    "Price updated to {}.",
-                                    format_fiat(updated.close, &updated.symbol),
-                                ),
-                            );
+                        let message = if privacy.enabled() {
+                            "Price updated.".to_string()
+                        } else {
+                            format!(
+                                "Price updated to {}.",
+                                format_fiat(updated.close, &updated.symbol),
+                            )
+                        };
+                        toast.success(message);
                         prices.restart();
                         series.restart();
                     },
@@ -970,7 +978,10 @@ fn conversion_tooltip(state: Option<ConversionState>) -> Element {
             rsx! {
                 for conversion in &list {
                     span { class: "md3-price-tooltip-row text-body-small",
-                        "{format_fiat(conversion.close, &conversion.symbol)}"
+                        PrivateValue {
+                            text: format_fiat(conversion.close, &conversion.symbol),
+                            revealable: false,
+                        }
                     }
                 }
             }
