@@ -7,6 +7,7 @@
 use super::open_database;
 #[cfg(feature = "server")]
 use crate::application::catalogs::CatalogService;
+use crate::domain::address::StoredAddress;
 #[cfg(feature = "server")]
 use crate::domain::catalog::CatalogKind;
 use crate::domain::catalog::{
@@ -38,6 +39,24 @@ pub async fn list_catalog_providers_api(
     CatalogService::connect(open_database()?)
         .with_progress(progress)
         .list_providers(parse_kind(&kind)?, &query)
+        .map_err(|error| ServerFnError::new(error.to_string()))
+}
+#[server]
+#[get("/api/settings/catalogs/:kind/providers/:id/addresses")]
+pub async fn list_catalog_provider_addresses_api(
+    kind: String,
+    id: i64,
+) -> Result<Vec<StoredAddress>, ServerFnError> {
+    remote_get!(
+        __api_activity,
+        "/api/settings/catalogs/{}/providers/{}/addresses",
+        [kind, id],
+        []
+    );
+    let progress = crate::request_activity::guard_reporter(&__api_activity);
+    CatalogService::connect(open_database()?)
+        .with_progress(progress)
+        .list_provider_addresses(parse_kind(&kind)?, id)
         .map_err(|error| ServerFnError::new(error.to_string()))
 }
 #[server]

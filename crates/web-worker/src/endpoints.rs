@@ -20,6 +20,7 @@ pub(crate) const ENDPOINTS: &[(&str, bool)] = &[
     ("catalogs.import", true),
     ("catalogs.import_preview", false),
     ("catalogs.list_categories", false),
+    ("catalogs.list_provider_addresses", false),
     ("catalogs.list_providers", false),
     ("catalogs.options", false),
     ("catalogs.providers_delete_preview", false),
