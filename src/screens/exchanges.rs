@@ -281,18 +281,18 @@ pub fn Exchanges() -> Element {
                 tbody {
                     match &state {
                         None => rsx! {
-                            TableMessageRow { colspan: 8, message: "Loading exchanges...".to_string() }
+                            TableMessageRow { colspan: 9, message: "Loading exchanges...".to_string() }
                         },
                         Some(Err(error)) => rsx! {
                             TableMessageRow {
-                                colspan: 8,
+                                colspan: 9,
                                 message: format!("Error loading exchanges: {error}"),
                                 retry: Some(EventHandler::new(move |_| list.restart())),
                             }
                         },
                         Some(Ok(data)) if data.page.items.is_empty() => rsx! {
                             TableMessageRow {
-                                colspan: 8,
+                                colspan: 9,
                                 message: "No exchange accounts with ledger rows yet. Use Import Data to import a CSV export.".to_string(),
                                 retry: Some(EventHandler::new(move |_| list.restart())),
                             }
