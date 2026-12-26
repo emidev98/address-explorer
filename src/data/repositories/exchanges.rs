@@ -1313,7 +1313,9 @@ pub fn load_on_chain_transaction(
     Ok(Some(transaction))
 }
 /// Update only the reconciliation state/link of one ledger row. Ledger
-/// amounts are untouched, so the provider balance does not change.
+/// amounts are untouched, so the provider balance does not change. A confirmed
+/// reuse marks the row as an intentional duplicate; ordinary links and clears
+/// preserve the row's existing duplicate flag.
 pub fn set_link(
     database: &Database,
     exchange_id: i64,
@@ -1321,6 +1323,7 @@ pub fn set_link(
     match_state: MatchState,
     matched_tx_id: Option<&str>,
     link: Option<&OnChainLink>,
+    mark_shareable: bool,
 ) -> Result<ExchangeTransaction, DatabaseError> {
     let now = civil_time::now_epoch_seconds();
     let mut connection = database.connection()?;
@@ -1329,7 +1332,9 @@ pub fn set_link(
         "UPDATE exchange_transactions SET
             match_state = ?3, matched_tx_id = ?4, on_chain_txid = ?5,
             on_chain_source = ?6, on_chain_linked_at = ?7,
-            on_chain_local_addresses = ?8, updated_at = ?9
+            on_chain_local_addresses = ?8, updated_at = ?9,
+            is_intentional_duplicate = CASE WHEN ?10 = 1
+                THEN 1 ELSE is_intentional_duplicate END
          WHERE id = ?1 AND exchange_id = ?2",
         params![
             id,
@@ -1342,6 +1347,7 @@ pub fn set_link(
             link.map(|link| serde_json::to_string(&link.local_addresses))
                 .transpose()?,
             now,
+            i64::from(mark_shareable),
         ],
     )?;
     if updated == 0 {
