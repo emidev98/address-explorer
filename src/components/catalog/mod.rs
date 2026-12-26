@@ -3,6 +3,7 @@
 mod categories;
 mod delete;
 mod import;
+mod provider_addresses;
 mod provider_dialog;
 use super::icon::{Icon, IconName};
 use super::Modal;
@@ -22,4 +23,5 @@ use crate::domain::catalog::{
 pub use categories::CatalogCategoriesDialog;
 pub use delete::{catalog_delete_summary_message, CatalogDeleteDialog, CatalogDeleteImpact};
 pub use import::CatalogImportDialog;
+pub use provider_addresses::ProviderAddressesSubrow;
 pub use provider_dialog::CatalogProviderDialog;
