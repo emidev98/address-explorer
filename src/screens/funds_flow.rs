@@ -7,7 +7,7 @@ use crate::components::format::{format_address, format_btc};
 use crate::components::{
     use_fiat_currency, use_latest_price, use_table_page_size, use_table_state, BalanceKpi,
     DatePicker, FlowFiatContext, FundsFlowChart, Kpi, Modal, MultiSelect, MultiSelectOption,
-    PageHeader, SortableHeader, TablePagination, TableState,
+    PageHeader, PrivateValue, ProtectedText, SortableHeader, TablePagination, TableState, TextPart,
 };
 use crate::domain::civil_time::{self, end_of_day, start_of_day};
 use crate::domain::date_selection::{DateSelection, IsoDate};
@@ -350,7 +350,8 @@ pub fn FundsFlow() -> Element {
                         h3 { class: "text-title-large text-on-surface", "Funds flow" }
                         if let Some(excluded_sats) = circular_excluded_sats {
                             p { class: "text-body-small text-on-surface-variant",
-                                "{format_btc(excluded_sats)} of circular value was removed from this summary"
+                                PrivateValue { text: format_btc(excluded_sats) }
+                                " of circular value was removed from this summary"
                             }
                         }
                     }
@@ -420,18 +421,29 @@ pub fn FundsFlow() -> Element {
                         {
                             quality_item(
                                 "Origins / destinations",
+                                vec![
+                                    TextPart::plain(
                                 format!(
                                     "{} / {}",
                                     overview.graph.kpis.origin_count,
                                     overview.graph.kpis.destination_count,
                                 ),
+                                    ),
+                                ],
                             )
                         }
-                        {quality_item("Fees", format_btc(overview.graph.kpis.fee_sats))}
+                        {
+                            quality_item(
+                                "Fees",
+                                vec![TextPart::private(format_btc(overview.graph.kpis.fee_sats))],
+                            )
+                        }
                         {
                             quality_item(
                                 "Incomplete addresses",
-                                overview.graph.kpis.incomplete_address_count.to_string(),
+                                vec![
+                                    TextPart::plain(overview.graph.kpis.incomplete_address_count.to_string()),
+                                ],
                             )
                         }
                     }
@@ -525,8 +537,12 @@ pub fn FundsFlow() -> Element {
                                                         span { "{row.target_label}" }
                                                     }
                                                 }
-                                                td { "{format_btc(row.value_sats)}" }
-                                                td { "{format_share(row.share)}" }
+                                                td {
+                                                    PrivateValue { text: format_btc(row.value_sats) }
+                                                }
+                                                td {
+                                                    PrivateValue { text: format_share(row.share) }
+                                                }
                                                 td { "{row.event_count}" }
                                                 td { "{row.first_time.map(civil_time::format_short_datetime).unwrap_or_else(|| \"-\".to_string())}" }
                                                 td { "{row.last_time.map(civil_time::format_short_datetime).unwrap_or_else(|| \"-\".to_string())}" }
@@ -634,6 +650,7 @@ fn exchange_select_options(options: &[FlowFilterOption]) -> Vec<MultiSelectOptio
                 option.account_count,
                 if option.account_count == 1 { "" } else { "s" },
             )),
+            description_parts: Vec::new(),
             group: "Exchanges".to_string(),
             color: option.brand_color.clone(),
             count: Some(option.account_count),
@@ -657,6 +674,11 @@ fn address_select_options(options: &[FlowAddressOption]) -> Vec<MultiSelectOptio
                         .map(|name| format!("Wallet · {name}"))
                 })
                 .unwrap_or_else(|| "Unclassified".to_string());
+            let tx_plural = if option.confirmed_tx_count == 1 {
+                ""
+            } else {
+                "s"
+            };
             MultiSelectOption {
                 id: option.address.clone(),
                 label: option
@@ -668,12 +690,16 @@ fn address_select_options(options: &[FlowAddressOption]) -> Vec<MultiSelectOptio
                     option.address,
                     format_btc(option.balance_sats),
                     option.confirmed_tx_count,
-                    if option.confirmed_tx_count == 1 {
-                        ""
-                    } else {
-                        "s"
-                    },
+                    tx_plural,
                 )),
+                description_parts: vec![
+                    TextPart::plain(format!("{} · ", option.address)),
+                    TextPart::private(format_btc(option.balance_sats)),
+                    TextPart::plain(format!(
+                        " · {} tx{} · {owner}",
+                        option.confirmed_tx_count, tx_plural,
+                    )),
+                ],
                 group: "Addresses".to_string(),
                 color: option
                     .exchange_color
@@ -741,7 +767,12 @@ fn FlowEvidenceDialog(
             class: "md3-flow-evidence-dialog".to_string(),
             on_close: move |_| on_close.call(()),
             p { class: "text-body-small text-on-surface-variant",
-                "{link.source_label} → {link.target_label} · {format_btc(link.value_sats)}"
+                ProtectedText {
+                    parts: vec![
+                        TextPart::plain(format!("{} → {} · ", link.source_label, link.target_label)),
+                        TextPart::private(format_btc(link.value_sats)),
+                    ],
+                }
             }
             match state {
                 None => rsx! {
@@ -783,7 +814,9 @@ fn FlowEvidenceDialog(
                                         td {
                                             "{row.timestamp.map(civil_time::format_short_datetime).unwrap_or_else(|| \"-\".to_string())}"
                                         }
-                                        td { "{format_btc(row.value_sats)}" }
+                                        td {
+                                            PrivateValue { text: format_btc(row.value_sats) }
+                                        }
                                         td { "{row.txid.as_deref().unwrap_or(\"-\")}" }
                                         td { "{row.description}" }
                                     }
@@ -821,11 +854,13 @@ fn warning_title(kind: FlowWarningKind) -> &'static str {
         FlowWarningKind::LargeGraph => "Large transaction graph",
     }
 }
-fn quality_item(label: &str, value: String) -> Element {
+fn quality_item(label: &str, value: Vec<TextPart>) -> Element {
     rsx! {
         div { class: "md3-flow-quality-item",
             span { class: "text-body-medium text-on-surface-variant", "{label}" }
-            strong { class: "text-title-small text-on-surface", "{value}" }
+            strong { class: "text-title-small text-on-surface",
+                ProtectedText { parts: value }
+            }
         }
     }
 }

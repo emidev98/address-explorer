@@ -92,6 +92,7 @@ pub fn ExchangeLinkDialog(
         });
     };
     let candidate_list = candidates();
+    let privacy_mode = use_privacy_mode();
     let current_txid_for_table = current_txid.clone();
     rsx! {
         Modal {
@@ -102,7 +103,15 @@ pub fn ExchangeLinkDialog(
                 div {
                     span { class: "text-body-small text-on-surface-variant", "Exchange row" }
                     strong {
-                        "{transaction.tx_type.as_str()} · {format_btc(transaction.amount_sats)} · {civil_time::format_datetime(transaction.timestamp)}"
+                        ProtectedText {
+                            parts: vec![
+                                TextPart::plain(format!("{} · ", transaction.tx_type.as_str())),
+                                TextPart::private(format_btc(transaction.amount_sats)),
+                                TextPart::plain(
+                                    format!(" · {}", civil_time::format_datetime(transaction.timestamp)),
+                                ),
+                            ],
+                        }
                     }
                 }
                 div {
@@ -219,7 +228,10 @@ pub fn ExchangeLinkDialog(
                                                                 span { class: "md3-exchange-chip", "{label}" }
                                                             }
                                                             if let Some(deviation) = candidate.price_deviation {
-                                                                span { class: "md3-exchange-chip", "Price ±{deviation * 100.0:.0}%" }
+                                                                span { class: "md3-exchange-chip",
+                                                                    "Price "
+                                                                    PrivateValue { text: format!("±{}%", deviation * 100.0) }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -227,10 +239,18 @@ pub fn ExchangeLinkDialog(
                                                     td { "{civil_time::format_datetime(candidate.block_time)}" }
                                                     td {
                                                         div { class: "md3-exchange-candidate-balance",
-                                                            strong { "{format_btc(candidate.known_movement_sats)}" }
-                                                            span { "Fee {format_btc(candidate.fee_sats)}" }
+                                                            strong {
+                                                                PrivateValue { text: format_btc(candidate.known_movement_sats) }
+                                                            }
+                                                            span {
+                                                                "Fee "
+                                                                PrivateValue { text: format_btc(candidate.fee_sats) }
+                                                            }
                                                             if let Some(delta) = candidate.amount_delta_sats {
-                                                                span { "Delta {delta} sats" }
+                                                                span {
+                                                                    "Delta "
+                                                                    PrivateValue { text: format!("{delta} sats") }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -265,10 +285,11 @@ pub fn ExchangeLinkDialog(
             ConfirmDialog {
                 title: "Reuse on-chain transaction"
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         .to_string(),
-                message: format!(
+                message: if privacy_mode.enabled() { "This on-chain transaction is already linked to another exchange row. Link this row to the same transaction too?"
+                    .to_string() } else { format!(
                     "This on-chain transaction is already linked to another exchange row: {}. Link this row to the same transaction too?",
                     duplicate_summary(&info),
-                ),
+                ) },
                 confirm_text: "Link anyway".to_string(),
                 cancel_text: "Cancel".to_string(),
                 on_cancel: move |_| duplicate.set(None),

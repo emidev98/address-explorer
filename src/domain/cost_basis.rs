@@ -175,27 +175,6 @@ pub fn summarize_buckets(
         warnings,
     }
 }
-/// User-facing copy of one cost-basis warning.
-pub fn warning_message(warning: &CostBasisWarning) -> String {
-    match warning {
-        CostBasisWarning::RateLimited { count } => format!(
-            "{count} addresses stopped on the mempool rate limit; their cost basis may be incomplete."
-        ),
-        CostBasisWarning::ApproximateLink { count } => {
-            format!("{count} linked withdrawals use an approximate amount/date match.")
-        }
-        CostBasisWarning::MissingPrice { sats } => {
-            format!("{sats} sats have no stored acquisition price and add to the gain at zero basis.")
-        }
-        CostBasisWarning::BalanceMismatch { sats } => {
-            format!("{sats} sats in the stored balance have no matching transaction history.")
-        }
-    }
-}
-/// User-facing copy of every warning, in response order.
-pub fn warning_messages(warnings: &[CostBasisWarning]) -> Vec<String> {
-    warnings.iter().map(warning_message).collect()
-}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,25 +276,6 @@ mod tests {
         assert_eq!(summary.cost_basis, 0.0);
         assert_eq!(summary.coverage_percent, None);
         assert!(summary.warnings.is_empty());
-    }
-    #[test]
-    fn warning_copy_matches_the_visible_sentences() {
-        assert_eq!(
-            warning_message(&CostBasisWarning::RateLimited { count: 2 }),
-            "2 addresses stopped on the mempool rate limit; their cost basis may be incomplete."
-        );
-        assert_eq!(
-            warning_message(&CostBasisWarning::ApproximateLink { count: 1 }),
-            "1 linked withdrawals use an approximate amount/date match."
-        );
-        assert_eq!(
-            warning_message(&CostBasisWarning::MissingPrice { sats: 1_000 }),
-            "1000 sats have no stored acquisition price and add to the gain at zero basis."
-        );
-        assert_eq!(
-            warning_message(&CostBasisWarning::BalanceMismatch { sats: 5 }),
-            "5 sats in the stored balance have no matching transaction history."
-        );
     }
     #[test]
     fn multiple_buckets_sum_without_double_counting() {

@@ -327,11 +327,13 @@ pub fn ImportDataDialog(
                                     tr {
                                         td { "{civil_time::format_datetime(row.timestamp)}" }
                                         td { "{row.tx_type.as_str()}" }
-                                        td { "{format_btc(row.amount_sats)}" }
+                                        td {
+                                            PrivateValue { text: format_btc(row.amount_sats) }
+                                        }
                                         td { "{row.currency}" }
                                         td {
                                             if let Some(amount) = row.converted_fiat_amount {
-                                                "{format_fiat(amount, row.converted_fiat_currency.as_deref().unwrap_or(\"\"))}"
+                                                PrivateValue { text: format_fiat(amount, row.converted_fiat_currency.as_deref().unwrap_or("")) }
                                             } else {
                                                 "—"
                                             }

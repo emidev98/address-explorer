@@ -9,9 +9,9 @@ use crate::components::format::{format_btc, format_fiat, format_tx_hash};
 use crate::components::{
     import_data_summary_message, use_fiat_currency, use_interface_settings, use_table_page_size,
     use_table_selection, use_table_state, use_toast, ConfirmDialog, ExchangeInspector,
-    ExchangeKpiGrid, ExchangeLinkDialog, Icon, IconName, ImportDataDialog, SortableHeader,
-    TableMessageRow, TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader,
-    Toast,
+    ExchangeKpiGrid, ExchangeLinkDialog, Icon, IconName, ImportDataDialog, PrivateValue,
+    SortableHeader, TableMessageRow, TablePagination, TableSelection, TableSelectionCell,
+    TableSelectionHeader, Toast,
 };
 use crate::domain::civil_time;
 use crate::domain::exchange::csv::is_bitcoin_currency;
@@ -347,6 +347,7 @@ pub fn ExchangeAccountDetail(
                                         row.fee_currency.as_deref(),
                                         row.converted_fee_amount.zip(row.converted_fee_currency.as_deref()),
                                     );
+                                    let fee_sensitive = row.fee.is_some();
                                     rsx! {
                                         tr {
                                             class: if inspector_selected && row_selected { "md3-exchange-selected-row md3-table-row-selected" } else if inspector_selected { "md3-exchange-selected-row" } else if row_selected { "md3-table-row-selected" } else { "" },
@@ -444,17 +445,25 @@ pub fn ExchangeAccountDetail(
                                             }
                                             td {
                                                 span { class: if row.amount_sats < 0 { "md3-exchange-amount-negative" } else { "md3-exchange-amount-positive" },
-                                                    "{format_btc(row.amount_sats)}"
+                                                    PrivateValue { text: format_btc(row.amount_sats) }
                                                 }
                                             }
                                             td {
                                                 if let Some(amount) = row.converted_fiat_amount {
-                                                    "{format_fiat(amount, row.converted_fiat_currency.as_deref().unwrap_or(table_currency.as_str()))}"
+                                                    PrivateValue {
+                                                        text: format_fiat(amount, row.converted_fiat_currency.as_deref().unwrap_or(table_currency.as_str())),
+                                                    }
                                                 } else {
                                                     "-"
                                                 }
                                             }
-                                            td { "{fee}" }
+                                            td {
+                                                if fee_sensitive {
+                                                    PrivateValue { text: fee }
+                                                } else {
+                                                    "{fee}"
+                                                }
+                                            }
                                             td { "{on_chain.as_deref().map(format_tx_hash).unwrap_or_else(|| \"-\".to_string())}" }
                                             td { "{row.tx_hash.as_deref().map(format_tx_hash).unwrap_or_else(|| \"-\".to_string())}" }
                                             td { "{row.description.as_deref().unwrap_or(\"-\")}" }

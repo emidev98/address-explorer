@@ -3,9 +3,10 @@
 //! The screen supplies the domain graph; this component owns every ECharts
 //! presentation detail, including node colors, labels, tooltips, layout and
 //! the taller responsive container. It never fetches or persists data.
+use super::super::privacy::use_privacy_mode;
 use super::echarts::EChartsHost;
 use super::theme;
-use crate::components::format::{format_btc, format_fiat};
+use crate::components::format::{format_btc, format_fiat, mask_financial_text};
 use crate::domain::civil_time::format_datetime;
 use crate::domain::flow::{
     FlowGraph, FlowLink, FlowLinkKind, FlowNode, FlowNodeKind, FlowOwnerKind,
@@ -33,7 +34,8 @@ pub fn FundsFlowChart(
     #[props(default)] fiat: Option<FlowFiatContext>,
     #[props(default = String::new())] aria_label: String,
 ) -> Element {
-    let option = build_option(&graph, fiat.as_ref()).to_string();
+    let private = use_privacy_mode().enabled();
+    let option = build_option_with_privacy(&graph, fiat.as_ref(), private).to_string();
     let aria_label = if aria_label.is_empty() {
         format!(
             "Funds flow Sankey with {} nodes, {} links and {} transactions.",
@@ -47,22 +49,35 @@ pub fn FundsFlowChart(
         EChartsHost { option, aria_label, height: Some(height) }
     }
 }
-/// Build the complete ECharts option. Pure so it can be unit-tested without a
-/// browser or a Dioxus runtime.
+/// Build the complete ECharts option with privacy off.
+#[cfg(test)]
 fn build_option(graph: &FlowGraph, fiat: Option<&FlowFiatContext>) -> Value {
+    build_option_with_privacy(graph, fiat, false)
+}
+/// Build the complete ECharts option. Privacy mode masks financial labels and
+/// tooltip values while link/node values keep driving the Sankey geometry.
+fn build_option_with_privacy(
+    graph: &FlowGraph,
+    fiat: Option<&FlowFiatContext>,
+    private: bool,
+) -> Value {
     let nodes = graph
         .nodes
         .iter()
-        .map(|node| node_data(node, fiat))
+        .map(|node| node_data(node, fiat, private))
         .collect::<Vec<_>>();
     let links = graph
         .links
         .iter()
-        .map(|link| link_data(link, graph, fiat))
+        .map(|link| link_data(link, graph, fiat, private))
         .collect::<Vec<_>>();
     let mut tooltip = theme::tooltip("item");
     tooltip["renderMode"] = json!("richText");
-    tooltip["formatter"] = json!("@flow-tooltip");
+    tooltip["formatter"] = json!(if private {
+        "@private-flow-tooltip"
+    } else {
+        "@flow-tooltip"
+    });
     tooltip["confine"] = json!(true);
     json!(
         { "animation" : false, "aria" : { "enabled" : true, }, "textStyle" :
@@ -76,10 +91,14 @@ fn build_option(graph: &FlowGraph, fiat: Option<&FlowFiatContext>) -> Value {
         180, "overflow" : "truncate", }, "data" : nodes, "links" : links, }], }
     )
 }
-fn node_data(node: &FlowNode, fiat: Option<&FlowFiatContext>) -> Value {
+fn node_data(node: &FlowNode, fiat: Option<&FlowFiatContext>, private: bool) -> Value {
     let (fill, label_color) = node_colors(node);
     let display_value = node.in_sats.max(node.out_sats);
-    let label_text = format!("{}\n{}", node.label, format_btc(display_value));
+    let label_text = format!(
+        "{}\n{}",
+        node.label,
+        masked(format_btc(display_value), private),
+    );
     let show_label = node.kind != FlowNodeKind::Transaction;
     let label_position = if node.out_sats == 0 { "left" } else { "right" };
     let border_color = node
@@ -103,10 +122,15 @@ fn node_data(node: &FlowNode, fiat: Option<&FlowFiatContext>) -> Value {
         show_label, "formatter" : label_text, "position" : label_position, "color" :
         label_color, "fontFamily" : theme::FONT_FAMILY, "fontSize" : 11, "lineHeight" :
         16, "width" : 180, "overflow" : "truncate", }, "tooltipText" : node_tooltip(node,
-        fiat), }
+        fiat, private), }
     )
 }
-fn link_data(link: &FlowLink, graph: &FlowGraph, fiat: Option<&FlowFiatContext>) -> Value {
+fn link_data(
+    link: &FlowLink,
+    graph: &FlowGraph,
+    fiat: Option<&FlowFiatContext>,
+    private: bool,
+) -> Value {
     let source = graph
         .nodes
         .iter()
@@ -121,8 +145,15 @@ fn link_data(link: &FlowLink, graph: &FlowGraph, fiat: Option<&FlowFiatContext>)
         .unwrap_or(link.target.as_str());
     json!(
         { "source" : link.source, "target" : link.target, "value" : link.value_sats,
-        "tooltipText" : link_tooltip(link, source, target, fiat), }
+        "tooltipText" : link_tooltip(link, source, target, fiat, private), }
     )
+}
+fn masked(text: String, private: bool) -> String {
+    if private {
+        mask_financial_text(&text)
+    } else {
+        text
+    }
 }
 fn node_colors(node: &FlowNode) -> (&'static str, &'static str) {
     match node.kind {
@@ -137,7 +168,7 @@ fn node_colors(node: &FlowNode) -> (&'static str, &'static str) {
         FlowNodeKind::Unlinked => (theme::ERROR_CONTAINER, theme::ON_ERROR_CONTAINER),
     }
 }
-fn node_tooltip(node: &FlowNode, fiat: Option<&FlowFiatContext>) -> String {
+fn node_tooltip(node: &FlowNode, fiat: Option<&FlowFiatContext>, private: bool) -> String {
     let mut lines = vec![node.label.clone()];
     if node.kind == FlowNodeKind::Transaction {
         lines.push("On-chain transaction".to_string());
@@ -157,21 +188,24 @@ fn node_tooltip(node: &FlowNode, fiat: Option<&FlowFiatContext>) -> String {
     if node.kind == FlowNodeKind::Transaction {
         lines.push(format!(
             "Inputs {} · Outputs {}",
-            format_btc(node.in_sats),
-            format_btc(node.out_sats),
+            masked(format_btc(node.in_sats), private),
+            masked(format_btc(node.out_sats), private),
         ));
     } else {
         lines.push(format!(
             "In {} · Out {}",
-            format_btc(node.in_sats),
-            format_btc(node.out_sats),
+            masked(format_btc(node.in_sats), private),
+            masked(format_btc(node.out_sats), private),
         ));
         if node.residual_sats() > 0 {
-            lines.push(format!("Remaining {}", format_btc(node.residual_sats())));
+            lines.push(format!(
+                "Remaining {}",
+                masked(format_btc(node.residual_sats()), private),
+            ));
         }
     }
     if let Some(balance) = node.balance_sats {
-        lines.push(format!("Balance {}", format_btc(balance)));
+        lines.push(format!("Balance {}", masked(format_btc(balance), private),));
     }
     if let Some(first) = node.first_time {
         lines.push(format!("First activity {}", format_datetime(first)));
@@ -194,7 +228,10 @@ fn node_tooltip(node: &FlowNode, fiat: Option<&FlowFiatContext>) -> String {
     if let Some(fiat) = fiat {
         let value = node.in_sats.max(node.out_sats);
         if value > 0 {
-            lines.push(format!("Current value: {}", fiat.format(value)));
+            lines.push(format!(
+                "Current value: {}",
+                masked(fiat.format(value), private),
+            ));
         }
     }
     lines.join("\n")
@@ -204,11 +241,15 @@ fn link_tooltip(
     source: &str,
     target: &str,
     fiat: Option<&FlowFiatContext>,
+    private: bool,
 ) -> String {
     let mut lines = vec![format!("{source} → {target}")];
-    lines.push(format_btc(link.value_sats));
+    lines.push(masked(format_btc(link.value_sats), private));
     if let Some(fiat) = fiat {
-        lines.push(format!("Current value: {}", fiat.format(link.value_sats)));
+        lines.push(format!(
+            "Current value: {}",
+            masked(fiat.format(link.value_sats), private),
+        ));
     }
     lines.push(format!(
         "{} event{}",
@@ -347,6 +388,34 @@ mod tests {
             .unwrap();
         assert!(text.contains("0.0000005"));
         assert!(text.contains("EUR"));
+    }
+    #[test]
+    fn privacy_mode_masks_labels_and_tooltips_without_changing_geometry() {
+        let fiat = FlowFiatContext {
+            symbol: "EUR".to_string(),
+            btc_price: 60_000.0,
+        };
+        let public = build_option_with_privacy(&graph(), Some(&fiat), false);
+        let private = build_option_with_privacy(&graph(), Some(&fiat), true);
+        assert_eq!(private["tooltip"]["formatter"], "@private-flow-tooltip");
+        assert_eq!(
+            public["series"][0]["links"][0]["value"],
+            private["series"][0]["links"][0]["value"]
+        );
+        let label = private["series"][0]["data"][0]["label"]["formatter"]
+            .as_str()
+            .expect("label"); // allow-unwrap: test setup.
+        let first_line = label.lines().next().expect("node name"); // allow-unwrap: test setup.
+        assert_eq!(first_line, "source");
+        assert!(label.lines().nth(1).is_some_and(|line| line.contains('•')));
+        let tooltip = private["series"][0]["links"][0]["tooltipText"]
+            .as_str()
+            .expect("tooltip"); // allow-unwrap: test setup.
+        assert!(tooltip.contains("source → tx"));
+        assert!(tooltip.contains("•"));
+        assert!(tooltip.contains("EUR"));
+        assert!(!tooltip.contains("0.0000005"));
+        assert!(!tooltip.contains("0.03"));
     }
     #[test]
     fn labels_use_the_theme_ui_font() {

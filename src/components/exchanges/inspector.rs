@@ -189,14 +189,16 @@ pub fn ExchangeInspector(
                 div { class: "md3-exchange-inspector-state",
                     span { class: "text-body-small text-on-surface-variant", "Converted value" }
                     span { class: "text-body-medium text-on-surface",
-                        "{format_fiat(amount, currency.as_deref().unwrap_or(default_currency.code().as_str()))}"
+                        PrivateValue { text: format_fiat(amount, currency.as_deref().unwrap_or(default_currency.code().as_str())) }
                     }
                 }
             }
             if let Some((amount, currency)) = converted_fee.clone() {
                 div { class: "md3-exchange-inspector-state",
                     span { class: "text-body-small text-on-surface-variant", "Converted fee" }
-                    span { class: "text-body-medium text-on-surface", "{format_fiat(amount, &currency)}" }
+                    span { class: "text-body-medium text-on-surface",
+                        PrivateValue { text: format_fiat(amount, &currency) }
+                    }
                 }
             }
             div { class: "md3-exchange-inspector-form",
@@ -291,7 +293,7 @@ pub fn ExchangeInspector(
                             "Converted automatically"
                         }
                         strong { class: "text-body-medium",
-                            "{format_fiat(amount, currency.as_deref().unwrap_or(\"\"))}"
+                            PrivateValue { text: format_fiat(amount, currency.as_deref().unwrap_or("")) }
                         }
                     }
                 }
@@ -376,7 +378,12 @@ pub fn ExchangeInspector(
                 if editing && !raw_data.is_empty() {
                     details { class: "md3-exchange-raw-data",
                         summary { class: "text-body-small text-on-surface-variant", "Imported raw data" }
-                        pre { "{raw_data}" }
+                        pre {
+                            PrivateValue {
+                                text: raw_data.clone(),
+                                class: "md3-private-raw",
+                            }
+                        }
                     }
                 }
             }

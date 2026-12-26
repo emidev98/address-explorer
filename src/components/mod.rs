@@ -24,6 +24,7 @@ mod modal;
 mod multi_select;
 pub(crate) mod option_groups;
 mod page_header;
+mod privacy;
 mod provider_badge;
 mod security_settings;
 mod sync_prices_dialog;
@@ -65,6 +66,9 @@ pub use latest_price::use_latest_price;
 pub use modal::Modal;
 pub use multi_select::{MultiSelect, MultiSelectOption};
 pub use page_header::PageHeader;
+pub use privacy::{
+    persist_privacy_mode, use_privacy_mode, PrivacyMode, PrivateValue, ProtectedText, TextPart,
+};
 pub use provider_badge::{BadgeSize, ProviderBadge};
 pub use security_settings::SecuritySettingsSection;
 pub use sync_prices_dialog::SyncPricesDialog;

@@ -1,6 +1,6 @@
 use crate::api::prices::update_price_api;
 use crate::components::format::format_fiat;
-use crate::components::{use_toast, Modal};
+use crate::components::{use_toast, Modal, PrivateValue};
 use crate::domain::civil_time::format_datetime;
 use crate::domain::price::Price;
 use dioxus::prelude::*;
@@ -55,7 +55,9 @@ pub fn EditPriceDialog(
                                                                                                                                                                                                                                                                                                                                                                                                                                                         .to_string(),
             on_close: move |_| on_close.call(()),
             p { class: "text-body-medium text-on-surface-variant",
-                "Update the {price.symbol} close of {format_datetime(price.close_time)} (UTC), currently {format_fiat(price.close, &price.symbol)}."
+                "Update the {price.symbol} close of {format_datetime(price.close_time)} (UTC), currently "
+                PrivateValue { text: format_fiat(price.close, &price.symbol) }
+                "."
             }
             label {
                 class: "text-body-medium text-on-surface-variant",

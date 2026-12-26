@@ -2,8 +2,8 @@ use crate::api::encryption::lock_encryption_api;
 use crate::api::settings::save_side_nav_collapsed_api;
 use crate::app::Route;
 use crate::components::{
-    use_encryption, use_interface_settings, use_toast, EncryptionContext, Icon, IconName,
-    InterfaceSettingsContext, Toast,
+    persist_privacy_mode, use_encryption, use_interface_settings, use_privacy_mode, use_toast,
+    EncryptionContext, Icon, IconName, InterfaceSettingsContext, Toast,
 };
 use crate::navigation::Destination;
 use crate::request_activity::{self, ProgressMode, RequestPhase, RequestSnapshot};
@@ -325,6 +325,7 @@ fn RequestLoader() -> Element {
 pub fn AppShell() -> Element {
     let current = use_route::<Route>();
     let interface_settings = use_interface_settings();
+    let privacy = use_privacy_mode();
     let encryption = use_encryption();
     let navigation_position = interface_settings.get().navigation_position;
     let side_nav_collapsed = interface_settings.get().side_nav_collapsed;
@@ -376,6 +377,29 @@ pub fn AppShell() -> Element {
             {nav_icon(IconName::Settings)}
         }
     };
+    let privacy_action = rsx! {
+        button {
+            id: "md3-side-nav-privacy",
+            r#type: "button",
+            class: if privacy.enabled() { "md3-side-nav-footer-action active" } else { "md3-side-nav-footer-action" },
+            aria_label: if privacy.enabled() { "Turn privacy mode off" } else { "Turn privacy mode on" },
+            aria_pressed: privacy.enabled().to_string(),
+            "data-tooltip": if privacy.enabled() { "Privacy mode on" } else { "Privacy mode off" },
+            onclick: move |_| {
+                compact_settings_menu_open.set(false);
+                persist_privacy_mode(privacy, toast, !privacy.enabled());
+            },
+            {
+                nav_icon(
+                    if privacy.enabled() {
+                        IconName::VisibilityOff
+                    } else {
+                        IconName::Visibility
+                    },
+                )
+            }
+        }
+    };
     let compress_action = rsx! {
         button {
             id: "md3-side-nav-compress",
@@ -423,11 +447,13 @@ pub fn AppShell() -> Element {
     };
     let footer_actions: Vec<Element> = if side_nav_collapsed {
         std::iter::once(settings_action)
+            .chain(std::iter::once(privacy_action))
             .chain(std::iter::once(lock_action))
             .chain(std::iter::once(compress_action))
             .collect()
     } else {
         std::iter::once(compress_action)
+            .chain(std::iter::once(privacy_action))
             .chain(std::iter::once(lock_action))
             .chain(std::iter::once(settings_action))
             .collect()
@@ -458,6 +484,21 @@ pub fn AppShell() -> Element {
                     }
                 }
                 span { class: "md3-top-app-bar-title", "{title}" }
+                button {
+                    id: "md3-privacy-toggle",
+                    r#type: "button",
+                    class: "md3-nav-menu-button",
+                    aria_label: if privacy.enabled() { "Turn privacy mode off" } else { "Turn privacy mode on" },
+                    aria_pressed: privacy.enabled().to_string(),
+                    title: if privacy.enabled() { "Privacy mode on" } else { "Privacy mode off" },
+                    onclick: move |_| {
+                        persist_privacy_mode(privacy, toast, !privacy.enabled());
+                    },
+                    Icon {
+                        name: if privacy.enabled() { IconName::VisibilityOff } else { IconName::Visibility },
+                        size: 24,
+                    }
+                }
                 nav { class: "md3-top-app-bar-nav", aria_label: "Primary",
                     for destination in Destination::PRIMARY {
                         {

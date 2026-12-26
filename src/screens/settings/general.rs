@@ -1,7 +1,8 @@
 use crate::api::settings::{save_navigation_position_api, save_theme_api};
 use crate::components::{
-    use_interface_settings, use_toast, BackendSettingsSection, DataSettingsSection,
-    EncryptionSettings, InterfaceSettingsContext, PageHeader, SecuritySettingsSection, Toast,
+    persist_privacy_mode, use_interface_settings, use_privacy_mode, use_toast,
+    BackendSettingsSection, Checkbox, DataSettingsSection, EncryptionSettings,
+    InterfaceSettingsContext, PageHeader, SecuritySettingsSection, Toast,
 };
 use crate::domain::interface_settings::NavigationPosition;
 use crate::domain::theme::{ThemeMode, ThemePalette, ThemePreference};
@@ -13,6 +14,7 @@ pub fn SettingsGeneral() -> Element {
     let theme = use_context::<Signal<ThemePreference>>();
     let saving = use_signal(|| false);
     let interface_settings = use_interface_settings();
+    let privacy = use_privacy_mode();
     let navigation_saving = use_signal(|| false);
     rsx! {
         PageHeader { title: "Settings".to_string() }
@@ -89,6 +91,25 @@ pub fn SettingsGeneral() -> Element {
                                     },
                                     "{position.label()}"
                                 }
+                            }
+                        }
+                    }
+                    div {
+                        div {
+                            h3 { class: "text-title-medium leading-title-medium text-on-surface",
+                                "Privacy"
+                            }
+                            p { class: "text-body-medium text-on-surface-variant",
+                                "Blur monetary values and money-derived percentages on this device. Activate a blurred value to reveal it. Counts, dates, and editable inputs stay visible."
+                            }
+                        }
+                        div {
+                            Checkbox {
+                                checked: privacy.enabled(),
+                                label: Some("Privacy mode".to_string()),
+                                on_change: move |enabled| {
+                                    persist_privacy_mode(privacy, toast, enabled);
+                                },
                             }
                         }
                     }

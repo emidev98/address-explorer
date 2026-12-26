@@ -10,9 +10,9 @@ use crate::components::{
     use_interface_settings, use_latest_price, use_table_page_size, use_table_selection,
     use_table_state, use_toast, write_clipboard_text, AddressEditData, BadgeSize, BalanceKpi,
     ConfirmDialog, HoldingSlice, HoldingsDistributionChart, Icon, IconName, ImportAddressDialog,
-    ImportAddressDialogMode, Kpi, PageHeader, PriceTrendChart, ProviderBadge, SortableHeader,
-    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, Toast, ToastKind,
-    UnrealizedKpi,
+    ImportAddressDialogMode, Kpi, PageHeader, PriceTrendChart, PrivateValue, ProviderBadge,
+    SortableHeader, TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader,
+    TextPart, Toast, ToastKind, UnrealizedKpi,
 };
 use crate::domain::address::{
     AddressActivityDetail, AddressBulkTarget, AddressImportResult, AddressOverview,
@@ -21,7 +21,7 @@ use crate::domain::address::{
 use crate::domain::civil_time::{
     format_datetime, format_day_month_datetime, now_epoch_seconds, start_of_day,
 };
-use crate::domain::cost_basis::{warning_messages, AddressCostBasis, AddressCostBasisQuery};
+use crate::domain::cost_basis::{AddressCostBasis, AddressCostBasisQuery, CostBasisWarning};
 use crate::domain::interface_settings::{AddressesChartView, InterfaceSettings};
 use crate::domain::price::{sats_to_fiat, Price, PriceSeries, SyncGranularity};
 use crate::domain::table::{SortDirection, TableId};
@@ -81,6 +81,28 @@ fn balance_price_tooltip(
     currency: &str,
 ) -> Option<String> {
     latest_price.map(|price| format_fiat(sats_to_fiat(spendable_balance_sats, price), currency))
+}
+/// Split a cost-basis warning so only satoshi amounts are private while counts
+/// and explanatory copy stay readable.
+fn cost_basis_warning_parts(warning: &CostBasisWarning) -> Vec<TextPart> {
+    match warning {
+        CostBasisWarning::RateLimited { count } => vec![TextPart::plain(format!(
+            "{count} addresses stopped on the mempool rate limit; their cost basis may be incomplete."
+        ))],
+        CostBasisWarning::ApproximateLink { count } => vec![TextPart::plain(format!(
+            "{count} linked withdrawals use an approximate amount/date match."
+        ))],
+        CostBasisWarning::MissingPrice { sats } => vec![
+            TextPart::private(format!("{sats} sats")),
+            TextPart::plain(
+                " have no stored acquisition price and add to the gain at zero basis.",
+            ),
+        ],
+        CostBasisWarning::BalanceMismatch { sats } => vec![
+            TextPart::private(format!("{sats} sats")),
+            TextPart::plain(" in the stored balance have no matching transaction history."),
+        ],
+    }
 }
 /// Addresses screen: KPIs, the holdings distribution treemap, and the
 /// addresses table, replicating the UTXO Utils Addresses page on this
@@ -168,8 +190,12 @@ pub fn Addresses() -> Element {
     let latest_price = latest_price_resource().flatten();
     let latest_value = latest_price.as_ref().map(|price| price.close);
     let latest_price_time = latest_price.as_ref().map(|price| price.close_time);
-    let cost_basis_warnings = match cost_basis() {
-        Some(Ok(data)) => warning_messages(&data.warnings),
+    let cost_basis_warning_parts = match cost_basis() {
+        Some(Ok(data)) => data
+            .warnings
+            .iter()
+            .map(cost_basis_warning_parts)
+            .collect::<Vec<_>>(),
         _ => Vec::new(),
     };
     let stale_price = latest_price_ready
@@ -590,16 +616,21 @@ pub fn Addresses() -> Element {
                                                             class: "md3-price-info",
                                                             tabindex: "0",
                                                             aria_describedby: "{tooltip_id}",
-                                                            span { "{balance}" }
+                                                            span {
+                                                                PrivateValue { text: balance.clone() }
+                                                            }
                                                             div {
                                                                 id: "{tooltip_id}",
                                                                 class: "md3-price-tooltip",
                                                                 role: "tooltip",
-                                                                "{price_tooltip}"
+                                                                PrivateValue {
+                                                                    text: price_tooltip.clone(),
+                                                                    revealable: false,
+                                                                }
                                                             }
                                                         }
                                                     } else {
-                                                        "{balance}"
+                                                        PrivateValue { text: balance }
                                                     }
                                                 }
                                                 td { "{first_tx}" }
@@ -689,7 +720,7 @@ pub fn Addresses() -> Element {
                     latest_price: latest_price_resource,
                     price_ready: latest_price_ready,
                     currency: symbol.clone(),
-                    warnings: cost_basis_warnings,
+                    warning_parts: cost_basis_warning_parts,
                 }
             }
             if overview_ready {
@@ -1491,6 +1522,37 @@ mod tests {
         assert_eq!(
             balance_price_tooltip(100_000_000, Some(66_000.0), "EUR"),
             Some("66,000.00 EUR".to_string())
+        );
+    }
+    #[test]
+    fn cost_basis_warnings_blur_only_satoshi_values() {
+        assert_eq!(
+            cost_basis_warning_parts(&CostBasisWarning::MissingPrice { sats: 1_500 }),
+            vec![
+                TextPart::private("1500 sats"),
+                TextPart::plain(
+                    " have no stored acquisition price and add to the gain at zero basis."
+                ),
+            ]
+        );
+        assert_eq!(
+            cost_basis_warning_parts(&CostBasisWarning::RateLimited { count: 2 }),
+            vec![TextPart::plain(
+                "2 addresses stopped on the mempool rate limit; their cost basis may be incomplete."
+            )]
+        );
+        assert_eq!(
+            cost_basis_warning_parts(&CostBasisWarning::ApproximateLink { count: 1 }),
+            vec![TextPart::plain(
+                "1 linked withdrawals use an approximate amount/date match."
+            )]
+        );
+        assert_eq!(
+            cost_basis_warning_parts(&CostBasisWarning::BalanceMismatch { sats: 5 }),
+            vec![
+                TextPart::private("5 sats"),
+                TextPart::plain(" in the stored balance have no matching transaction history."),
+            ]
         );
     }
     #[test]
