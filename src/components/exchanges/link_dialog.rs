@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::TxHashButton;
 use crate::domain::exchange::OnChainLinkCandidateView;
 use dioxus::prelude::*;
 /// Manual on-chain linking modal.
@@ -181,7 +182,7 @@ pub fn ExchangeLinkDialog(
                                         th { "Addresses" }
                                         th { "Likely" }
                                         th { "On-chain tx" }
-                                        th { "Timestamp" }
+                                        th { "Time (UTC)" }
                                         th { "Balance" }
                                     }
                                 }
@@ -235,8 +236,8 @@ pub fn ExchangeLinkDialog(
                                                             }
                                                         }
                                                     }
-                                                    td { "{format_tx_hash(&candidate.txid)}" }
-                                                    td { "{civil_time::format_datetime(candidate.block_time)}" }
+                                                    td { TxHashButton { hash: Some(candidate.txid.clone()) } }
+                                                    td { "{civil_time::format_day_month_datetime(candidate.block_time)}" }
                                                     td {
                                                         div { class: "md3-exchange-candidate-balance",
                                                             strong {

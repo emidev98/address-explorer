@@ -5,13 +5,13 @@ use crate::api::exchanges::{
     list_exchange_transactions_api, reconcile_exchange_account_api,
 };
 use crate::app::Route;
-use crate::components::format::{format_btc, format_fiat, format_tx_hash};
+use crate::components::format::{format_btc, format_fiat};
 use crate::components::{
-    import_data_summary_message, use_fiat_currency, use_interface_settings, use_table_page_size,
-    use_table_selection, use_table_state, use_toast, ConfirmDialog, ExchangeInspector,
-    ExchangeKpiGrid, ExchangeLinkDialog, Icon, IconName, ImportDataDialog, PrivateValue,
-    SortableHeader, TableMessageRow, TablePagination, TableSelection, TableSelectionCell,
-    TableSelectionHeader, Toast,
+    import_data_summary_message, non_empty_tx_hash, use_fiat_currency, use_interface_settings,
+    use_table_page_size, use_table_selection, use_table_state, use_toast, ConfirmDialog,
+    ExchangeInspector, ExchangeKpiGrid, ExchangeLinkDialog, Icon, IconName, ImportDataDialog,
+    PrivateValue, SortableHeader, TableMessageRow, TablePagination, TableSelection,
+    TableSelectionCell, TableSelectionHeader, Toast, TxHashButton,
 };
 use crate::domain::civil_time;
 use crate::domain::exchange::csv::is_bitcoin_currency;
@@ -158,6 +158,13 @@ pub fn ExchangeAccountDetail(
     let selected_count = selection.len();
     let all_selected = selection.all_selected(&page_ids);
     let toggle_rows = page_rows.clone();
+    let show_exchange_tx_hash = match &transaction_state {
+        Some(Ok(page_data)) => {
+            page_has_exchange_tx_hash(page_data.items.iter().map(|row| row.tx_hash.as_deref()))
+        }
+        _ => false,
+    };
+    let transaction_table_colspan = transaction_table_colspan(show_exchange_tx_hash);
     let total = match &transaction_state {
         Some(Ok(page_data)) => Some(page_data.total),
         _ => None,
@@ -282,13 +289,15 @@ pub fn ExchangeAccountDetail(
                                 clear_transaction_selection(selection, selected_transactions);
                             },
                         }
-                        SortableHeader {
-                            label: "Exchange Tx Hash".to_string(),
-                            active_direction: table.direction_for("tx_hash"),
-                            on_sort: move |_| {
-                                table.sort("tx_hash", SortDirection::Asc);
-                                clear_transaction_selection(selection, selected_transactions);
-                            },
+                        if show_exchange_tx_hash {
+                            SortableHeader {
+                                label: "Exchange Tx Hash".to_string(),
+                                active_direction: table.direction_for("tx_hash"),
+                                on_sort: move |_| {
+                                    table.sort("tx_hash", SortDirection::Asc);
+                                    clear_transaction_selection(selection, selected_transactions);
+                                },
+                            }
                         }
                         SortableHeader {
                             label: "Description".to_string(),
@@ -303,18 +312,18 @@ pub fn ExchangeAccountDetail(
                 tbody {
                     match &transaction_state {
                         None => rsx! {
-                            TableMessageRow { colspan: 9, message: "Loading transactions...".to_string() }
+                            TableMessageRow { colspan: transaction_table_colspan, message: "Loading transactions...".to_string() }
                         },
                         Some(Err(error)) => rsx! {
                             TableMessageRow {
-                                colspan: 9,
+                                colspan: transaction_table_colspan,
                                 message: format!("Error loading transactions: {error}"),
                                 retry: Some(EventHandler::new(move |_| transactions.restart())),
                             }
                         },
                         Some(Ok(page_data)) if page_data.items.is_empty() => rsx! {
                             TableMessageRow {
-                                colspan: 9,
+                                colspan: transaction_table_colspan,
                                 message: "No transactions imported yet. Import a CSV or add a transaction manually.".to_string(),
                                 retry: Some(EventHandler::new(move |_| transactions.restart())),
                             }
@@ -464,8 +473,10 @@ pub fn ExchangeAccountDetail(
                                                     "{fee}"
                                                 }
                                             }
-                                            td { "{on_chain.as_deref().map(format_tx_hash).unwrap_or_else(|| \"-\".to_string())}" }
-                                            td { "{row.tx_hash.as_deref().map(format_tx_hash).unwrap_or_else(|| \"-\".to_string())}" }
+                                            td { TxHashButton { hash: on_chain } }
+                                            if show_exchange_tx_hash {
+                                                td { TxHashButton { hash: row.tx_hash.clone() } }
+                                            }
                                             td { "{row.description.as_deref().unwrap_or(\"-\")}" }
                                         }
                                     }
@@ -801,6 +812,18 @@ fn remove_transactions(
         transactions.restart();
     });
 }
+fn page_has_exchange_tx_hash<'a>(hashes: impl IntoIterator<Item = Option<&'a str>>) -> bool {
+    hashes
+        .into_iter()
+        .any(|hash| non_empty_tx_hash(hash).is_some())
+}
+fn transaction_table_colspan(show_exchange_tx_hash: bool) -> usize {
+    if show_exchange_tx_hash {
+        10
+    } else {
+        9
+    }
+}
 fn format_fee(fee: Option<f64>, currency: Option<&str>, converted: Option<(f64, &str)>) -> String {
     let Some(fee) = fee else {
         return "-".to_string();
@@ -818,7 +841,27 @@ fn format_fee(fee: Option<f64>, currency: Option<&str>, converted: Option<(f64, 
 }
 #[cfg(test)]
 mod tests {
-    use super::format_fee;
+    use super::{format_fee, page_has_exchange_tx_hash, transaction_table_colspan};
+
+    #[test]
+    fn page_visibility_requires_at_least_one_non_empty_exchange_hash() {
+        assert!(!page_has_exchange_tx_hash(
+            std::iter::empty::<Option<&str>>()
+        ));
+        assert!(!page_has_exchange_tx_hash([None, Some(""), Some(" \t")]));
+        assert!(page_has_exchange_tx_hash([
+            None,
+            Some(" \t"),
+            Some("0123456789abcdef"),
+        ]));
+    }
+
+    #[test]
+    fn transaction_table_colspan_tracks_the_optional_hash_column() {
+        assert_eq!(transaction_table_colspan(true), 10);
+        assert_eq!(transaction_table_colspan(false), 9);
+    }
+
     #[test]
     fn fiat_fees_prefer_the_converted_value_and_btc_fees_stay_btc() {
         assert_eq!(
