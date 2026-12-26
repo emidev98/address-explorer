@@ -10,8 +10,8 @@ use crate::components::{
     use_interface_settings, use_table_page_size, use_table_selection, use_table_state, use_toast,
     BadgeSize, CatalogCategoriesDialog, CatalogDeleteDialog, CatalogImportDialog,
     CatalogProviderDialog, Icon, IconName, ImportAddressDialog, ImportAddressOwner, Kpi,
-    PageHeader, ProviderBadge, SortableHeader, TableMessageRow, TablePagination, TableSelection,
-    TableSelectionCell, TableSelectionHeader, Toast,
+    PageHeader, ProviderAddressesSubrow, ProviderBadge, SortableHeader, TableMessageRow,
+    TablePagination, TableSelection, TableSelectionCell, TableSelectionHeader, Toast,
 };
 use crate::domain::address::AddressImportResult;
 use crate::domain::catalog::{
@@ -20,6 +20,7 @@ use crate::domain::catalog::{
 };
 use crate::domain::table::{SortDirection, TableId};
 use dioxus::prelude::*;
+use std::collections::HashSet;
 #[component]
 pub fn SettingsWalletProviders() -> Element {
     rsx! {
@@ -57,6 +58,7 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
     let mut show_address_dialog = use_signal(|| false);
     let mut clipboard_text = use_signal(|| Option::<String>::None);
     let mut delete_request = use_signal(|| Option::<DeleteRequest>::None);
+    let expanded_providers = use_signal(HashSet::<i64>::new);
     let deleting = use_signal(|| false);
     let confirm_destructive = use_interface_settings().get().confirm_destructive_actions;
     let mut categories = use_resource(move || async move {
@@ -265,6 +267,10 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                     let row_checked = selected_snapshot.contains(&row_id);
                                     let title = format!("Delete \"{row_name}\"");
                                     let edit_row = row.clone();
+                                    let expanded = expanded_providers.read().contains(&row_id);
+                                    let subrow_id = provider_addresses_id(kind, row_id);
+                                    let row_toggle_label = toggle_label(&row_name, expanded);
+                                    let row_toggle_visible = shows_address_toggle(row_count);
                                     let row_owner = ImportAddressOwner {
                                         kind,
                                         id: row_id,
@@ -279,6 +285,20 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                             }
                                             td {
                                                 div { class: "md3-table-actions",
+                                                    if row_toggle_visible {
+                                                        button {
+                                                            r#type: "button",
+                                                            class: "md3-icon-button md3-expand-toggle",
+                                                            aria_expanded: expanded.to_string(),
+                                                            aria_controls: "{subrow_id}",
+                                                            title: "{row_toggle_label}",
+                                                            aria_label: "{row_toggle_label}",
+                                                            onclick: move |_| {
+                                                                toggle_provider_visibility(expanded_providers, row_id)
+                                                            },
+                                                            Icon { name: IconName::ChevronRight, size: 20 }
+                                                        }
+                                                    }
                                                     button {
                                                         r#type: "button",
                                                         class: "md3-icon-button",
@@ -369,6 +389,20 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
                                                 td { "{row_platform.map(|value| value.label()).unwrap_or(\"—\")}" }
                                             }
                                             td { class: "md3-number-cell", "{row_count}" }
+                                        }
+                                        if expanded && row_toggle_visible {
+                                            tr {
+                                                id: "{subrow_id}",
+                                                class: "md3-catalog-addresses-row",
+                                                td { colspan: "{colspan}",
+                                                    ProviderAddressesSubrow {
+                                                        kind,
+                                                        provider_id: row_id,
+                                                        provider_name: row_name.clone(),
+                                                        on_changed: move |_| list.restart(),
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -523,6 +557,23 @@ fn CatalogSettingsPage(kind: CatalogKind) -> Element {
         }
     }
 }
+fn toggle_label(provider_name: &str, expanded: bool) -> String {
+    let action = if expanded { "Hide" } else { "Show" };
+    format!("{action} addresses for {provider_name}")
+}
+fn provider_addresses_id(kind: CatalogKind, provider_id: i64) -> String {
+    format!("provider-addresses-{}-{provider_id}", kind.as_str())
+}
+fn shows_address_toggle(address_count: i64) -> bool {
+    address_count > 0
+}
+fn toggle_provider_visibility(mut expanded: Signal<HashSet<i64>>, provider_id: i64) {
+    let mut next = expanded.read().clone();
+    if !next.insert(provider_id) {
+        next.remove(&provider_id);
+    }
+    expanded.set(next);
+}
 #[allow(clippy::too_many_arguments)]
 fn start_delete(
     kind: CatalogKind,
@@ -605,4 +656,34 @@ fn perform_delete(
         }
         deleting.set(false);
     });
+}
+#[cfg(test)]
+mod tests {
+    use super::{provider_addresses_id, shows_address_toggle, toggle_label};
+    use crate::domain::catalog::CatalogKind;
+
+    #[test]
+    fn provider_row_toggle_helpers_cover_labels_ids_and_visibility() {
+        assert_eq!(toggle_label("Kraken", false), "Show addresses for Kraken");
+        assert_eq!(toggle_label("Kraken", true), "Hide addresses for Kraken");
+        assert_eq!(
+            provider_addresses_id(CatalogKind::Exchange, 7),
+            "provider-addresses-exchange-7"
+        );
+        assert_eq!(
+            provider_addresses_id(CatalogKind::Wallet, 7),
+            "provider-addresses-wallet-7"
+        );
+        assert_ne!(
+            provider_addresses_id(CatalogKind::Exchange, 7),
+            provider_addresses_id(CatalogKind::Exchange, 8)
+        );
+        assert_ne!(
+            provider_addresses_id(CatalogKind::Exchange, 7),
+            provider_addresses_id(CatalogKind::Wallet, 7)
+        );
+        assert!(!shows_address_toggle(0));
+        assert!(!shows_address_toggle(-1));
+        assert!(shows_address_toggle(1));
+    }
 }

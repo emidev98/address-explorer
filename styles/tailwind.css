@@ -2092,6 +2092,39 @@
     font-weight: 600;
   }
 
+  .md3-expand-toggle svg {
+    transition: transform var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
+  }
+  .md3-expand-toggle[aria-expanded="true"] svg { transform: rotate(90deg); }
+  .md3-catalog-addresses-row > td {
+    padding: 0.75rem 1rem;
+    background-color: var(--md-sys-color-surface-container-low);
+  }
+  .md3-provider-address-list { display: flex; flex-direction: column; gap: 0.35rem; }
+  .md3-provider-address-item {
+    display: flex; align-items: center; gap: 0.75rem;
+    padding: 0.35rem 0.5rem; border-radius: var(--radius-md3-sm);
+  }
+  .md3-provider-address-item:hover {
+    background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 6%, transparent);
+  }
+  .md3-provider-address-info { display: flex; flex: 1; flex-direction: column; gap: 0.1rem; min-width: 0; }
+  .md3-provider-address-label {
+    color: var(--md-sys-color-on-surface);
+    @apply text-body-medium;
+  }
+  .md3-provider-address-value {
+    color: var(--md-sys-color-on-surface-variant);
+    font-family: var(--font-numeric);
+    @apply text-body-small;
+  }
+  .md3-provider-address-state {
+    margin: 0;
+    color: var(--md-sys-color-on-surface-variant);
+    @apply text-body-small;
+  }
+  .md3-provider-address-error { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+
   .md3-number-cell {
     text-align: end;
     font-variant-numeric: tabular-nums;

@@ -36,8 +36,8 @@ pub struct AddressEditData {
 }
 /// Provider locked to the row action that opened the dialog.
 ///
-/// The preset only applies in import mode; modify mode keeps its editable
-/// owner controls and prefilled values.
+/// In import mode it presets the owner; in modify mode it locks the owner
+/// controls while keeping the prefilled owner ids.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportAddressOwner {
     pub kind: CatalogKind,
@@ -69,10 +69,11 @@ struct ImportDraft {
 ///
 /// In **modify** mode the form is prefilled from the stored row, the
 /// address input is read-only (it is the identity of the row), and
-/// confirming updates the description and owner classification through
-/// `update_address_api` without touching statistics. Changing the owner to
-/// an exchange clears the address's previously indexed on-chain transactions
-/// so only related ones are rebuilt afterwards.
+/// confirming updates the description and, when the owner is not locked, the
+/// owner classification through `update_address_api` without touching
+/// statistics. Changing the owner to an exchange clears the address's
+/// previously indexed on-chain transactions so only related ones are rebuilt
+/// afterwards.
 #[component]
 pub fn ImportAddressDialog(
     clipboard_text: Signal<Option<String>>,
@@ -96,8 +97,8 @@ pub fn ImportAddressDialog(
     };
     let toast = use_toast();
     let modifying = edit.is_some();
-    let locked = (!modifying).then_some(locked_owner.as_ref()).flatten();
-    let locking = locked.is_some();
+    let locked = locked_owner.as_ref();
+    let locking = owner_locking(modifying, locked);
     let (preset_owner, preset_exchange_id, preset_wallet_id) = match locked {
         Some(preset) => preset_owner(preset),
         None => (None, None, None),
@@ -166,11 +167,7 @@ pub fn ImportAddressDialog(
         }
     };
     let title = dialog_title(modifying, locked);
-    let guidance = if modifying {
-        "Update the description or the owner of this address. Statistics are untouched. Changing the owner to an exchange clears the previously indexed on-chain transactions; use Find related transactions afterwards to rebuild only the related set."
-    } else {
-        "Enter a Bitcoin address or paste one from your clipboard. Confirming imports the address and indexes its transactions, which can take a moment for long histories."
-    };
+    let guidance = dialog_guidance(modifying, locking);
     rsx! {
         Modal {
             title,
@@ -332,6 +329,18 @@ pub fn ImportAddressDialog(
         }
     }
 }
+fn owner_locking(_modifying: bool, locked_owner: Option<&ImportAddressOwner>) -> bool {
+    locked_owner.is_some()
+}
+fn dialog_guidance(modifying: bool, locking: bool) -> &'static str {
+    if modifying && locking {
+        "Update the description (label) of this address. The owner and statistics are untouched."
+    } else if modifying {
+        "Update the description or the owner of this address. Statistics are untouched. Changing the owner to an exchange clears the previously indexed on-chain transactions; use Find related transactions afterwards to rebuild only the related set."
+    } else {
+        "Enter a Bitcoin address or paste one from your clipboard. Confirming imports the address and indexes its transactions, which can take a moment for long histories."
+    }
+}
 fn preset_owner(preset: &ImportAddressOwner) -> (Option<OwnerKind>, Option<i64>, Option<i64>) {
     match preset.kind {
         CatalogKind::Exchange => (Some(OwnerKind::Exchange), Some(preset.id), None),
@@ -484,6 +493,21 @@ mod tests {
         assert_eq!(dialog_title(false, None), "Import Address");
         assert_eq!(owner_field_label(exchange.kind), "Exchange");
         assert_eq!(owner_field_label(wallet.kind), "Wallet");
+    }
+    #[test]
+    fn locked_owner_applies_to_modify_mode_and_guidance_explains_the_lock() {
+        let locked = owner(CatalogKind::Exchange);
+        assert!(owner_locking(true, Some(&locked)));
+        assert!(owner_locking(false, Some(&locked)));
+        assert!(!owner_locking(true, None));
+        let locked_copy = dialog_guidance(true, true);
+        assert!(locked_copy.contains("description (label)"));
+        assert!(locked_copy.contains("owner and statistics are untouched"));
+        let editable = dialog_guidance(true, false);
+        assert!(editable.contains("description or the owner"));
+        assert!(editable.contains("indexed on-chain transactions"));
+        assert!(dialog_guidance(false, false)
+            .contains("imports the address and indexes its transactions"));
     }
     #[test]
     fn import_toast_covers_every_indexing_outcome() {
