@@ -73,6 +73,15 @@ fn chart_swap_layer(active: bool) -> (&'static str, &'static str) {
         ("", "true")
     }
 }
+/// Fiat value shown only through the Balance tooltip; without a price the
+/// cell stays plain text instead of offering an empty tooltip.
+fn balance_price_tooltip(
+    spendable_balance_sats: i64,
+    latest_price: Option<f64>,
+    currency: &str,
+) -> Option<String> {
+    latest_price.map(|price| format_fiat(sats_to_fiat(spendable_balance_sats, price), currency))
+}
 /// Addresses screen: KPIs, the holdings distribution treemap, and the
 /// addresses table, replicating the UTXO Utils Addresses page on this
 /// application's data.
@@ -417,14 +426,6 @@ pub fn Addresses() -> Element {
                                     },
                                 }
                                 SortableHeader {
-                                    label: "Price".to_string(),
-                                    active_direction: table.direction_for("price"),
-                                    on_sort: move |_| {
-                                        table.sort("price", SortDirection::Desc);
-                                        selection.clear();
-                                    },
-                                }
-                                SortableHeader {
                                     label: "First Transaction".to_string(),
                                     active_direction: table
                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             .direction_for("first_tx"),
@@ -448,13 +449,13 @@ pub fn Addresses() -> Element {
                             if table_items.is_empty() {
                                 tr {
                                     td {
-                                        colspan: "10",
+                                        colspan: "9",
                                         class: "md3-table-empty text-body-medium",
                                         "{empty_message}"
                                     }
                                 }
                             } else {
-                                for item in &table_items {
+                                for (row_index, item) in table_items.iter().enumerate() {
                                     {
                                         let row = item.clone();
                                         let sync_address = row.address.clone();
@@ -464,11 +465,13 @@ pub fn Addresses() -> Element {
                                         let copy_target = row.address.clone();
                                         let short_address = format_address(&row.address);
                                         let label = row.description.clone().unwrap_or_else(|| "-".to_string());
-                                        let current_value = latest_value
-                                            .map(|price| {
-                                                format_fiat(sats_to_fiat(row.spendable_balance_sats, price), &symbol)
-                                            })
-                                            .unwrap_or_else(|| "-".to_string());
+                                        let balance = format_btc(row.spendable_balance_sats);
+                                        let price_tooltip = balance_price_tooltip(
+                                            row.spendable_balance_sats,
+                                            latest_value,
+                                            &symbol,
+                                        );
+                                        let tooltip_id = format!("address-balance-price-{row_index}");
                                         let first_tx = row
                                             .first_tx_time
                                             .map(format_day_month_datetime)
@@ -581,8 +584,24 @@ pub fn Addresses() -> Element {
                                                 td { "{label}" }
                                                 td { {scope_cell(&row.scope)} }
                                                 td { "{row.confirmed_tx_count}" }
-                                                td { "{format_btc(row.spendable_balance_sats)}" }
-                                                td { "{current_value}" }
+                                                td {
+                                                    if let Some(price_tooltip) = price_tooltip {
+                                                        div {
+                                                            class: "md3-price-info",
+                                                            tabindex: "0",
+                                                            aria_describedby: "{tooltip_id}",
+                                                            span { "{balance}" }
+                                                            div {
+                                                                id: "{tooltip_id}",
+                                                                class: "md3-price-tooltip",
+                                                                role: "tooltip",
+                                                                "{price_tooltip}"
+                                                            }
+                                                        }
+                                                    } else {
+                                                        "{balance}"
+                                                    }
+                                                }
                                                 td { "{first_tx}" }
                                                 td { "{last_tx}" }
                                             }
@@ -1462,6 +1481,28 @@ mod tests {
     fn chart_swap_layer_reports_active_class_and_aria_hidden() {
         assert_eq!(chart_swap_layer(true), ("md3-chart-swap-active", "false"));
         assert_eq!(chart_swap_layer(false), ("", "true"));
+    }
+    #[test]
+    fn balance_price_tooltip_formats_the_balance_in_the_selected_currency() {
+        assert_eq!(
+            balance_price_tooltip(100_000_000, Some(66_000.0), "USD"),
+            Some("$66,000.00".to_string())
+        );
+        assert_eq!(
+            balance_price_tooltip(100_000_000, Some(66_000.0), "EUR"),
+            Some("66,000.00 EUR".to_string())
+        );
+    }
+    #[test]
+    fn balance_price_tooltip_formats_a_zero_balance() {
+        assert_eq!(
+            balance_price_tooltip(0, Some(66_000.0), "EUR"),
+            Some("0.00 EUR".to_string())
+        );
+    }
+    #[test]
+    fn balance_price_tooltip_is_absent_without_a_price() {
+        assert_eq!(balance_price_tooltip(100_000_000, None, "USD"), None);
     }
     fn exchange() -> AddressScope {
         AddressScope::Exchange {
