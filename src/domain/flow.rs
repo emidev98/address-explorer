@@ -955,11 +955,7 @@ pub fn build_address_summary(dataset: &FlowDataset) -> FlowGraph {
                     ledger_id: None,
                     timestamp: Some(transaction.block_time),
                     value_sats,
-                    description: format!(
-                        "Transaction {} · {}",
-                        short_text(&transaction.txid),
-                        format_sats_simple(value_sats),
-                    ),
+                    description: format!("Transaction {}", short_text(&transaction.txid)),
                 },
             );
         }

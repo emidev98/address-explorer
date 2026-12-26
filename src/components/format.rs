@@ -60,6 +60,20 @@ pub fn format_fiat(amount: f64, symbol: &str) -> String {
         formatted
     }
 }
+/// Replace digits in a formatted financial value with bullets. Keeping the
+/// same character count preserves canvas label widths while removing the
+/// value; punctuation, currency symbols, and percent signs stay visible.
+pub fn mask_financial_text(text: &str) -> String {
+    text.chars()
+        .map(|character| {
+            if character.is_ascii_digit() {
+                '•'
+            } else {
+                character
+            }
+        })
+        .collect()
+}
 /// Shorten a transaction hash to `first10...last8` when it is long.
 pub fn format_tx_hash(hash: &str) -> String {
     if hash.len() <= 18 {
@@ -95,7 +109,7 @@ fn group_thousands(value: u128) -> String {
 }
 #[cfg(test)]
 mod tests {
-    use super::{format_address, format_btc, format_tx_hash, format_usd};
+    use super::{format_address, format_btc, format_tx_hash, format_usd, mask_financial_text};
     #[test]
     fn btc_amounts_render_like_the_utxo_utils_formatter() {
         assert_eq!(format_btc(0), "0 ₿");
@@ -126,6 +140,13 @@ mod tests {
         assert_eq!(format_fiat(-12.5, "AUD"), "-12.50 AUD");
         assert_eq!(format_fiat(0.0, "EUR"), "0.00 EUR");
         assert_eq!(format_fiat(f64::NAN, "EUR"), "-");
+    }
+    #[test]
+    fn financial_masks_preserve_shape_currency_and_percent() {
+        assert_eq!(mask_financial_text("$1,234.50"), "$•,•••.••");
+        assert_eq!(mask_financial_text("1.23456789 ₿"), "•.•••••••• ₿");
+        assert_eq!(mask_financial_text("75.00%"), "••.••%");
+        assert_eq!(mask_financial_text("-12.50 EUR"), "-••.•• EUR");
     }
     #[test]
     fn transaction_hashes_shorten_only_when_long() {

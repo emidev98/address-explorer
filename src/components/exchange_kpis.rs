@@ -170,7 +170,9 @@ fn ExchangeAmountKpi(
         Kpi {
             title: kind.title().to_string(),
             value: btc,
+            sensitive_value: true,
             secondary_value: fiat,
+            sensitive_secondary: true,
             supporting_value: count,
             warnings,
             loading,

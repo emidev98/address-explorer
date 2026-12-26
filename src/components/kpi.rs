@@ -10,6 +10,7 @@
 //! not change what is shown. Any card may also carry its own warning messages,
 //! shown as a warning icon next to the help button with a hover/focus/click
 //! tooltip.
+use super::privacy::{PrivateValue, ProtectedText, TextPart};
 use crate::components::format::{format_btc, format_fiat};
 use crate::components::icon::{Icon, IconName};
 use crate::domain::civil_time::format_day_month_datetime;
@@ -21,9 +22,13 @@ use dioxus::prelude::*;
 pub fn Kpi(
     title: String,
     value: Option<String>,
+    #[props(default)] sensitive_value: bool,
     #[props(default)] secondary_value: Option<String>,
+    #[props(default)] sensitive_secondary: bool,
     #[props(default)] supporting_value: Option<String>,
+    #[props(default)] supporting_parts: Vec<TextPart>,
     #[props(default)] warnings: Vec<String>,
+    #[props(default)] warning_parts: Vec<Vec<TextPart>>,
     #[props(default)] loading: bool,
     #[props(default)] value_class: String,
     #[props(default)] value_aria_label: String,
@@ -41,8 +46,10 @@ pub fn Kpi(
             value_class.trim()
         )
     };
-    let has_details = secondary_value.is_some() || supporting_value.is_some();
-    let has_warnings = !warnings.is_empty();
+    let has_details =
+        secondary_value.is_some() || supporting_value.is_some() || !supporting_parts.is_empty();
+    let has_warnings = !warnings.is_empty() || !warning_parts.is_empty();
+    let primary_sensitive = sensitive_value && !loading && primary != "-";
     let mut details_open = use_signal(|| false);
     let mut help_hovered = use_signal(|| false);
     let mut warning_open = use_signal(|| false);
@@ -61,7 +68,11 @@ pub fn Kpi(
             span {
                 class: "{value_class_attr}",
                 aria_label: (!value_aria_label.is_empty()).then_some(value_aria_label),
+                if primary_sensitive {
+                    PrivateValue { text: primary }
+                } else {
                 "{primary}"
+            }
             }
             span { class: "md3-kpi-title text-title-small leading-title-small text-on-surface-variant",
                 "{title}"
@@ -101,7 +112,17 @@ pub fn Kpi(
                                 role: "tooltip",
                                 onclick: move |event| event.stop_propagation(),
                                 for message in warnings.iter() {
-                                    span { class: "md3-tooltip-row text-body-small", "{message}" }
+                                    span { class: "md3-tooltip-row text-body-small",
+                                        "{message}"
+                                    }
+                                }
+                                for parts in warning_parts.iter() {
+                                    span { class: "md3-tooltip-row text-body-small",
+                                        ProtectedText {
+                                            parts: parts.clone(),
+                                            revealable: false,
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -132,10 +153,22 @@ pub fn Kpi(
                 div { class: "md3-kpi-details",
                     if let Some(secondary) = &secondary_value {
                         div { class: "md3-kpi-detail-row",
-                            span { class: "md3-kpi-detail-value", "{secondary}" }
+                            span { class: "md3-kpi-detail-value",
+                                if sensitive_secondary && secondary != "-" {
+                                    PrivateValue { text: secondary.clone() }
+                                } else {
+                                    "{secondary}"
+                                }
+                            }
                         }
                     }
-                    if let Some(supporting) = &supporting_value {
+                    if !supporting_parts.is_empty() {
+                        div { class: "md3-kpi-detail-row",
+                            span { class: "md3-kpi-detail-value md3-kpi-detail-value-supporting",
+                                ProtectedText { parts: supporting_parts }
+                        }
+                    }
+                    } else if let Some(supporting) = &supporting_value {
                         div { class: "md3-kpi-detail-row",
                             span { class: "md3-kpi-detail-value md3-kpi-detail-value-supporting",
                                 "{supporting}"
@@ -163,14 +196,18 @@ pub fn BalanceKpi(
     #[props(default)] warnings: Vec<String>,
     #[props(default)] loading: bool,
 ) -> Element {
-    let (value, secondary_value, supporting_value) =
+    let (value, secondary_value, _) =
         balance_values(balance_sats, latest_price, latest_price_time, &currency);
+    let supporting_parts =
+        balance_supporting_parts(balance_sats, latest_price, latest_price_time, &currency);
     rsx! {
         Kpi {
             title: "Balance".to_string(),
             value,
+            sensitive_value: true,
             secondary_value,
-            supporting_value,
+            sensitive_secondary: true,
+            supporting_parts,
             warnings,
             loading,
         }
@@ -206,6 +243,28 @@ fn balance_values(
         None => (None, None, None),
     }
 }
+fn balance_supporting_parts(
+    balance_sats: Option<i64>,
+    latest_price: Option<f64>,
+    latest_price_time: Option<i64>,
+    currency: &str,
+) -> Vec<TextPart> {
+    if balance_sats.is_none() {
+        return Vec::new();
+    }
+    latest_price
+        .zip(latest_price_time)
+        .map(|(price, close_time)| {
+            vec![
+                TextPart::private(format!("{}/BTC", format_fiat(price, currency))),
+                TextPart::plain(format!(
+                    " · as of {}",
+                    format_day_month_datetime(close_time),
+                )),
+            ]
+        })
+        .unwrap_or_default()
+}
 /// Unrealized gain/loss card of the addresses page.
 #[component]
 pub fn UnrealizedKpi(
@@ -214,6 +273,7 @@ pub fn UnrealizedKpi(
     #[props(default)] price_ready: bool,
     #[props(default)] currency: String,
     #[props(default)] warnings: Vec<String>,
+    #[props(default)] warning_parts: Vec<Vec<TextPart>>,
 ) -> Element {
     let cost_state = cost_basis();
     let latest_state = latest_price();
@@ -232,17 +292,41 @@ pub fn UnrealizedKpi(
         }
         _ => String::new(),
     };
+    let supporting_parts = supporting
+        .as_deref()
+        .map(cost_basis_supporting_parts)
+        .unwrap_or_default();
     rsx! {
         Kpi {
             title: format!("Unrealized gain/loss ({currency})"),
             value: primary,
+            sensitive_value: true,
             secondary_value: None,
-            supporting_value: supporting,
+            supporting_parts,
             warnings,
+            warning_parts,
             loading,
             value_class: tone.to_string(),
             value_aria_label: aria_label,
         }
+    }
+}
+/// Split the supporting line so only the cost-basis amount is private while
+/// the label and price timestamp remain readable.
+fn cost_basis_supporting_parts(text: &str) -> Vec<TextPart> {
+    let Some(rest) = text.strip_prefix("Cost basis ") else {
+        return vec![TextPart::plain(text)];
+    };
+    if rest.starts_with("unavailable") {
+        return vec![TextPart::plain(text)];
+    }
+    match rest.split_once(" · price as of ") {
+        Some((amount, date)) => vec![
+            TextPart::plain("Cost basis "),
+            TextPart::private(amount),
+            TextPart::plain(format!(" · price as of {date}")),
+        ],
+        None => vec![TextPart::plain("Cost basis "), TextPart::private(rest)],
     }
 }
 /// Primary, market-value, supporting text, and tone of the unrealized
@@ -321,7 +405,10 @@ pub(crate) fn gain_values(
 }
 #[cfg(test)]
 mod tests {
-    use super::{balance_values, gain_values};
+    use super::{
+        balance_supporting_parts, balance_values, cost_basis_supporting_parts, gain_values,
+    };
+    use crate::components::privacy::TextPart;
     use crate::domain::civil_time::epoch_seconds;
     use crate::domain::cost_basis::AddressCostBasis;
     use crate::domain::price::Price;
@@ -450,6 +537,32 @@ mod tests {
         assert_eq!(missing_price.1.as_deref(), Some("-"));
         assert_eq!(missing_price.2.as_deref(), Some("Cost basis $10.00"));
         assert_eq!(missing_price.3, "");
+    }
+    #[test]
+    fn balance_supporting_parts_keep_the_timestamp_plain() {
+        assert_eq!(
+            balance_supporting_parts(Some(100_000_000), Some(60_000.0), Some(CLOSE_TIME), "USD"),
+            vec![
+                TextPart::private("$60,000.00/BTC"),
+                TextPart::plain(" · as of 15 Jun. 2026 at 23:29"),
+            ]
+        );
+        assert!(balance_supporting_parts(None, Some(60_000.0), Some(CLOSE_TIME), "USD").is_empty());
+    }
+    #[test]
+    fn cost_basis_supporting_parts_blur_only_the_amount() {
+        assert_eq!(
+            cost_basis_supporting_parts("Cost basis $10.00 · price as of 15 Jun. 2026 at 23:29"),
+            vec![
+                TextPart::plain("Cost basis "),
+                TextPart::private("$10.00"),
+                TextPart::plain(" · price as of 15 Jun. 2026 at 23:29"),
+            ]
+        );
+        assert_eq!(
+            cost_basis_supporting_parts("Cost basis unavailable: endpoint down"),
+            vec![TextPart::plain("Cost basis unavailable: endpoint down")]
+        );
     }
     #[test]
     fn gain_values_show_only_the_cost_basis_and_formatted_price_date() {

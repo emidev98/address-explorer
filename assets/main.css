@@ -1843,6 +1843,66 @@ select.md3-input option {
     overflow-wrap: anywhere;
 }
 
+/* Privacy mode blurs only sensitive text; the enclosing disclosure control
+   keeps its focus ring and layout box. */
+.md3-private-value,
+.md3-private-static {
+    font: inherit;
+    color: inherit;
+}
+
+.md3-private-value {
+    display: inline-block;
+    max-width: 100%;
+    padding: 0;
+    margin: 0;
+    border: 0;
+    border-radius: var(--radius-md3-sm);
+    appearance: none;
+    background: transparent;
+    text-align: inherit;
+    white-space: inherit;
+    cursor: pointer;
+}
+
+.md3-private-value:focus-visible {
+    outline: 2px solid var(--md-sys-color-primary);
+    outline-offset: 2px;
+}
+
+.md3-private-text {
+    filter: blur(0.32rem);
+}
+
+.md3-private-revealed .md3-private-text {
+    filter: none;
+}
+
+.md3-private-raw {
+    display: block;
+    max-width: 100%;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    text-align: left;
+    font-family: inherit;
+}
+
+.md3-nav-menu-button[aria-pressed="true"] {
+    color: var(--md-sys-color-primary);
+    background-color: color-mix(
+        in srgb,
+        var(--md-sys-color-primary) 12%,
+        transparent
+    );
+}
+
+/* The header privacy action stays visible on layouts that hide the menu
+   button because the persistent side panel is not shown. */
+#md3-privacy-toggle {
+    display: inline-flex;
+    flex: none;
+}
+
 /* The global stylesheet collapses transition durations for reduced motion but
    leaves delays intact; clear the fade-through delays so swaps are immediate. */
 @media (prefers-reduced-motion: reduce) {

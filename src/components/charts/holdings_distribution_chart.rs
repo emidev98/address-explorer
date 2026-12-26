@@ -6,7 +6,8 @@
 //! satoshis, sorted descending, colored by balance range, and labeled with
 //! the BTC value and its share of the total. The component owns every
 //! presentation detail; the screen only supplies the business data.
-use super::super::format::format_btc;
+use super::super::format::{format_btc, mask_financial_text};
+use super::super::privacy::use_privacy_mode;
 use super::echarts::EChartsHost;
 use super::theme;
 use dioxus::prelude::*;
@@ -50,13 +51,20 @@ pub fn HoldingsDistributionChart(
     entries: Vec<HoldingSlice>,
     #[props(default = CHART_TITLE.to_string())] aria_label: String,
 ) -> Element {
-    let option = build_option(&entries).to_string();
+    let private = use_privacy_mode().enabled();
+    let option = build_option_with_privacy(&entries, private).to_string();
     rsx! {
         EChartsHost { option, aria_label }
     }
 }
-/// Build the complete ECharts option for the supplied holdings.
+/// Build the complete ECharts option with privacy off.
+#[cfg(test)]
 fn build_option(entries: &[HoldingSlice]) -> Value {
+    build_option_with_privacy(entries, false)
+}
+/// Build the complete ECharts option for the supplied holdings. Privacy mode
+/// masks only the financial labels; tile values and geometry stay unchanged.
+fn build_option_with_privacy(entries: &[HoldingSlice], private: bool) -> Value {
     let mut slices: Vec<&HoldingSlice> = entries
         .iter()
         .filter(|entry| entry.balance_sats != 0)
@@ -77,6 +85,11 @@ fn build_option(entries: &[HoldingSlice]) -> Value {
                 0.0
             };
             let value = format!("{} ({share:.2}%)", format_btc(entry.balance_sats));
+            let value = if private {
+                mask_financial_text(&value)
+            } else {
+                value
+            };
             let (fill, label_color) = tile_colors(entry.balance_sats);
             json!(
                 { "name" : entry.label, "value" : entry.balance_sats, "itemStyle" : {
@@ -189,6 +202,24 @@ mod tests {
         let option = build_option(&entries);
         assert_eq!(option["series"][0]["label"]["fontSize"], 12);
         assert_eq!(option["series"][0]["label"]["lineHeight"], 20);
+    }
+    #[test]
+    fn privacy_mode_masks_tile_and_tooltip_values_without_changing_geometry() {
+        let entries = vec![slice("savings", 150_000_000), slice("spending", 50_000_000)];
+        let public = build_option_with_privacy(&entries, false);
+        let private = build_option_with_privacy(&entries, true);
+        let public_data = public["series"][0]["data"].as_array().expect("tile data"); // allow-unwrap: test setup.
+        let private_data = private["series"][0]["data"].as_array().expect("tile data"); // allow-unwrap: test setup.
+        assert_eq!(public_data[0]["value"], private_data[0]["value"]);
+        assert_eq!(public_data[1]["value"], private_data[1]["value"]);
+        assert_eq!(private_data[0]["label"]["formatter"], "{b}\n•.• ₿ (••.••%)");
+        assert_eq!(
+            private_data[0]["tooltip"]["formatter"],
+            "savings\n•.• ₿ (••.••%)"
+        );
+        assert!(private_data[0]["label"]["formatter"]
+            .as_str()
+            .is_some_and(|text| !text.contains('1') && !text.contains('5')));
     }
     #[test]
     fn empty_input_produces_an_empty_treemap() {
