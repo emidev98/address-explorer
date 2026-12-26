@@ -96,6 +96,13 @@ Ordinary manual links do not set the flag, and editing or clearing a link
 preserves the row's intentional-duplicate flag so ledger duplicate choices are
 never silently changed.
 
+Duplicate detection, candidate `is_already_linked` flags, and reconciliation
+and import claims are scoped to one exchange account. The same txid linked in
+another account is independent: it does not trigger the reuse confirmation,
+does not mark that account's candidates as already linked, and does not block
+or share claims. Editing or clearing a link in one account never mutates
+another account's rows.
+
 ## 4. Import
 
 The parser normalizes BTC/XBT to satoshis and stores every source column in

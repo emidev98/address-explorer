@@ -2123,6 +2123,70 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn onchain_links_candidates_and_claims_stay_scoped_to_one_account(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let txid = "f".repeat(64);
+        seed_on_chain_transaction(&database, on_chain_tx(&txid, 100_250, TEST_BLOCK_TIME));
+        let service = ExchangeService::connect(database);
+        set_loose_minimum(&service);
+        let first_account = service.create_account("First", None)?;
+        let second_account = service.create_account("Second", None)?;
+        let third_account = service.create_account("Third", None)?;
+        let first = save_withdrawal(&service, first_account.id, TEST_BLOCK_TIME);
+        let second = save_withdrawal(&service, second_account.id, TEST_BLOCK_TIME);
+        let second_peer = save_withdrawal(&service, second_account.id, TEST_BLOCK_TIME + 1);
+        let third = save_withdrawal(&service, third_account.id, TEST_BLOCK_TIME);
+        assert!(matches!(
+            service.link(first.id, &txid, false)?,
+            ExchangeLinkOutcome::Linked(_)
+        ));
+        let cross_candidates = service.candidates(second.id, "")?;
+        assert!(cross_candidates
+            .iter()
+            .find(|candidate| candidate.txid.eq_ignore_ascii_case(&txid))
+            .is_some_and(|candidate| !candidate.is_already_linked));
+        match service.link(second.id, &txid, false)? {
+            ExchangeLinkOutcome::Linked(row) => {
+                assert!(!row.is_intentional_duplicate);
+                assert_eq!(row.matched_tx_id.as_deref(), Some(txid.as_str()));
+            }
+            ExchangeLinkOutcome::Duplicate(info) => {
+                panic!(
+                    "cross-account link asked for duplicate confirmation: {}",
+                    info.transaction_id
+                );
+            }
+        }
+        let same_candidates = service.candidates(second_peer.id, "")?;
+        assert!(same_candidates
+            .iter()
+            .find(|candidate| candidate.txid.eq_ignore_ascii_case(&txid))
+            .is_some_and(|candidate| candidate.is_already_linked));
+        block_on(service.reconcile(third_account.id))?;
+        block_on(service.reconcile(first_account.id))?;
+        block_on(service.reconcile(second_account.id))?;
+        let third_rows =
+            exchange_repository::list_account_transactions(&service.database, third_account.id)?;
+        assert!(third_rows.iter().any(|row| {
+            row.id == third.id
+                && row.match_state == MatchState::AmountDateMatch
+                && row.matched_tx_id.as_deref() == Some(txid.as_str())
+        }));
+        for (account, row) in [(first_account, first), (second_account, second)] {
+            let rows =
+                exchange_repository::list_account_transactions(&service.database, account.id)?;
+            assert!(rows.iter().any(|stored| {
+                stored.id == row.id
+                    && stored.match_state == MatchState::ManualMatch
+                    && stored.matched_tx_id.as_deref() == Some(txid.as_str())
+            }));
+        }
+        let peer = exchange_repository::get_transaction(&service.database, second_peer.id)?;
+        assert!(peer.is_some_and(|row| row.match_state == MatchState::Unmatched));
+        Ok(())
+    }
+    #[test]
     fn duplicate_save_choices_set_and_clear_the_intentional_duplicate_flag(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let database = Database::open_in_memory()?;
