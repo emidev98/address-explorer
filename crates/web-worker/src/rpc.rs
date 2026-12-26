@@ -101,6 +101,16 @@ pub async fn dispatch(
         }
 
         // ---- catalogs ----
+        "catalogs.list_provider_addresses" => {
+            let kind: String = arg(&payload, "kind")?;
+            let id: i64 = arg(&payload, "id")?;
+            encode(
+                application::catalogs::CatalogService::connect(database.clone())
+                    .with_progress(_progress.clone())
+                    .list_provider_addresses(parse_kind(&kind)?, id)
+                    .map_err(|error| error.to_string())?,
+            )
+        }
         "catalogs.list_providers" => {
             let kind: String = arg(&payload, "kind")?;
             let query: domain::table::TableQuery = arg(&payload, "query")?;

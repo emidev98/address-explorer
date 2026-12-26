@@ -5,6 +5,7 @@ use crate::data::{Database, DatabaseError};
 use crate::domain::address::{
     AddressActivityDetail, AddressActivityPoint, AddressScopeFilter, StoredAddress,
 };
+use crate::domain::catalog::CatalogKind;
 use crate::domain::table::SortDirection;
 use rusqlite::{params, params_from_iter, OptionalExtension, TransactionBehavior};
 /// Sortable columns of the addresses overview table: the fixed allowlist
@@ -588,6 +589,36 @@ pub fn get_address(
         .optional()
         .map_err(Into::into)
 }
+pub fn list_provider_addresses(
+    database: &Database,
+    kind: CatalogKind,
+    provider_id: i64,
+) -> Result<Vec<StoredAddress>, DatabaseError> {
+    let sql = match kind {
+        CatalogKind::Exchange => {
+            "SELECT a.address,
+                a.chain_funded_txo_count, a.chain_funded_txo_sum, a.chain_spent_txo_count,
+                a.chain_spent_txo_sum, a.chain_tx_count,
+                a.mempool_funded_txo_count, a.mempool_funded_txo_sum,
+                a.mempool_spent_txo_count, a.mempool_spent_txo_sum, a.mempool_tx_count,
+                a.description, a.exchange_id, a.wallet_id, a.tx_index_rate_limited
+             FROM addresses a WHERE a.exchange_id = ?1 ORDER BY a.address ASC"
+        }
+        CatalogKind::Wallet => {
+            "SELECT a.address,
+                a.chain_funded_txo_count, a.chain_funded_txo_sum, a.chain_spent_txo_count,
+                a.chain_spent_txo_sum, a.chain_tx_count,
+                a.mempool_funded_txo_count, a.mempool_funded_txo_sum,
+                a.mempool_spent_txo_count, a.mempool_spent_txo_sum, a.mempool_tx_count,
+                a.description, a.exchange_id, a.wallet_id, a.tx_index_rate_limited
+             FROM addresses a WHERE a.wallet_id = ?1 ORDER BY a.address ASC"
+        }
+    };
+    let connection = database.connection()?;
+    let mut statement = connection.prepare(sql)?;
+    let rows = statement.query_map([provider_id], |row| entity_from_row(0, 11, row))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
 /// Mark whether transaction indexing of the address stopped on a mempool
 /// rate limit. Set by the sync workflow when a walk is interrupted, cleared
 /// when a walk completes.
@@ -641,6 +672,76 @@ mod tests {
         assert_eq!(stored.description.as_deref(), Some("Binance hot wallet 3"));
         assert_eq!(stored.exchange_id, Some(1));
         assert_eq!(stored.wallet_id, None);
+    }
+    #[test]
+    fn provider_addresses_are_complete_ordered_and_isolated_by_kind(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let mut exchange_b = address("bc1qexchange-b");
+        exchange_b.exchange_id = Some(1);
+        exchange_b.description = Some("Zero balance".to_string());
+        let mut exchange_a = address("bc1qexchange-a");
+        exchange_a.exchange_id = Some(1);
+        let mut other_exchange = address("bc1qexchange-other");
+        other_exchange.exchange_id = Some(2);
+        let mut wallet_a = address("bc1qwallet-a");
+        wallet_a.wallet_id = Some(1);
+        let mut wallet_b = address("bc1qwallet-b");
+        wallet_b.wallet_id = Some(1);
+        let mut other_wallet = address("bc1qwallet-other");
+        other_wallet.wallet_id = Some(2);
+        let unclassified = address("bc1qunclassified");
+        for row in [
+            &exchange_b,
+            &exchange_a,
+            &other_exchange,
+            &wallet_a,
+            &wallet_b,
+            &other_wallet,
+            &unclassified,
+        ] {
+            insert_address(&database, row)?;
+        }
+        let exchange_rows = list_provider_addresses(&database, CatalogKind::Exchange, 1)?;
+        assert_eq!(
+            exchange_rows
+                .iter()
+                .map(|row| row.address.as_str())
+                .collect::<Vec<_>>(),
+            ["bc1qexchange-a", "bc1qexchange-b"]
+        );
+        assert_eq!(
+            exchange_rows[1].description.as_deref(),
+            Some("Zero balance")
+        );
+        assert_eq!(exchange_rows[1].chain_funded_txo_sum, 0);
+        let other_exchange_rows = list_provider_addresses(&database, CatalogKind::Exchange, 2)?;
+        assert_eq!(
+            other_exchange_rows
+                .iter()
+                .map(|row| row.address.as_str())
+                .collect::<Vec<_>>(),
+            ["bc1qexchange-other"]
+        );
+        let wallet_rows = list_provider_addresses(&database, CatalogKind::Wallet, 1)?;
+        assert_eq!(
+            wallet_rows
+                .iter()
+                .map(|row| row.address.as_str())
+                .collect::<Vec<_>>(),
+            ["bc1qwallet-a", "bc1qwallet-b"]
+        );
+        let other_wallet_rows = list_provider_addresses(&database, CatalogKind::Wallet, 2)?;
+        assert_eq!(
+            other_wallet_rows
+                .iter()
+                .map(|row| row.address.as_str())
+                .collect::<Vec<_>>(),
+            ["bc1qwallet-other"]
+        );
+        assert!(list_provider_addresses(&database, CatalogKind::Exchange, 3)?.is_empty());
+        assert!(list_provider_addresses(&database, CatalogKind::Wallet, 3)?.is_empty());
+        Ok(())
     }
     #[test]
     fn insert_if_missing_keeps_existing_stats_and_owner() {

@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 /// path changes incompatibly. The server rejects API requests from clients
 /// with a different version, and clients reject remote servers whose version
 /// does not match.
-pub const API_VERSION: u32 = 19;
+pub const API_VERSION: u32 = 20;
 
 /// HTTP header carrying [`API_VERSION`] on API requests.
 pub const API_VERSION_HEADER: &str = "x-address-explorer-api-version";
@@ -33,7 +33,7 @@ mod tests {
     use super::API_VERSION;
 
     #[test]
-    fn api_version_is_nineteen() {
-        assert_eq!(API_VERSION, 19);
+    fn api_version_is_twenty() {
+        assert_eq!(API_VERSION, 20);
     }
 }

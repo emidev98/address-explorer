@@ -1,5 +1,6 @@
 //! Browser wrappers for the catalog endpoints.
 
+use crate::domain::address::StoredAddress;
 use crate::domain::catalog::{
     CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
     CatalogImportPreview, CatalogImportSummary, CatalogProvider, CatalogProviderDraft,
@@ -17,6 +18,20 @@ pub async fn list_catalog_providers_api(
         "catalogs.list_providers",
         &path,
         { "kind": kind, "query": query }
+    )
+}
+
+// Used by the provider address subrows in the catalog settings screen.
+#[allow(dead_code)]
+pub async fn list_catalog_provider_addresses_api(
+    kind: String,
+    id: i64,
+) -> Result<Vec<StoredAddress>, ServerFnError> {
+    let path = format!("/api/settings/catalogs/{kind}/providers/{id}/addresses");
+    crate::web_get_query!(
+        "catalogs.list_provider_addresses",
+        &path,
+        { "kind": kind, "id": id }
     )
 }
 

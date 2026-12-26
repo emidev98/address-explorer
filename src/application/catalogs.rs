@@ -1,9 +1,11 @@
 //! Catalog service: CRUD, the category taxonomy, cascade deletion, and the
 //! create-only CSV import for the exchange and wallet provider catalogs.
 use crate::application::ProgressReporter;
+use crate::data::repositories::addresses as address_repository;
 use crate::data::repositories::catalogs as catalog_repository;
 use crate::data::repositories::catalogs::{CatalogListParams, CatalogProviderSortColumn};
 use crate::data::{Database, DatabaseError};
+use crate::domain::address::StoredAddress;
 use crate::domain::catalog::csv as catalog_csv;
 use crate::domain::catalog::{
     CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
@@ -73,6 +75,18 @@ impl CatalogService {
         catalog_repository::get_provider(&self.database, kind, id)?.ok_or_else(|| {
             CatalogServiceError::NotFound(format!("The {} was not found.", kind.singular_label()))
         })
+    }
+    pub fn list_provider_addresses(
+        &self,
+        kind: CatalogKind,
+        id: i64,
+    ) -> Result<Vec<StoredAddress>, CatalogServiceError> {
+        self.get_provider(kind, id)?;
+        Ok(address_repository::list_provider_addresses(
+            &self.database,
+            kind,
+            id,
+        )?)
     }
     pub fn create_provider(
         &self,
@@ -495,6 +509,60 @@ mod tests {
             )
             .unwrap_err();
         assert!(matches!(platform, CatalogServiceError::Validation(_)));
+    }
+    #[test]
+    fn provider_addresses_are_validated_and_include_zero_balance_rows(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let database = Database::open_in_memory()?;
+        let service = CatalogService::connect(database.clone());
+        let wallet = service.create_provider(CatalogKind::Wallet, draft("Vault", None))?;
+        let exchange = service.create_provider(CatalogKind::Exchange, draft("Desk", None))?;
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: "bc1qservice-exchange".to_string(),
+                exchange_id: Some(exchange.id),
+                ..StoredAddress::default()
+            },
+        )?;
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: "bc1qservice-wallet".to_string(),
+                wallet_id: Some(wallet.id),
+                ..StoredAddress::default()
+            },
+        )?;
+        let exchange_rows = service.list_provider_addresses(CatalogKind::Exchange, exchange.id)?;
+        assert_eq!(
+            exchange_rows
+                .iter()
+                .map(|row| row.address.as_str())
+                .collect::<Vec<_>>(),
+            ["bc1qservice-exchange"]
+        );
+        assert_eq!(exchange_rows[0].chain_funded_txo_sum, 0);
+        let wallet_rows = service.list_provider_addresses(CatalogKind::Wallet, wallet.id)?;
+        assert_eq!(
+            wallet_rows
+                .iter()
+                .map(|row| row.address.as_str())
+                .collect::<Vec<_>>(),
+            ["bc1qservice-wallet"]
+        );
+        match service.list_provider_addresses(CatalogKind::Exchange, 999_999) {
+            Err(CatalogServiceError::NotFound(message)) => {
+                assert_eq!(message, "The exchange provider was not found.");
+            }
+            other => panic!("missing exchange provider was not rejected: {other:?}"),
+        }
+        match service.list_provider_addresses(CatalogKind::Wallet, 999_999) {
+            Err(CatalogServiceError::NotFound(message)) => {
+                assert_eq!(message, "The wallet provider was not found.");
+            }
+            other => panic!("missing wallet provider was not rejected: {other:?}"),
+        }
+        Ok(())
     }
     #[test]
     fn listings_reject_platform_sorting_for_exchanges_and_clamp_pages() {
