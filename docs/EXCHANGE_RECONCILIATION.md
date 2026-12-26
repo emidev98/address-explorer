@@ -180,6 +180,9 @@ never changes ledger amounts, fees, dates, or the match state.
 ## 7. Failures and limits
 
 - A valid-looking uncached txid stays unmatched instead of falling back.
+- Manual linking requires a 64-character hexadecimal txid; input is trimmed
+  and lowercased before cached lookup, duplicate comparison, and storage, and
+  cached lookup is case-insensitive.
 - Two equal top scores, or a lead below `0.05`, stay unmatched.
 - Missing price, rate, or fee is neutral, never a reject.
 - Price deviations above `10 %` and fees outside `0.25..=4.0` reject.
