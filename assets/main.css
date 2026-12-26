@@ -1435,7 +1435,7 @@ select.md3-input option {
     flex-direction: column;
     gap: 0.85rem;
     padding: 1.1rem;
-    animation: md3-exchange-slide-in 160ms ease-out;
+    animation: md3-exchange-slide-in var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard-decelerate);
 }
 
 @keyframes md3-exchange-slide-in {
