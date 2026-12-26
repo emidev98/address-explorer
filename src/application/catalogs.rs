@@ -2,13 +2,13 @@
 //! create-only CSV import for the exchange and wallet provider catalogs.
 use crate::application::ProgressReporter;
 use crate::data::repositories::catalogs as catalog_repository;
-use crate::data::repositories::catalogs::{CatalogListParams, CatalogTypeSortColumn};
+use crate::data::repositories::catalogs::{CatalogListParams, CatalogProviderSortColumn};
 use crate::data::{Database, DatabaseError};
 use crate::domain::catalog::csv as catalog_csv;
 use crate::domain::catalog::{
     CatalogBulkTarget, CatalogCategory, CatalogDeleteOutcome, CatalogDeletePreview, CatalogEntry,
-    CatalogImportPreview, CatalogImportSummary, CatalogKind, CatalogType, CatalogTypeDraft,
-    CatalogTypePage, NormalizedCatalogTypeDraft, MAX_NAME_LENGTH,
+    CatalogImportPreview, CatalogImportSummary, CatalogKind, CatalogProvider, CatalogProviderDraft,
+    CatalogProviderPage, NormalizedCatalogProviderDraft, MAX_NAME_LENGTH,
 };
 use crate::domain::table::{SortDirection, TableQuery};
 use std::collections::HashSet;
@@ -45,15 +45,15 @@ impl CatalogService {
         self
     }
     /// One page of providers plus the global KPI totals.
-    pub fn list_types(
+    pub fn list_providers(
         &self,
         kind: CatalogKind,
         query: &TableQuery,
-    ) -> Result<CatalogTypePage, CatalogServiceError> {
+    ) -> Result<CatalogProviderPage, CatalogServiceError> {
         let sort = parse_sort(query.sort_by.as_deref(), query.sort_dir, kind)?;
         let page_size = query.page_size.clamp(1, MAX_PAGE_SIZE);
         let offset = u64::from(query.page) * u64::from(page_size);
-        let page = catalog_repository::list_types(
+        let page = catalog_repository::list_providers(
             &self.database,
             kind,
             &CatalogListParams {
@@ -63,32 +63,36 @@ impl CatalogService {
             },
         )?;
         let totals = catalog_repository::totals(&self.database, kind)?;
-        Ok(CatalogTypePage { page, totals })
+        Ok(CatalogProviderPage { page, totals })
     }
-    pub fn get_type(&self, kind: CatalogKind, id: i64) -> Result<CatalogType, CatalogServiceError> {
-        catalog_repository::get_type(&self.database, kind, id)?.ok_or_else(|| {
+    pub fn get_provider(
+        &self,
+        kind: CatalogKind,
+        id: i64,
+    ) -> Result<CatalogProvider, CatalogServiceError> {
+        catalog_repository::get_provider(&self.database, kind, id)?.ok_or_else(|| {
             CatalogServiceError::NotFound(format!("The {} was not found.", kind.singular_label()))
         })
     }
-    pub fn create_type(
+    pub fn create_provider(
         &self,
         kind: CatalogKind,
-        draft: CatalogTypeDraft,
-    ) -> Result<CatalogType, CatalogServiceError> {
+        draft: CatalogProviderDraft,
+    ) -> Result<CatalogProvider, CatalogServiceError> {
         let draft = normalize_draft(kind, draft)?;
         self.ensure_name_available(kind, &draft.name, None)?;
         self.ensure_slug_available(kind, &draft.slug, None)?;
         self.ensure_category(kind, draft.category_id)?;
-        let id = catalog_repository::insert_type(&self.database, kind, &draft)?;
-        self.get_type(kind, id)
+        let id = catalog_repository::insert_provider(&self.database, kind, &draft)?;
+        self.get_provider(kind, id)
     }
-    pub fn update_type(
+    pub fn update_provider(
         &self,
         kind: CatalogKind,
         id: i64,
-        mut draft: CatalogTypeDraft,
-    ) -> Result<CatalogType, CatalogServiceError> {
-        let existing = self.get_type(kind, id)?;
+        mut draft: CatalogProviderDraft,
+    ) -> Result<CatalogProvider, CatalogServiceError> {
+        let existing = self.get_provider(kind, id)?;
         if draft
             .slug
             .as_deref()
@@ -101,18 +105,18 @@ impl CatalogService {
         let draft = normalize_draft(kind, draft)?;
         if draft.slug != existing.slug {
             return Err(CatalogServiceError::Validation(
-                "The slug cannot change after the type is created.".to_string(),
+                "The slug cannot change after the provider is created.".to_string(),
             ));
         }
         self.ensure_name_available(kind, &draft.name, Some(id))?;
         self.ensure_category(kind, draft.category_id)?;
-        if !catalog_repository::update_type(&self.database, kind, id, &draft)? {
+        if !catalog_repository::update_provider(&self.database, kind, id, &draft)? {
             return Err(CatalogServiceError::NotFound(format!(
                 "The {} was not found.",
                 kind.singular_label()
             )));
         }
-        self.get_type(kind, id)
+        self.get_provider(kind, id)
     }
     /// Impact of deleting the given providers.
     pub fn delete_preview(
@@ -132,7 +136,7 @@ impl CatalogService {
     }
     /// Delete providers. Without `cascade`, rows with related addresses,
     /// transactions, or exchange accounts ask for confirmation first.
-    pub fn delete_types(
+    pub fn delete_providers(
         &self,
         kind: CatalogKind,
         target: &CatalogBulkTarget,
@@ -151,7 +155,7 @@ impl CatalogService {
                 preview,
             )));
         }
-        let summary = catalog_repository::delete_types(&self.database, kind, &ids)?;
+        let summary = catalog_repository::delete_providers(&self.database, kind, &ids)?;
         Ok(CatalogDeleteOutcome::Deleted(summary))
     }
     pub fn list_categories(
@@ -252,7 +256,7 @@ impl CatalogService {
         }
         let total_rows = plan.preview.total_rows as u64;
         let created =
-            catalog_repository::insert_imported_types(&self.database, kind, &plan.drafts)?;
+            catalog_repository::insert_imported_providers(&self.database, kind, &plan.drafts)?;
         if total_rows > 0 {
             self.progress.determinate(total_rows, total_rows);
         }
@@ -343,8 +347,8 @@ impl CatalogService {
 }
 fn normalize_draft(
     kind: CatalogKind,
-    draft: CatalogTypeDraft,
-) -> Result<NormalizedCatalogTypeDraft, CatalogServiceError> {
+    draft: CatalogProviderDraft,
+) -> Result<NormalizedCatalogProviderDraft, CatalogServiceError> {
     draft.normalize(kind).map_err(|error| {
         CatalogServiceError::Validation(format!("{}: {}", error.field.label(), error.message))
     })
@@ -356,7 +360,7 @@ fn resolve_ids(
 ) -> Result<Vec<i64>, CatalogServiceError> {
     match target {
         CatalogBulkTarget::Selection { ids } => normalize_ids(ids),
-        CatalogBulkTarget::All => Ok(catalog_repository::list_type_ids(database, kind)?),
+        CatalogBulkTarget::All => Ok(catalog_repository::list_provider_ids(database, kind)?),
     }
 }
 /// Deduplicate and validate a delete id list.
@@ -366,7 +370,7 @@ fn normalize_ids(ids: &[i64]) -> Result<Vec<i64>, CatalogServiceError> {
     unique.dedup();
     if unique.is_empty() {
         return Err(CatalogServiceError::Validation(
-            "Select at least one type.".to_string(),
+            "Select at least one provider.".to_string(),
         ));
     }
     Ok(unique)
@@ -389,15 +393,15 @@ fn parse_sort(
     key: Option<&str>,
     direction: SortDirection,
     kind: CatalogKind,
-) -> Result<Option<(CatalogTypeSortColumn, SortDirection)>, CatalogServiceError> {
+) -> Result<Option<(CatalogProviderSortColumn, SortDirection)>, CatalogServiceError> {
     let Some(key) = key else {
         return Ok(None);
     };
-    let column = CatalogTypeSortColumn::from_key(key)
+    let column = CatalogProviderSortColumn::from_key(key)
         .ok_or_else(|| CatalogServiceError::Validation(format!("Unknown sort column: {key}")))?;
-    if kind == CatalogKind::Exchange && column == CatalogTypeSortColumn::Platform {
+    if kind == CatalogKind::Exchange && column == CatalogProviderSortColumn::Platform {
         return Err(CatalogServiceError::Validation(
-            "Platform applies only to wallet types.".to_string(),
+            "Platform applies only to wallet providers.".to_string(),
         ));
     }
     Ok(Some((column, direction)))
@@ -415,11 +419,11 @@ mod tests {
             ..TableQuery::default()
         }
     }
-    fn draft(name: &str, category_id: Option<i64>) -> CatalogTypeDraft {
-        CatalogTypeDraft {
+    fn draft(name: &str, category_id: Option<i64>) -> CatalogProviderDraft {
+        CatalogProviderDraft {
             name: name.to_string(),
             category_id,
-            ..CatalogTypeDraft::default()
+            ..CatalogProviderDraft::default()
         }
     }
     #[test]
@@ -427,24 +431,24 @@ mod tests {
         let database = Database::open_in_memory().unwrap();
         let service = CatalogService::connect(database);
         let created = service
-            .create_type(CatalogKind::Wallet, draft("Acme", Some(2)))
+            .create_provider(CatalogKind::Wallet, draft("Acme", Some(2)))
             .unwrap();
         assert_eq!(created.slug, "acme");
         assert_eq!(created.category_name.as_deref(), Some("Software wallet"));
         let duplicate = service
-            .create_type(CatalogKind::Wallet, draft("acme", None))
+            .create_provider(CatalogKind::Wallet, draft("acme", None))
             .unwrap_err();
         assert!(matches!(
             duplicate,
             CatalogServiceError::DuplicateName { .. }
         ));
         let duplicate_slug = service
-            .create_type(
+            .create_provider(
                 CatalogKind::Wallet,
-                CatalogTypeDraft {
+                CatalogProviderDraft {
                     name: "Another".to_string(),
                     slug: Some("acme".to_string()),
-                    ..CatalogTypeDraft::default()
+                    ..CatalogProviderDraft::default()
                 },
             )
             .unwrap_err();
@@ -453,10 +457,10 @@ mod tests {
             CatalogServiceError::DuplicateSlug { .. }
         ));
         let updated = service
-            .update_type(
+            .update_provider(
                 CatalogKind::Wallet,
                 created.id,
-                CatalogTypeDraft {
+                CatalogProviderDraft {
                     name: "Acme Renamed".to_string(),
                     slug: Some("acme".to_string()),
                     category_id: Some(3),
@@ -470,10 +474,10 @@ mod tests {
         assert_eq!(updated.slug, "acme");
         assert_eq!(updated.brand_color, Some("#AABBCC".to_string()));
         let locked = service
-            .update_type(
+            .update_provider(
                 CatalogKind::Wallet,
                 created.id,
-                CatalogTypeDraft {
+                CatalogProviderDraft {
                     slug: Some("acme-nuevo".to_string()),
                     ..draft("Acme Renamed", None)
                 },
@@ -481,12 +485,12 @@ mod tests {
             .unwrap_err();
         assert!(matches!(locked, CatalogServiceError::Validation(_)));
         let platform = service
-            .create_type(
+            .create_provider(
                 CatalogKind::Exchange,
-                CatalogTypeDraft {
+                CatalogProviderDraft {
                     name: "Not a wallet".to_string(),
                     platform: Some(WalletPlatform::Software),
-                    ..CatalogTypeDraft::default()
+                    ..CatalogProviderDraft::default()
                 },
             )
             .unwrap_err();
@@ -500,14 +504,14 @@ mod tests {
         let mut exchange_query = query();
         exchange_query.sort_by = Some("platform".to_string());
         assert!(matches!(
-            service.list_types(CatalogKind::Exchange, &exchange_query),
+            service.list_providers(CatalogKind::Exchange, &exchange_query),
             Err(CatalogServiceError::Validation(_))
         ),);
         let mut wallet_query = query();
         wallet_query.page_size = 0;
         wallet_query.sort_by = Some("platform".to_string());
         let page = service
-            .list_types(CatalogKind::Wallet, &wallet_query)
+            .list_providers(CatalogKind::Wallet, &wallet_query)
             .unwrap();
         assert_eq!(page.page.items.len(), 1);
         assert_eq!(page.totals.providers, 18);
@@ -517,10 +521,10 @@ mod tests {
         let database = Database::open_in_memory().unwrap();
         let service = CatalogService::connect(database.clone());
         let created = service
-            .create_type(CatalogKind::Wallet, draft("Acme", Some(2)))
+            .create_provider(CatalogKind::Wallet, draft("Acme", Some(2)))
             .unwrap();
         let outcome = service
-            .delete_types(
+            .delete_providers(
                 CatalogKind::Wallet,
                 &CatalogBulkTarget::Selection {
                     ids: vec![created.id],
@@ -539,7 +543,7 @@ mod tests {
         )
         .unwrap();
         let seeded = service
-            .delete_types(
+            .delete_providers(
                 CatalogKind::Exchange,
                 &CatalogBulkTarget::Selection { ids: vec![1] },
                 false,
@@ -583,7 +587,7 @@ mod tests {
             .unwrap(); // allow-unwrap: test setup.
         assert!(preview.provider_count >= 18);
         let outcome = service
-            .delete_types(CatalogKind::Wallet, &CatalogBulkTarget::All, true)
+            .delete_providers(CatalogKind::Wallet, &CatalogBulkTarget::All, true)
             .unwrap(); // allow-unwrap: test setup.
         match outcome {
             CatalogDeleteOutcome::Deleted(summary) => {
@@ -614,7 +618,7 @@ mod tests {
         assert_eq!(summary.invalid_rows, 0);
         assert_eq!(summary.uncategorized_rows, 1);
         let page = service
-            .list_types(
+            .list_providers(
                 CatalogKind::Wallet,
                 &TableQuery {
                     page_size: 100,

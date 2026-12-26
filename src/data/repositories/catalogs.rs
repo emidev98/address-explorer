@@ -8,20 +8,20 @@ use super::placeholders;
 use crate::data::{Database, DatabaseError};
 use crate::domain::catalog::{
     CatalogCategory, CatalogDeletePreview, CatalogDeleteSummary, CatalogEntry, CatalogKind,
-    CatalogTotals, CatalogType, CustodyModel, NormalizedCatalogTypeDraft, WalletPlatform,
+    CatalogProvider, CatalogTotals, CustodyModel, NormalizedCatalogProviderDraft, WalletPlatform,
 };
 use crate::domain::table::{SortDirection, TablePage};
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension, TransactionBehavior};
 /// Sortable columns of a provider listing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CatalogTypeSortColumn {
+pub enum CatalogProviderSortColumn {
     Name,
     Category,
     Custody,
     Platform,
     AddressCount,
 }
-impl CatalogTypeSortColumn {
+impl CatalogProviderSortColumn {
     pub fn from_key(key: &str) -> Option<Self> {
         match key {
             "name" => Some(Self::Name),
@@ -51,25 +51,25 @@ impl CatalogTypeSortColumn {
 /// Paging and sorting of one provider listing.
 #[derive(Debug, Clone)]
 pub struct CatalogListParams {
-    pub sort: Option<(CatalogTypeSortColumn, SortDirection)>,
+    pub sort: Option<(CatalogProviderSortColumn, SortDirection)>,
     pub limit: u32,
     pub offset: u64,
 }
 #[derive(Debug, Clone, Copy)]
 struct CatalogTables {
-    types: &'static str,
+    providers: &'static str,
     categories: &'static str,
     owner_column: &'static str,
 }
 fn tables(kind: CatalogKind) -> CatalogTables {
     match kind {
         CatalogKind::Exchange => CatalogTables {
-            types: "exchanges_types",
+            providers: "exchanges_types",
             categories: "exchange_categories",
             owner_column: "exchange_id",
         },
         CatalogKind::Wallet => CatalogTables {
-            types: "wallets_types",
+            providers: "wallets_types",
             categories: "wallet_categories",
             owner_column: "wallet_id",
         },
@@ -91,10 +91,10 @@ fn select_columns(kind: CatalogKind) -> &'static str {
         }
     }
 }
-fn type_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogType> {
+fn provider_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogProvider> {
     let custody: Option<String> = row.get(5)?;
     let platform: Option<String> = row.get(6)?;
-    Ok(CatalogType {
+    Ok(CatalogProvider {
         id: row.get(0)?,
         name: row.get(1)?,
         slug: row.get(2)?,
@@ -107,11 +107,11 @@ fn type_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CatalogType> {
     })
 }
 /// Read one page of providers.
-pub fn list_types(
+pub fn list_providers(
     database: &Database,
     kind: CatalogKind,
     params: &CatalogListParams,
-) -> Result<TablePage<CatalogType>, DatabaseError> {
+) -> Result<TablePage<CatalogProvider>, DatabaseError> {
     let tables = tables(kind);
     let (order, direction) = params
         .sort
@@ -119,12 +119,12 @@ pub fn list_types(
         .unwrap_or(("t.name COLLATE NOCASE", "ASC"));
     let sql = format!(
         "SELECT {columns}
-         FROM {types} t
+         FROM {providers} t
          LEFT JOIN {categories} c ON c.id = t.category_id
          ORDER BY {order} {direction}, t.id {direction}
          LIMIT ?1 OFFSET ?2",
         columns = select_columns(kind),
-        types = tables.types,
+        providers = tables.providers,
         categories = tables.categories,
     );
     let connection = database.connection()?;
@@ -134,7 +134,7 @@ pub fn list_types(
             i64::from(params.limit),
             i64::try_from(params.offset).unwrap_or(i64::MAX)
         ],
-        type_from_row,
+        provider_from_row,
     )?;
     let mut items = Vec::new();
     for row in rows {
@@ -142,7 +142,10 @@ pub fn list_types(
     }
     drop(statement);
     let total: i64 = connection.query_row(
-        &format!("SELECT COUNT(*) FROM {types}", types = tables.types),
+        &format!(
+            "SELECT COUNT(*) FROM {providers}",
+            providers = tables.providers
+        ),
         [],
         |row| row.get(0),
     )?;
@@ -155,11 +158,11 @@ pub fn list_types(
 pub fn totals(database: &Database, kind: CatalogKind) -> Result<CatalogTotals, DatabaseError> {
     let tables = tables(kind);
     let sql = format!(
-        "SELECT (SELECT COUNT(*) FROM {types}),
+        "SELECT (SELECT COUNT(*) FROM {providers}),
                 (SELECT COUNT(*) FROM {categories}),
                 (SELECT COUNT(*) FROM addresses WHERE {owner} IS NOT NULL),
-                (SELECT COUNT(*) FROM {types} WHERE category_id IS NULL)",
-        types = tables.types,
+                (SELECT COUNT(*) FROM {providers} WHERE category_id IS NULL)",
+        providers = tables.providers,
         categories = tables.categories,
         owner = tables.owner_column,
     );
@@ -183,10 +186,10 @@ pub fn list_options(
     let tables = tables(kind);
     let sql = format!(
         "SELECT t.id, t.name, t.slug, c.name, t.brand_color
-         FROM {types} t
+         FROM {providers} t
          LEFT JOIN {categories} c ON c.id = t.category_id
          ORDER BY t.name COLLATE NOCASE, t.id",
-        types = tables.types,
+        providers = tables.providers,
         categories = tables.categories,
     );
     let connection = database.connection()?;
@@ -207,24 +210,24 @@ pub fn list_options(
     Ok(entries)
 }
 /// Read one provider with its category and address count.
-pub fn get_type(
+pub fn get_provider(
     database: &Database,
     kind: CatalogKind,
     id: i64,
-) -> Result<Option<CatalogType>, DatabaseError> {
+) -> Result<Option<CatalogProvider>, DatabaseError> {
     let tables = tables(kind);
     let sql = format!(
         "SELECT {columns}
-         FROM {types} t
+         FROM {providers} t
          LEFT JOIN {categories} c ON c.id = t.category_id
          WHERE t.id = ?1",
         columns = select_columns(kind),
-        types = tables.types,
+        providers = tables.providers,
         categories = tables.categories,
     );
     let connection = database.connection()?;
     connection
-        .query_row(&sql, [id], type_from_row)
+        .query_row(&sql, [id], provider_from_row)
         .optional()
         .map_err(Into::into)
 }
@@ -238,10 +241,10 @@ pub fn find_by_name(
 ) -> Result<Option<i64>, DatabaseError> {
     let tables = tables(kind);
     let sql = format!(
-        "SELECT t.id FROM {types} t
+        "SELECT t.id FROM {providers} t
          WHERE t.name = ?1 COLLATE NOCASE AND (?2 IS NULL OR t.id <> ?2)
          LIMIT 1",
-        types = tables.types,
+        providers = tables.providers,
     );
     let connection = database.connection()?;
     connection
@@ -250,12 +253,19 @@ pub fn find_by_name(
         .map_err(Into::into)
 }
 /// Whether a provider id exists in the kind's table.
-pub fn type_exists(database: &Database, kind: CatalogKind, id: i64) -> Result<bool, DatabaseError> {
+pub fn provider_exists(
+    database: &Database,
+    kind: CatalogKind,
+    id: i64,
+) -> Result<bool, DatabaseError> {
     let tables = tables(kind);
     let connection = database.connection()?;
     connection
         .query_row(
-            &format!("SELECT 1 FROM {types} WHERE id = ?1", types = tables.types),
+            &format!(
+                "SELECT 1 FROM {providers} WHERE id = ?1",
+                providers = tables.providers
+            ),
             [id],
             |_| Ok(()),
         )
@@ -264,12 +274,12 @@ pub fn type_exists(database: &Database, kind: CatalogKind, id: i64) -> Result<bo
         .map_err(Into::into)
 }
 /// Compatibility helper used by the address service.
-pub fn exchange_type_exists(database: &Database, id: i64) -> Result<bool, DatabaseError> {
-    type_exists(database, CatalogKind::Exchange, id)
+pub fn exchange_provider_exists(database: &Database, id: i64) -> Result<bool, DatabaseError> {
+    provider_exists(database, CatalogKind::Exchange, id)
 }
 /// Compatibility helper used by the address service.
-pub fn wallet_type_exists(database: &Database, id: i64) -> Result<bool, DatabaseError> {
-    type_exists(database, CatalogKind::Wallet, id)
+pub fn wallet_provider_exists(database: &Database, id: i64) -> Result<bool, DatabaseError> {
+    provider_exists(database, CatalogKind::Wallet, id)
 }
 /// Find a provider id by slug.
 pub fn find_by_slug(
@@ -280,10 +290,10 @@ pub fn find_by_slug(
 ) -> Result<Option<i64>, DatabaseError> {
     let tables = tables(kind);
     let sql = format!(
-        "SELECT t.id FROM {types} t
+        "SELECT t.id FROM {providers} t
          WHERE t.slug = ?1 AND (?2 IS NULL OR t.id <> ?2)
          LIMIT 1",
-        types = tables.types,
+        providers = tables.providers,
     );
     let connection = database.connection()?;
     connection
@@ -291,10 +301,10 @@ pub fn find_by_slug(
         .optional()
         .map_err(Into::into)
 }
-fn insert_type_row(
+fn insert_provider_row(
     connection: &Connection,
     kind: CatalogKind,
-    draft: &NormalizedCatalogTypeDraft,
+    draft: &NormalizedCatalogProviderDraft,
 ) -> Result<i64, DatabaseError> {
     match kind {
         CatalogKind::Exchange => {
@@ -330,20 +340,20 @@ fn insert_type_row(
     Ok(connection.last_insert_rowid())
 }
 /// Insert one provider and return its id.
-pub fn insert_type(
+pub fn insert_provider(
     database: &Database,
     kind: CatalogKind,
-    draft: &NormalizedCatalogTypeDraft,
+    draft: &NormalizedCatalogProviderDraft,
 ) -> Result<i64, DatabaseError> {
     let connection = database.connection()?;
-    insert_type_row(&connection, kind, draft)
+    insert_provider_row(&connection, kind, draft)
 }
 /// Update one provider. Returns whether the row existed.
-pub fn update_type(
+pub fn update_provider(
     database: &Database,
     kind: CatalogKind,
     id: i64,
-    draft: &NormalizedCatalogTypeDraft,
+    draft: &NormalizedCatalogProviderDraft,
 ) -> Result<bool, DatabaseError> {
     let connection = database.connection()?;
     let updated = match kind {
@@ -385,7 +395,10 @@ pub fn list_identities(
     kind: CatalogKind,
 ) -> Result<Vec<(String, String)>, DatabaseError> {
     let tables = tables(kind);
-    let sql = format!("SELECT name, slug FROM {types}", types = tables.types);
+    let sql = format!(
+        "SELECT name, slug FROM {providers}",
+        providers = tables.providers
+    );
     let connection = database.connection()?;
     let mut statement = connection.prepare(&sql)?;
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
@@ -403,10 +416,10 @@ pub fn list_categories(
     let tables = tables(kind);
     let sql = format!(
         "SELECT c.id, c.name,
-                (SELECT COUNT(*) FROM {types} t WHERE t.category_id = c.id)
+                (SELECT COUNT(*) FROM {providers} t WHERE t.category_id = c.id)
          FROM {categories} c
          ORDER BY c.name COLLATE NOCASE, c.id",
-        types = tables.types,
+        providers = tables.providers,
         categories = tables.categories,
     );
     let connection = database.connection()?;
@@ -434,10 +447,10 @@ pub fn get_category(
     let tables = tables(kind);
     let sql = format!(
         "SELECT c.id, c.name,
-                (SELECT COUNT(*) FROM {types} t WHERE t.category_id = c.id)
+                (SELECT COUNT(*) FROM {providers} t WHERE t.category_id = c.id)
          FROM {categories} c
          WHERE c.id = ?1",
-        types = tables.types,
+        providers = tables.providers,
         categories = tables.categories,
     );
     let connection = database.connection()?;
@@ -508,8 +521,8 @@ fn provider_ids_for_category(
 ) -> Result<Vec<i64>, DatabaseError> {
     let tables = tables(kind);
     let sql = format!(
-        "SELECT id FROM {types} WHERE category_id = ?1",
-        types = tables.types,
+        "SELECT id FROM {providers} WHERE category_id = ?1",
+        providers = tables.providers,
     );
     let mut statement = connection.prepare(&sql)?;
     let rows = statement.query_map([category_id], |row| row.get(0))?;
@@ -531,8 +544,8 @@ fn delete_preview_with_connection(
     let placeholders = placeholders(ids.len());
     let provider_count: i64 = connection.query_row(
         &format!(
-            "SELECT COUNT(*) FROM {types} WHERE id IN ({placeholders})",
-            types = tables.types,
+            "SELECT COUNT(*) FROM {providers} WHERE id IN ({placeholders})",
+            providers = tables.providers,
         ),
         params_from_iter(ids.iter()),
         |row| row.get(0),
@@ -591,12 +604,15 @@ fn delete_preview_with_connection(
     })
 }
 /// Ids of every provider of one catalog kind, ordered by id.
-pub fn list_type_ids(database: &Database, kind: CatalogKind) -> Result<Vec<i64>, DatabaseError> {
+pub fn list_provider_ids(
+    database: &Database,
+    kind: CatalogKind,
+) -> Result<Vec<i64>, DatabaseError> {
     let tables = tables(kind);
     let connection = database.connection()?;
     let mut statement = connection.prepare(&format!(
-        "SELECT id FROM {types} ORDER BY id",
-        types = tables.types,
+        "SELECT id FROM {providers} ORDER BY id",
+        providers = tables.providers,
     ))?;
     let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -610,7 +626,7 @@ pub fn delete_preview(
     let connection = database.connection()?;
     delete_preview_with_connection(&connection, kind, ids)
 }
-fn delete_types_in_transaction(
+fn delete_providers_in_transaction(
     transaction: &rusqlite::Transaction<'_>,
     kind: CatalogKind,
     ids: &[i64],
@@ -636,8 +652,8 @@ fn delete_types_in_transaction(
     }
     let providers = transaction.execute(
         &format!(
-            "DELETE FROM {types} WHERE id IN ({placeholders})",
-            types = tables.types,
+            "DELETE FROM {providers} WHERE id IN ({placeholders})",
+            providers = tables.providers,
         ),
         params_from_iter(ids.iter()),
     )?;
@@ -653,14 +669,14 @@ fn delete_types_in_transaction(
 /// Delete providers and every row that depends on them in one transaction.
 /// Addresses cascade to their stored transactions; exchange accounts cascade
 /// to their ledger rows.
-pub fn delete_types(
+pub fn delete_providers(
     database: &Database,
     kind: CatalogKind,
     ids: &[i64],
 ) -> Result<CatalogDeleteSummary, DatabaseError> {
     let mut connection = database.connection()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let summary = delete_types_in_transaction(&transaction, kind, ids)?;
+    let summary = delete_providers_in_transaction(&transaction, kind, ids)?;
     transaction.commit()?;
     Ok(summary)
 }
@@ -703,7 +719,7 @@ pub fn delete_category(
     let mut summary = if provider_ids.is_empty() {
         CatalogDeleteSummary::default()
     } else {
-        delete_types_in_transaction(&transaction, kind, &provider_ids)?
+        delete_providers_in_transaction(&transaction, kind, &provider_ids)?
     };
     let categories = transaction.execute(
         &format!(
@@ -717,10 +733,10 @@ pub fn delete_category(
     Ok(summary)
 }
 /// Insert already validated import rows in one transaction.
-pub fn insert_imported_types(
+pub fn insert_imported_providers(
     database: &Database,
     kind: CatalogKind,
-    drafts: &[NormalizedCatalogTypeDraft],
+    drafts: &[NormalizedCatalogProviderDraft],
 ) -> Result<usize, DatabaseError> {
     if drafts.is_empty() {
         return Ok(0);
@@ -728,7 +744,7 @@ pub fn insert_imported_types(
     let mut connection = database.connection()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     for draft in drafts {
-        insert_type_row(&transaction, kind, draft)?;
+        insert_provider_row(&transaction, kind, draft)?;
     }
     transaction.commit()?;
     Ok(drafts.len())
@@ -740,22 +756,22 @@ mod tests {
         addresses as address_repository, exchanges as exchange_repository,
     };
     use crate::domain::address::StoredAddress;
-    use crate::domain::catalog::CatalogTypeDraft;
-    fn draft(name: &str, category_id: Option<i64>) -> NormalizedCatalogTypeDraft {
-        CatalogTypeDraft {
+    use crate::domain::catalog::CatalogProviderDraft;
+    fn draft(name: &str, category_id: Option<i64>) -> NormalizedCatalogProviderDraft {
+        CatalogProviderDraft {
             name: name.to_string(),
             category_id,
-            ..CatalogTypeDraft::default()
+            ..CatalogProviderDraft::default()
         }
         .normalize(CatalogKind::Wallet)
         .unwrap()
     }
-    fn exchange_draft(name: &str) -> NormalizedCatalogTypeDraft {
-        CatalogTypeDraft {
+    fn exchange_draft(name: &str) -> NormalizedCatalogProviderDraft {
+        CatalogProviderDraft {
             name: name.to_string(),
             category_id: Some(1),
             custody_model: Some(CustodyModel::Custodial),
-            ..CatalogTypeDraft::default()
+            ..CatalogProviderDraft::default()
         }
         .normalize(CatalogKind::Exchange)
         .unwrap()
@@ -770,7 +786,7 @@ mod tests {
     }
     fn list_params() -> CatalogListParams {
         CatalogListParams {
-            sort: Some((CatalogTypeSortColumn::Name, SortDirection::Asc)),
+            sort: Some((CatalogProviderSortColumn::Name, SortDirection::Asc)),
             limit: 25,
             offset: 0,
         }
@@ -785,7 +801,7 @@ mod tests {
         let binance_id = find_by_name(&database, CatalogKind::Exchange, "Binance", None)
             .unwrap()
             .unwrap();
-        let binance = get_type(&database, CatalogKind::Exchange, binance_id)
+        let binance = get_provider(&database, CatalogKind::Exchange, binance_id)
             .unwrap()
             .unwrap();
         assert_eq!(binance.name, "Binance");
@@ -798,7 +814,7 @@ mod tests {
         let ledger_id = find_by_name(&database, CatalogKind::Wallet, "Ledger", None)
             .unwrap()
             .unwrap();
-        let ledger = get_type(&database, CatalogKind::Wallet, ledger_id)
+        let ledger = get_provider(&database, CatalogKind::Wallet, ledger_id)
             .unwrap()
             .unwrap();
         assert_eq!(ledger.category_name.as_deref(), Some("Hardware wallet"));
@@ -828,16 +844,16 @@ mod tests {
     fn sorting_and_pagination_work() {
         let database = Database::open_in_memory().unwrap();
         let params = CatalogListParams {
-            sort: Some((CatalogTypeSortColumn::Name, SortDirection::Desc)),
+            sort: Some((CatalogProviderSortColumn::Name, SortDirection::Desc)),
             limit: 2,
             ..list_params()
         };
-        let page = list_types(&database, CatalogKind::Wallet, &params).unwrap();
+        let page = list_providers(&database, CatalogKind::Wallet, &params).unwrap(); // allow-unwrap: test setup.
         assert_eq!(page.total, 18);
         assert_eq!(page.items.len(), 2);
         assert_eq!(page.items[0].name, "Wasabi Wallet");
         assert_eq!(page.items[1].name, "Trust Wallet");
-        let second = list_types(
+        let second = list_providers(
             &database,
             CatalogKind::Wallet,
             &CatalogListParams {
@@ -852,8 +868,9 @@ mod tests {
     #[test]
     fn provider_crud_checks_duplicates_and_locks_nothing_at_this_layer() {
         let database = Database::open_in_memory().unwrap();
-        let created = insert_type(&database, CatalogKind::Wallet, &draft("Acme", Some(2))).unwrap();
-        let stored = get_type(&database, CatalogKind::Wallet, created)
+        let created =
+            insert_provider(&database, CatalogKind::Wallet, &draft("Acme", Some(2))).unwrap(); // allow-unwrap: test setup.
+        let stored = get_provider(&database, CatalogKind::Wallet, created)
             .unwrap()
             .unwrap();
         assert_eq!(stored.slug, "acme");
@@ -871,14 +888,14 @@ mod tests {
             .is_some(),);
         let mut updated = draft("Acme Two", Some(3));
         updated.custody_model = Some(CustodyModel::SelfCustody);
-        assert!(update_type(&database, CatalogKind::Wallet, created, &updated).unwrap());
-        let stored = get_type(&database, CatalogKind::Wallet, created)
+        assert!(update_provider(&database, CatalogKind::Wallet, created, &updated).unwrap()); // allow-unwrap: test setup.
+        let stored = get_provider(&database, CatalogKind::Wallet, created)
             .unwrap()
             .unwrap();
         assert_eq!(stored.name, "Acme Two");
         assert_eq!(stored.category_name.as_deref(), Some("Mobile wallet"));
-        assert!(!update_type(&database, CatalogKind::Wallet, 9999, &updated).unwrap());
-        assert!(get_type(&database, CatalogKind::Wallet, 9999)
+        assert!(!update_provider(&database, CatalogKind::Wallet, 9999, &updated).unwrap()); // allow-unwrap: test setup.
+        assert!(get_provider(&database, CatalogKind::Wallet, 9999)
             .unwrap()
             .is_none());
     }
@@ -951,16 +968,16 @@ mod tests {
         insert_transaction(&connection, "bc1qcoinbase", "tx2");
         insert_ledger_row(&connection, account.id);
         drop(connection);
-        let summary = delete_types(&database, CatalogKind::Exchange, &[1]).unwrap();
+        let summary = delete_providers(&database, CatalogKind::Exchange, &[1]).unwrap(); // allow-unwrap: test setup.
         assert_eq!(summary.provider_count, 1);
         assert_eq!(summary.address_count, 1);
         assert_eq!(summary.transaction_count, 1);
         assert_eq!(summary.exchange_account_count, 1);
         assert_eq!(summary.ledger_transaction_count, 1);
-        assert!(get_type(&database, CatalogKind::Exchange, 1)
+        assert!(get_provider(&database, CatalogKind::Exchange, 1)
             .unwrap()
             .is_none());
-        assert!(get_type(&database, CatalogKind::Exchange, 2)
+        assert!(get_provider(&database, CatalogKind::Exchange, 2)
             .unwrap()
             .is_some());
         let connection = database.connection().unwrap();
@@ -991,12 +1008,12 @@ mod tests {
         let connection = database.connection().unwrap();
         insert_transaction(&connection, "bc1qledger", "tx1");
         drop(connection);
-        let summary = delete_types(&database, CatalogKind::Wallet, &[1]).unwrap();
+        let summary = delete_providers(&database, CatalogKind::Wallet, &[1]).unwrap(); // allow-unwrap: test setup.
         assert_eq!(summary.provider_count, 1);
         assert_eq!(summary.address_count, 1);
         assert_eq!(summary.transaction_count, 1);
         assert_eq!(summary.exchange_account_count, 0);
-        assert!(get_type(&database, CatalogKind::Wallet, 1)
+        assert!(get_provider(&database, CatalogKind::Wallet, 1)
             .unwrap()
             .is_none());
         let connection = database.connection().unwrap();
@@ -1009,7 +1026,7 @@ mod tests {
     fn deleting_a_category_cascades_through_its_providers() {
         let database = Database::open_in_memory().unwrap();
         let category = insert_category(&database, CatalogKind::Wallet, "Test category").unwrap();
-        let provider = insert_type(
+        let provider = insert_provider(
             &database,
             CatalogKind::Wallet,
             &draft("Test wallet", Some(category)),
@@ -1025,7 +1042,7 @@ mod tests {
         assert_eq!(summary.category_count, 1);
         assert_eq!(summary.provider_count, 1);
         assert_eq!(summary.address_count, 1);
-        assert!(get_type(&database, CatalogKind::Wallet, provider)
+        assert!(get_provider(&database, CatalogKind::Wallet, provider)
             .unwrap()
             .is_none());
         assert!(get_category(&database, CatalogKind::Wallet, category)
@@ -1037,13 +1054,13 @@ mod tests {
         let database = Database::open_in_memory().unwrap();
         let drafts = [draft("Acme", Some(2)), draft("Beta", None)];
         assert_eq!(
-            insert_imported_types(&database, CatalogKind::Wallet, &drafts).unwrap(),
+            insert_imported_providers(&database, CatalogKind::Wallet, &drafts).unwrap(), // allow-unwrap: test setup.
             2,
         );
         let acme_id = find_by_name(&database, CatalogKind::Wallet, "Acme", None)
             .unwrap()
             .unwrap();
-        let acme = get_type(&database, CatalogKind::Wallet, acme_id)
+        let acme = get_provider(&database, CatalogKind::Wallet, acme_id)
             .unwrap()
             .unwrap();
         assert_eq!(acme.category_id, Some(2));
@@ -1057,13 +1074,13 @@ mod tests {
     #[test]
     fn exchange_rows_have_no_platform_column() {
         let database = Database::open_in_memory().unwrap();
-        let created = insert_type(
+        let created = insert_provider(
             &database,
             CatalogKind::Exchange,
             &exchange_draft("Acme exchange"),
         )
         .unwrap();
-        let stored = get_type(&database, CatalogKind::Exchange, created)
+        let stored = get_provider(&database, CatalogKind::Exchange, created)
             .unwrap()
             .unwrap();
         assert_eq!(stored.platform, None);

@@ -192,14 +192,14 @@ pub fn exchange_address_catalog(connection: &Connection) -> Result<(), DatabaseE
             ),
         );
     }
-    let exchange_ids = exchange_type_ids(connection)?;
+    let exchange_ids = exchange_provider_ids(connection)?;
     for id in exchange_ids.values() {
         exchange_repository::refresh_provider_balance(connection, *id)?;
     }
     Ok(())
 }
-/// Map of the exchange catalog names to their `exchanges_types` ids.
-fn exchange_type_ids(connection: &Connection) -> Result<BTreeMap<String, i64>, DatabaseError> {
+/// Map of the exchange provider catalog names to their `exchanges_types` ids.
+fn exchange_provider_ids(connection: &Connection) -> Result<BTreeMap<String, i64>, DatabaseError> {
     let mut statement = connection.prepare("SELECT id, name FROM exchanges_types")?;
     let rows = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))?;
     let mut ids = BTreeMap::new();

@@ -9,7 +9,7 @@
 use crate::domain::catalog::{
     normalize_brand_color, normalize_name, normalize_slug, slugify, CatalogCategory,
     CatalogImportPreview, CatalogImportRowPreview, CatalogImportRowStatus, CatalogKind,
-    CatalogTypeDraft, CustodyModel, NormalizedCatalogTypeDraft, WalletPlatform,
+    CatalogProviderDraft, CustodyModel, NormalizedCatalogProviderDraft, WalletPlatform,
 };
 use crate::domain::csv::parse_csv_text;
 use std::collections::{BTreeSet, HashSet};
@@ -24,7 +24,7 @@ pub const MAX_PREVIEW_ROWS: usize = 10;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CatalogImportPlan {
     pub preview: CatalogImportPreview,
-    pub drafts: Vec<NormalizedCatalogTypeDraft>,
+    pub drafts: Vec<NormalizedCatalogProviderDraft>,
 }
 impl CatalogImportPlan {
     fn fatal(message: impl Into<String>) -> Self {
@@ -213,7 +213,7 @@ where
                         slug: Some(slug),
                         category: non_empty(raw_category),
                         status: CatalogImportRowStatus::Invalid(
-                            "Platform applies only to wallet types.".to_string(),
+                            "Platform applies only to wallet providers.".to_string(),
                         ),
                     });
                     on_progress(row_number as u64, total_rows);
@@ -262,7 +262,7 @@ where
                 unknown_categories.insert(raw);
             }
         }
-        let draft = CatalogTypeDraft {
+        let draft = CatalogProviderDraft {
             name: name.clone(),
             slug: Some(slug.clone()),
             category_id,
@@ -294,7 +294,7 @@ where
                 slug: Some(slug),
                 category: non_empty(raw_category),
                 status: CatalogImportRowStatus::Duplicate(
-                    "A type with this name already exists.".to_string(),
+                    "A provider with this name already exists.".to_string(),
                 ),
             });
             on_progress(row_number as u64, total_rows);
@@ -309,7 +309,7 @@ where
                 slug: Some(slug),
                 category: non_empty(raw_category),
                 status: CatalogImportRowStatus::Duplicate(
-                    "A type with this slug already exists.".to_string(),
+                    "A provider with this slug already exists.".to_string(),
                 ),
             });
             on_progress(row_number as u64, total_rows);

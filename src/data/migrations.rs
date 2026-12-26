@@ -602,7 +602,7 @@ mod tests {
         );
     }
     #[test]
-    fn exchange_and_wallet_type_migration_seeds_reference_data() {
+    fn exchange_and_wallet_provider_migration_seeds_reference_data() {
         let database = Database::open_in_memory().unwrap();
         let connection = database.connection().unwrap();
         let exchange_names: Vec<String> = connection

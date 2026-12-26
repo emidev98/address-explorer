@@ -150,11 +150,11 @@ pub fn ImportAddressDialog(
         };
         match selected_owner() {
             Some(OwnerKind::Exchange) if draft.exchange_id.is_none() => {
-                toast.error("Choose an exchange to tag the address with.");
+                toast.error("Choose an exchange provider to tag the address with.");
                 return;
             }
             Some(OwnerKind::Wallet) if draft.wallet_id.is_none() => {
-                toast.error("Choose a wallet to tag the address with.");
+                toast.error("Choose a wallet provider to tag the address with.");
                 return;
             }
             _ => {}
@@ -176,7 +176,7 @@ pub fn ImportAddressDialog(
             title,
             title_id: "import-address-title".to_string(),
             on_close: move | _
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | on_close.call(()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | on_close.call(()),
             p { class: "text-body-medium text-on-surface-variant", "{guidance}" }
             label {
                 class: "text-body-medium text-on-surface-variant",
@@ -191,7 +191,7 @@ pub fn ImportAddressDialog(
                     placeholder: "Bitcoin address",
                     autofocus: true,
                     oninput: move | event |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            address.set(event.value()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    address.set(event.value()),
                     disabled: modifying || *loading.read(),
                 }
             }
@@ -251,7 +251,7 @@ pub fn ImportAddressDialog(
                     r#type: "button",
                     class: if selected_owner() == Some(OwnerKind::Wallet) { "md3-chip md3-chip-selected" } else { "md3-chip" },
                     aria_pressed: (selected_owner() == Some(OwnerKind::Wallet))
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
                     disabled: *loading.read(),
                     onclick: move |_| {
                         selected_owner.set(Some(OwnerKind::Wallet));
@@ -264,7 +264,7 @@ pub fn ImportAddressDialog(
                     class: if selected_owner() == Some(OwnerKind::Exchange) { "md3-chip md3-chip-selected" } else { "md3-chip" },
                     aria_pressed: (selected_owner() == Some(OwnerKind::Exchange)).to_string(),
                     disabled: * loading
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        .read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .read(),
                     onclick: move |_| {
                         selected_owner.set(Some(OwnerKind::Exchange));
                         wallet_id.set(None);
@@ -279,9 +279,9 @@ pub fn ImportAddressDialog(
                         value: wallet_id(),
                         on_change: move |selected| wallet_id.set(selected),
                         disabled: *
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                loading.read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                loading.read(),
                         id: "import-address-wallet".to_string(),
-                        placeholder: "Select a wallet type".to_string(),
+                        placeholder: "Select a wallet provider".to_string(),
                     }
                 }
                 if let Some(OwnerKind::Exchange) = selected_owner() {
@@ -308,7 +308,7 @@ pub fn ImportAddressDialog(
                     class: "md3-button-text",
                     onclick: move |_| on_close.call(()),
                     disabled: * loading
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .read(),
                     "Cancel"
                 }
                 button {

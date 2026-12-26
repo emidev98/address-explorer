@@ -89,7 +89,7 @@ helper appears.
 private function. Rows, statements, and connection details **MUST NOT** cross
 the boundary.
 **Why:** One mapper keeps column indexes and parsing in one reviewable place.
-**Canonical:** `src/data/repositories/catalogs.rs:94-108` — `type_from_row`.
+**Canonical:** `src/data/repositories/catalogs.rs:94-108` — `provider_from_row`.
 **Reject when:** a caller receives a row or repeats column indexes.
 **Verify:** repository tests assert the domain value.
 **Related:** `CONTRIBUTING.md` §6.3, §7.4.

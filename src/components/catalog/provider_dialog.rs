@@ -2,12 +2,12 @@ use super::*;
 use dioxus::prelude::*;
 /// Create or edit one provider.
 #[component]
-pub fn CatalogTypeDialog(
+pub fn CatalogProviderDialog(
     kind: CatalogKind,
-    #[props(default)] entry: Option<CatalogType>,
+    #[props(default)] entry: Option<CatalogProvider>,
     categories: Vec<CatalogCategory>,
     on_close: EventHandler<()>,
-    on_saved: EventHandler<CatalogType>,
+    on_saved: EventHandler<CatalogProvider>,
 ) -> Element {
     let editing = entry.is_some();
     let initial_name = entry
@@ -58,7 +58,7 @@ pub fn CatalogTypeDialog(
         } else {
             slugify(&name())
         };
-        let draft = CatalogTypeDraft {
+        let draft = CatalogProviderDraft {
             name: name(),
             slug: Some(slug_value),
             category_id: category_id(),
@@ -81,9 +81,9 @@ pub fn CatalogTypeDialog(
         spawn(async move {
             let kind_value = kind.as_str().to_string();
             let result = if let Some(id) = entry_id {
-                update_catalog_type_api(kind_value, id, draft).await
+                update_catalog_provider_api(kind_value, id, draft).await
             } else {
-                create_catalog_type_api(kind_value, draft).await
+                create_catalog_provider_api(kind_value, draft).await
             };
             match result {
                 Ok(saved) => on_saved.call(saved),
@@ -105,11 +105,15 @@ pub fn CatalogTypeDialog(
         (failure.field == CatalogField::BrandColor).then(|| failure.message.clone())
     });
     let color_valid = normalized_color;
-    let title = if editing { "Edit type" } else { "New type" };
+    let title = if editing {
+        format!("Edit {}", kind.singular_label())
+    } else {
+        format!("New {}", kind.singular_label())
+    };
     rsx! {
         Modal {
             title,
-            title_id: "catalog-type-title".to_string(),
+            title_id: "catalog-provider-title".to_string(),
             class: "md3-catalog-dialog".to_string(),
             on_close: move |_| request_close(saving, dirty, show_discard, on_close),
             p { class: "text-body-medium text-on-surface-variant",
@@ -117,12 +121,12 @@ pub fn CatalogTypeDialog(
             }
             label {
                 class: "text-body-medium text-on-surface-variant",
-                r#for: "catalog-type-name",
+                r#for: "catalog-provider-name",
                 "Name *"
             }
             div { class: "md3-text-field",
                 input {
-                    id: "catalog-type-name",
+                    id: "catalog-provider-name",
                     class: "md3-input",
                     value: "{name}",
                     autofocus: true,
@@ -135,12 +139,12 @@ pub fn CatalogTypeDialog(
             }
             label {
                 class: "text-body-medium text-on-surface-variant",
-                r#for: "catalog-type-slug",
+                r#for: "catalog-provider-slug",
                 "Slug"
             }
             div { class: "md3-text-field",
                 input {
-                    id: "catalog-type-slug",
+                    id: "catalog-provider-slug",
                     class: "md3-input",
                     value: "{slug}",
                     disabled: editing || *saving.read(),
@@ -160,15 +164,15 @@ pub fn CatalogTypeDialog(
             }
             label {
                 class: "text-body-medium text-on-surface-variant",
-                r#for: "catalog-type-category",
+                r#for: "catalog-provider-category",
                 "Category"
             }
             div { class: "md3-text-field",
                 select {
-                    id: "catalog-type-category",
+                    id: "catalog-provider-category",
                     class: "md3-input",
                     value: category_id().map(| id | id
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .to_string()).unwrap_or_default(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .to_string()).unwrap_or_default(),
                     disabled: *saving.read(),
                     onchange: move |event| {
                         category_id.set(event.value().parse::<i64>().ok());
@@ -193,7 +197,7 @@ pub fn CatalogTypeDialog(
                     class: if custody().is_none() { "md3-chip md3-chip-selected" } else { "md3-chip" },
                     aria_pressed: custody().is_none().to_string(),
                     disabled: * saving
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .read(),
                     onclick: move |_| custody.set(None),
                     "Not set"
                 }
@@ -218,10 +222,10 @@ pub fn CatalogTypeDialog(
                         r#type: "button",
                         class: if platform().is_none() { "md3-chip md3-chip-selected" } else { "md3-chip" },
                         aria_pressed: platform()
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .is_none().to_string(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .is_none().to_string(),
                         disabled: *saving.read(),
                         onclick: move | _ | platform
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .set(None),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .set(None),
                         "Not set"
                     }
                     for value in WalletPlatform::ALL {
@@ -238,18 +242,18 @@ pub fn CatalogTypeDialog(
             }
             label {
                 class: "text-body-medium text-on-surface-variant",
-                r#for: "catalog-type-color",
+                r#for: "catalog-provider-color",
                 "Brand color"
             }
             div { class: "md3-catalog-color-row",
                 input {
-                    id: "catalog-type-color",
+                    id: "catalog-provider-color",
                     r#type: "color",
                     class: "md3-catalog-color-input",
                     value: "{color}",
                     disabled: *saving.read(),
                     oninput: move | event | color.set(event
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            .value()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .value()),
                 }
                 span { class: "md3-catalog-color-hex", "{color}" }
                 button {
@@ -257,7 +261,7 @@ pub fn CatalogTypeDialog(
                     class: "md3-button-text",
                     disabled: *saving.read(),
                     onclick: move
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | _ | color.set(derived_color(& name())),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | _ | color.set(derived_color(& name())),
                     "Suggested"
                 }
                 ProviderBadge {

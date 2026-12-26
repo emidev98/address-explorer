@@ -72,9 +72,9 @@ pub enum TableId {
     #[serde(rename = "historical_prices.prices")]
     HistoricalPrices,
     #[serde(rename = "settings.wallet_types.types")]
-    WalletTypes,
+    WalletProviders,
     #[serde(rename = "settings.exchange_types.types")]
-    ExchangeTypes,
+    ExchangeProviders,
     #[serde(rename = "funds_flow.links")]
     FlowLinks,
     #[serde(rename = "funds_flow.evidence")]
@@ -87,8 +87,8 @@ impl TableId {
         Self::ExchangeAccounts,
         Self::ExchangeTransactions,
         Self::HistoricalPrices,
-        Self::WalletTypes,
-        Self::ExchangeTypes,
+        Self::WalletProviders,
+        Self::ExchangeProviders,
         Self::FlowLinks,
         Self::FlowEvidence,
     ];
@@ -99,8 +99,8 @@ impl TableId {
             Self::ExchangeAccounts => "table_page_size.exchanges.accounts",
             Self::ExchangeTransactions => "table_page_size.exchange_account_detail.transactions",
             Self::HistoricalPrices => "table_page_size.historical_prices.prices",
-            Self::WalletTypes => "table_page_size.settings.wallet_types.types",
-            Self::ExchangeTypes => "table_page_size.settings.exchange_types.types",
+            Self::WalletProviders => "table_page_size.settings.wallet_types.types",
+            Self::ExchangeProviders => "table_page_size.settings.exchange_types.types",
             Self::FlowLinks => "table_page_size.funds_flow.links",
             Self::FlowEvidence => "table_page_size.funds_flow.evidence",
         }
@@ -115,8 +115,8 @@ pub struct TablePageSizes {
     pub exchange_accounts: TablePageSize,
     pub exchange_transactions: TablePageSize,
     pub historical_prices: TablePageSize,
-    pub wallet_types: TablePageSize,
-    pub exchange_types: TablePageSize,
+    pub wallet_providers: TablePageSize,
+    pub exchange_providers: TablePageSize,
     pub flow_links: TablePageSize,
     pub flow_evidence: TablePageSize,
 }
@@ -127,8 +127,8 @@ impl TablePageSizes {
             TableId::ExchangeAccounts => self.exchange_accounts,
             TableId::ExchangeTransactions => self.exchange_transactions,
             TableId::HistoricalPrices => self.historical_prices,
-            TableId::WalletTypes => self.wallet_types,
-            TableId::ExchangeTypes => self.exchange_types,
+            TableId::WalletProviders => self.wallet_providers,
+            TableId::ExchangeProviders => self.exchange_providers,
             TableId::FlowLinks => self.flow_links,
             TableId::FlowEvidence => self.flow_evidence,
         }
@@ -139,8 +139,8 @@ impl TablePageSizes {
             TableId::ExchangeAccounts => self.exchange_accounts = size,
             TableId::ExchangeTransactions => self.exchange_transactions = size,
             TableId::HistoricalPrices => self.historical_prices = size,
-            TableId::WalletTypes => self.wallet_types = size,
-            TableId::ExchangeTypes => self.exchange_types = size,
+            TableId::WalletProviders => self.wallet_providers = size,
+            TableId::ExchangeProviders => self.exchange_providers = size,
             TableId::FlowLinks => self.flow_links = size,
             TableId::FlowEvidence => self.flow_evidence = size,
         }
@@ -153,8 +153,8 @@ impl Default for TablePageSizes {
             exchange_accounts: TablePageSize::Ten,
             exchange_transactions: TablePageSize::Ten,
             historical_prices: TablePageSize::Ten,
-            wallet_types: TablePageSize::Ten,
-            exchange_types: TablePageSize::Ten,
+            wallet_providers: TablePageSize::Ten,
+            exchange_providers: TablePageSize::Ten,
             flow_links: TablePageSize::Ten,
             flow_evidence: TablePageSize::Ten,
         }
@@ -267,8 +267,20 @@ mod tests {
         }
         assert_eq!(keys.len(), TableId::ALL.len());
         assert_eq!(
-            serde_json::to_string(&TableId::WalletTypes).unwrap(), // allow-unwrap: test setup.
+            serde_json::to_string(&TableId::WalletProviders).unwrap(), // allow-unwrap: test setup.
             "\"settings.wallet_types.types\"",
+        );
+        assert_eq!(
+            serde_json::to_string(&TableId::ExchangeProviders).unwrap(), // allow-unwrap: test setup.
+            "\"settings.exchange_types.types\"",
+        );
+        assert_eq!(
+            TableId::WalletProviders.storage_key(),
+            "table_page_size.settings.wallet_types.types",
+        );
+        assert_eq!(
+            TableId::ExchangeProviders.storage_key(),
+            "table_page_size.settings.exchange_types.types",
         );
     }
     #[test]

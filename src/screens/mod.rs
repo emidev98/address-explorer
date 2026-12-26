@@ -10,4 +10,6 @@ pub use exchange_account_detail::ExchangeAccountDetail;
 pub use exchanges::Exchanges;
 pub use funds_flow::FundsFlow;
 pub use historical_prices::HistoricalPrices;
-pub use settings::{SettingsExchangeTypes, SettingsGeneral, SettingsLayout, SettingsWalletTypes};
+pub use settings::{
+    SettingsExchangeProviders, SettingsGeneral, SettingsLayout, SettingsWalletProviders,
+};

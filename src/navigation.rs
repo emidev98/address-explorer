@@ -9,15 +9,15 @@ pub enum Destination {
     Exchanges,
     HistoricalPrices,
     SettingsGeneral,
-    SettingsWalletTypes,
-    SettingsExchangeTypes,
+    SettingsWalletProviders,
+    SettingsExchangeProviders,
 }
 impl Destination {
     pub const PRIMARY: [Self; 3] = [Self::Addresses, Self::FundsFlow, Self::Exchanges];
     pub const SETTINGS: [Self; 4] = [
         Self::SettingsGeneral,
-        Self::SettingsWalletTypes,
-        Self::SettingsExchangeTypes,
+        Self::SettingsWalletProviders,
+        Self::SettingsExchangeProviders,
         Self::HistoricalPrices,
     ];
     pub const fn label(self) -> &'static str {
@@ -27,8 +27,8 @@ impl Destination {
             Self::Exchanges => "Exchanges",
             Self::HistoricalPrices => "Historical Prices",
             Self::SettingsGeneral => "Settings",
-            Self::SettingsWalletTypes => "Wallet Types",
-            Self::SettingsExchangeTypes => "Exchange Types",
+            Self::SettingsWalletProviders => "Wallet Providers",
+            Self::SettingsExchangeProviders => "Exchange Providers",
         }
     }
     pub const fn icon(self) -> IconName {
@@ -37,9 +37,9 @@ impl Destination {
             Self::FundsFlow => IconName::Flowsheet,
             Self::Exchanges => IconName::Exchanges,
             Self::HistoricalPrices => IconName::Prices,
-            Self::SettingsGeneral | Self::SettingsWalletTypes | Self::SettingsExchangeTypes => {
-                IconName::Settings
-            }
+            Self::SettingsGeneral
+            | Self::SettingsWalletProviders
+            | Self::SettingsExchangeProviders => IconName::Settings,
         }
     }
     pub const fn route(self) -> Route {
@@ -49,16 +49,16 @@ impl Destination {
             Self::Exchanges => Route::Exchanges {},
             Self::HistoricalPrices => Route::HistoricalPrices {},
             Self::SettingsGeneral => Route::SettingsGeneral {},
-            Self::SettingsWalletTypes => Route::SettingsWalletTypes {},
-            Self::SettingsExchangeTypes => Route::SettingsExchangeTypes {},
+            Self::SettingsWalletProviders => Route::SettingsWalletProviders {},
+            Self::SettingsExchangeProviders => Route::SettingsExchangeProviders {},
         }
     }
     pub const fn is_settings(self) -> bool {
         matches!(
             self,
             Self::SettingsGeneral
-                | Self::SettingsWalletTypes
-                | Self::SettingsExchangeTypes
+                | Self::SettingsWalletProviders
+                | Self::SettingsExchangeProviders
                 | Self::HistoricalPrices
         )
     }
@@ -70,8 +70,8 @@ impl Destination {
             Route::Exchanges {} | Route::ExchangeAccountDetail { .. } => Some(Self::Exchanges),
             Route::HistoricalPrices {} => Some(Self::HistoricalPrices),
             Route::SettingsGeneral {} => Some(Self::SettingsGeneral),
-            Route::SettingsWalletTypes {} => Some(Self::SettingsWalletTypes),
-            Route::SettingsExchangeTypes {} => Some(Self::SettingsExchangeTypes),
+            Route::SettingsWalletProviders {} => Some(Self::SettingsWalletProviders),
+            Route::SettingsExchangeProviders {} => Some(Self::SettingsExchangeProviders),
         }
     }
 }
@@ -106,10 +106,21 @@ mod tests {
             Destination::SETTINGS,
             [
                 Destination::SettingsGeneral,
-                Destination::SettingsWalletTypes,
-                Destination::SettingsExchangeTypes,
+                Destination::SettingsWalletProviders,
+                Destination::SettingsExchangeProviders,
                 Destination::HistoricalPrices,
             ]
+        );
+    }
+    #[test]
+    fn provider_destinations_use_provider_labels() {
+        assert_eq!(
+            Destination::SettingsWalletProviders.label(),
+            "Wallet Providers"
+        );
+        assert_eq!(
+            Destination::SettingsExchangeProviders.label(),
+            "Exchange Providers"
         );
     }
     #[test]

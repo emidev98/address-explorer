@@ -36,7 +36,7 @@ pub use app_shell::AppShell;
 pub use backend_settings::{request_app_reload, BackendSettingsContext, BackendSettingsSection};
 pub use catalog::{
     catalog_delete_summary_message, CatalogCategoriesDialog, CatalogDeleteDialog,
-    CatalogImportDialog, CatalogTypeDialog,
+    CatalogImportDialog, CatalogProviderDialog,
 };
 pub use catalog_select::{CatalogOptionsSelect, CatalogSelect};
 pub use charts::{
