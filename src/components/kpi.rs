@@ -80,10 +80,9 @@ pub fn Kpi(
             if has_warnings || has_details {
                 div { class: "md3-kpi-actions",
                     if has_warnings {
-                        div {
+                        button {
+                            r#type: "button",
                             class: "md3-kpi-warning",
-                            role: "button",
-                            tabindex: "0",
                             aria_label: "{warning_label}",
                             aria_expanded: warning_open().to_string(),
                             onmouseenter: move |_| warning_hovered.set(true),

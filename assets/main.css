@@ -418,7 +418,12 @@ select.md3-input option {
     justify-content: center;
     width: 1.5rem;
     height: 1.5rem;
+    padding: 0;
+    border: 0;
     border-radius: var(--radius-md3-full);
+    background: none;
+    color: inherit;
+    font: inherit;
     cursor: pointer;
 }
 
