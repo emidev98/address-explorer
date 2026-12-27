@@ -249,11 +249,11 @@ impl AddressService {
         address_repository::get_address(&self.database, &address)?
             .ok_or(AddressServiceError::NotStored)
     }
-    /// Validate, fetch, and store an address with its optional classification.
+    /// Validate, fetch, and store a new address with its optional classification.
     ///
-    /// Returns the stored row so the caller observes the persisted
-    /// description and owner reference, including preserved values on
-    /// re-import of an already-classified address.
+    /// Fails with [`AddressServiceError::AlreadyExists`] when the address is
+    /// already stored or was stored concurrently; the existing row is left
+    /// untouched.
     pub async fn import_address(
         &self,
         address: &str,
@@ -270,7 +270,9 @@ impl AddressService {
         entity.description = description;
         entity.exchange_id = exchange_id;
         entity.wallet_id = wallet_id;
-        address_repository::insert_address(&self.database, &entity)?;
+        if !address_repository::insert_address_if_new(&self.database, &entity)? {
+            return Err(AddressServiceError::AlreadyExists);
+        }
         address_repository::get_address(&self.database, &address)?
             .ok_or(AddressServiceError::NotStored)
     }
@@ -808,6 +810,33 @@ mod tests {
         assert_eq!(stored.chain_tx_count, 9);
         assert_eq!(mempool.stats_requests.load(Ordering::SeqCst), 0);
         assert!(!mempool.txs_requested.load(Ordering::SeqCst));
+    }
+    #[tokio::test]
+    async fn create_only_store_rejects_repository_conflict_without_updating_the_row() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let mempool = mock_mempool_server().await;
+        let service = service_with_mempool(database.clone(), &mempool.base_url);
+        let address = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: address.to_string(),
+                description: Some("Existing".to_string()),
+                chain_tx_count: 9,
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let result = service
+            .import_address(address, Some("Replacement"), None, None)
+            .await;
+        assert!(matches!(result, Err(AddressServiceError::AlreadyExists)));
+        let stored = address_repository::get_address(&database, address)
+            .unwrap() // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(stored.description.as_deref(), Some("Existing"));
+        assert_eq!(stored.chain_tx_count, 9);
+        assert_eq!(mempool.stats_requests.load(Ordering::SeqCst), 1);
     }
     #[tokio::test]
     async fn index_mode_import_runs_provider_sync_and_skip_mode_leaves_the_provider_flag_untouched()
