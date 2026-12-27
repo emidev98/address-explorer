@@ -342,7 +342,7 @@ protocol version.
 
 | Contract | Current value | Source of truth | Bump when |
 | --- | --- | --- | --- |
-| Database schema | `24` | `src/data/migrations.rs` | A new migration is appended |
+| Database schema | `23` | `src/data/migrations.rs` | A new migration is appended |
 | API contract | `21` | `src/domain/health.rs` | An endpoint path or request/response shape changes incompatibly |
 | Worker protocol | `20` | `crates/core/src/lib.rs` | An RPC request/response variant or payload shape changes |
 | Application version | Package version | `Cargo.toml` | A release is published |
