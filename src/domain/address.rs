@@ -36,17 +36,29 @@ pub struct StoredAddress {
     /// transaction. Imports and stats refreshes never clear this flag.
     pub tx_index_rate_limited: bool,
 }
-/// Result of importing an address and indexing its transactions.
+/// Whether importing an address also indexes its transaction history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AddressIndexingMode {
+    /// Fetch and store the address transaction history after saving.
+    Index,
+    /// Store the address and its mempool statistics without fetching transactions.
+    Skip,
+}
+/// Result of importing an address.
 ///
 /// The import itself succeeded when this value exists; transaction indexing
 /// is reported separately: it either completed, stopped early on a mempool
-/// rate limit (`address.tx_index_rate_limited`), or failed outright
-/// (`sync_error`, e.g. the mempool being unreachable).
+/// rate limit (`address.tx_index_rate_limited`), failed outright
+/// (`sync_error`, e.g. the mempool being unreachable), or was skipped when
+/// `indexing` is [`AddressIndexingMode::Skip`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressImportResult {
     pub address: StoredAddress,
-    /// Human-readable indexing failure, `None` when the sync ran.
+    /// Human-readable indexing failure, `None` when the sync ran or was skipped.
     pub sync_error: Option<String>,
+    /// Indexing mode used by the import.
+    pub indexing: AddressIndexingMode,
 }
 /// Owner classification of one address — the "scope" of the addresses
 /// table. The catalog id always identifies the owner; the name is resolved
@@ -280,7 +292,8 @@ pub struct AddressOverview {
 /// stored address goes through the dialog's modify mode).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum AddressSaveOutcome {
-    /// The address was stored and its transactions indexed.
+    /// The address was stored; `AddressImportResult::indexing` reports whether
+    /// its transactions were indexed.
     Imported(Box<AddressImportResult>),
     /// The address already exists; nothing was stored.
     Duplicate,
@@ -368,8 +381,9 @@ pub fn address_type_label(value: &str) -> Option<&'static str> {
 #[cfg(all(test, feature = "server"))]
 mod tests {
     use super::{
-        address_type_label, normalize_description, validate_bitcoin_address, AddressInputError,
-        AddressOverviewQuery, AddressScopeFilter,
+        address_type_label, normalize_description, validate_bitcoin_address, AddressImportResult,
+        AddressIndexingMode, AddressInputError, AddressOverviewQuery, AddressScopeFilter,
+        StoredAddress,
     };
     use crate::domain::table::SortDirection;
     #[test]
@@ -454,6 +468,30 @@ mod tests {
         let p2tr = BitcoinAddress::p2tr(&Secp256k1::new(), internal_key, None, Network::Bitcoin);
         assert_eq!(address_type_label(&p2tr.to_string()), Some("p2tr"));
         assert_eq!(address_type_label("not-a-bitcoin-address"), None);
+    }
+    #[test]
+    fn indexing_mode_uses_stable_wire_values_and_result_round_trips() {
+        assert_eq!(
+            serde_json::to_string(&AddressIndexingMode::Index).unwrap(), // allow-unwrap: test serialization.
+            "\"index\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AddressIndexingMode::Skip).unwrap(), // allow-unwrap: test serialization.
+            "\"skip\""
+        );
+        assert_eq!(
+            serde_json::from_str::<AddressIndexingMode>("\"skip\"").unwrap(), // allow-unwrap: test parse.
+            AddressIndexingMode::Skip
+        );
+        let result = AddressImportResult {
+            address: StoredAddress::default(),
+            sync_error: None,
+            indexing: AddressIndexingMode::Skip,
+        };
+        let encoded = serde_json::to_string(&result).unwrap(); // allow-unwrap: test serialization.
+        let decoded: AddressImportResult = serde_json::from_str(&encoded).unwrap(); // allow-unwrap: test parse.
+        assert_eq!(decoded, result);
+        assert_eq!(decoded.indexing, AddressIndexingMode::Skip);
     }
     #[test]
     fn descriptions_are_trimmed_empty_means_none_and_capped() {

@@ -12,8 +12,9 @@ use crate::data::repositories::{addresses as address_repository, catalogs as cat
 use crate::data::{Database, DatabaseError};
 use crate::domain::address::{
     address_type_label, normalize_description, validate_bitcoin_address, AddressActivity,
-    AddressBulkTarget, AddressImportResult, AddressInputError, AddressOverview,
-    AddressOverviewItem, AddressOverviewQuery, AddressScope, AddressScopeFilter, StoredAddress,
+    AddressBulkTarget, AddressImportResult, AddressIndexingMode, AddressInputError,
+    AddressOverview, AddressOverviewItem, AddressOverviewQuery, AddressScope, AddressScopeFilter,
+    StoredAddress,
 };
 use crate::domain::civil_time::{self, SECONDS_PER_DAY};
 use crate::domain::table::TablePage;
@@ -172,25 +173,27 @@ impl AddressService {
             &addresses,
         )?)
     }
-    /// Import an address and index its transaction history.
+    /// Import an address, optionally indexing its transaction history.
     ///
-    /// This is the use case behind the import dialog's confirm action. The
+    /// This is the use case behind the import dialog's confirm actions. The
     /// import is create-only: an address that is already stored is rejected
     /// with [`AddressServiceError::AlreadyExists`] without touching it —
     /// changing a stored address goes through [`Self::update_address`]. A
     /// new address is validated and stored first, then the transaction
-    /// service indexes its history (the reverse search for exchange-owned
-    /// addresses). Transaction indexing never fails the import — the
-    /// address is already stored at that point — so its outcome is
-    /// reported inside the result: complete, paused on a mempool rate
-    /// limit (`tx_index_rate_limited` on the returned entity), or failed
-    /// (`sync_error`).
-    pub async fn import_address_and_sync(
+    /// service indexes its history unless the caller requested
+    /// [`AddressIndexingMode::Skip`] (the reverse search applies to
+    /// exchange-owned addresses when indexing is requested). Transaction
+    /// indexing never fails the import — the address is already stored at
+    /// that point — so its outcome is reported inside the result: complete,
+    /// paused on a mempool rate limit (`tx_index_rate_limited` on the
+    /// returned entity), failed (`sync_error`), or skipped (`indexing`).
+    pub async fn import_address_with_indexing(
         &self,
         address: &str,
         description: Option<&str>,
         exchange_id: Option<i64>,
         wallet_id: Option<i64>,
+        indexing: AddressIndexingMode,
     ) -> Result<AddressImportResult, AddressServiceError> {
         let canonical = validate_bitcoin_address(address)?;
         if address_repository::get_address(&self.database, &canonical)?.is_some() {
@@ -199,15 +202,20 @@ impl AddressService {
         let entity = self
             .import_address(&canonical, description, exchange_id, wallet_id)
             .await?;
-        let sync = TransactionService::connect(self.database.clone())
-            .sync_address_transactions(&entity.address)
-            .await;
-        let sync_error = sync.err().map(|error| error.to_string());
+        let sync_error = match indexing {
+            AddressIndexingMode::Index => TransactionService::connect(self.database.clone())
+                .sync_address_transactions(&entity.address)
+                .await
+                .err()
+                .map(|error| error.to_string()),
+            AddressIndexingMode::Skip => None,
+        };
         let address = address_repository::get_address(&self.database, &entity.address)?
             .ok_or(AddressServiceError::NotStored)?;
         Ok(AddressImportResult {
             address,
             sync_error,
+            indexing,
         })
     }
     /// Update the description and owner classification of a stored address.
@@ -241,11 +249,11 @@ impl AddressService {
         address_repository::get_address(&self.database, &address)?
             .ok_or(AddressServiceError::NotStored)
     }
-    /// Validate, fetch, and store an address with its optional classification.
+    /// Validate, fetch, and store a new address with its optional classification.
     ///
-    /// Returns the stored row so the caller observes the persisted
-    /// description and owner reference, including preserved values on
-    /// re-import of an already-classified address.
+    /// Fails with [`AddressServiceError::AlreadyExists`] when the address is
+    /// already stored or was stored concurrently; the existing row is left
+    /// untouched.
     pub async fn import_address(
         &self,
         address: &str,
@@ -262,7 +270,9 @@ impl AddressService {
         entity.description = description;
         entity.exchange_id = exchange_id;
         entity.wallet_id = wallet_id;
-        address_repository::insert_address(&self.database, &entity)?;
+        if !address_repository::insert_address_if_new(&self.database, &entity)? {
+            return Err(AddressServiceError::AlreadyExists);
+        }
         address_repository::get_address(&self.database, &address)?
             .ok_or(AddressServiceError::NotStored)
     }
@@ -399,9 +409,14 @@ fn validate_owner(
 mod tests {
     use super::*;
     use crate::clients::mempool::bitcoin::types::StatsInfo;
+    use crate::clients::mempool::Mempool;
     use crate::domain::address::AddressScopeFilter;
     use crate::domain::civil_time::epoch_seconds;
     use crate::domain::table::TableQuery;
+    use dioxus::server::axum::{extract::Path, routing::get, Json, Router};
+    use serde_json::{json, Value};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Arc;
     #[test]
     fn overview_item_maps_the_repository_row() {
         let mut entity = StoredAddress {
@@ -653,6 +668,224 @@ mod tests {
                 .unwrap() // allow-unwrap: test setup.
                 .is_some()
         );
+    }
+    struct MockMempool {
+        base_url: String,
+        stats_requests: Arc<AtomicUsize>,
+        txs_requested: Arc<AtomicBool>,
+    }
+    async fn mock_mempool_server() -> MockMempool {
+        let stats_requests = Arc::new(AtomicUsize::new(0));
+        let txs_requested = Arc::new(AtomicBool::new(false));
+        let stats_counter = stats_requests.clone();
+        let txs_flag = txs_requested.clone();
+        let app = Router::new()
+            .route(
+                "/api/address/{address}",
+                get(move |Path(address): Path<String>| {
+                    let stats_counter = stats_counter.clone();
+                    async move {
+                        stats_counter.fetch_add(1, Ordering::SeqCst);
+                        let chain_stats = json!({
+                            "funded_txo_count": 1,
+                            "funded_txo_sum": 150_000,
+                            "spent_txo_count": 1,
+                            "spent_txo_sum": 50_000,
+                            "tx_count": 2
+                        });
+                        let mempool_stats = json!({
+                            "funded_txo_count": 0,
+                            "funded_txo_sum": 0,
+                            "spent_txo_count": 0,
+                            "spent_txo_sum": 0,
+                            "tx_count": 0
+                        });
+                        Json(json!({
+                            "address": address,
+                            "chain_stats": chain_stats,
+                            "mempool_stats": mempool_stats
+                        }))
+                    }
+                }),
+            )
+            .route(
+                "/api/address/{address}/txs",
+                get(move || {
+                    let txs_flag = txs_flag.clone();
+                    async move {
+                        txs_flag.store(true, Ordering::SeqCst);
+                        Json(Value::Array(Vec::new()))
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap(); // allow-unwrap: test setup.
+        let address = listener.local_addr().unwrap(); // allow-unwrap: test setup.
+        tokio::spawn(async move {
+            let _ = dioxus::server::axum::serve(listener, app).await;
+        });
+        MockMempool {
+            base_url: format!("http://{address}"),
+            stats_requests,
+            txs_requested,
+        }
+    }
+    fn service_with_mempool(database: Database, base_url: &str) -> AddressService {
+        let config = MempoolConfig {
+            hostname: base_url.trim_start_matches("http://").to_string(),
+            network: Some("main".to_string()),
+            protocol: Some("http".to_string()),
+            timeout: Some(std::time::Duration::from_secs(5)),
+            ..MempoolConfig::default()
+        };
+        AddressService {
+            database,
+            mempool: Mempool::new(config),
+        }
+    }
+    #[tokio::test]
+    async fn skip_indexing_import_stores_stats_without_fetching_transactions() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let mempool = mock_mempool_server().await;
+        let service = service_with_mempool(database.clone(), &mempool.base_url);
+        let address = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        let result = service
+            .import_address_with_indexing(
+                address,
+                Some(" Cold storage "),
+                None,
+                Some(18),
+                AddressIndexingMode::Skip,
+            )
+            .await
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(result.indexing, AddressIndexingMode::Skip);
+        assert_eq!(result.sync_error, None);
+        assert!(!result.address.tx_index_rate_limited);
+        assert_eq!(result.address.description.as_deref(), Some("Cold storage"));
+        assert_eq!(result.address.wallet_id, Some(18));
+        assert_eq!(result.address.chain_funded_txo_sum, 150_000);
+        assert_eq!(result.address.chain_spent_txo_sum, 50_000);
+        assert_eq!(result.address.chain_tx_count, 2);
+        assert_eq!(mempool.stats_requests.load(Ordering::SeqCst), 1);
+        assert!(!mempool.txs_requested.load(Ordering::SeqCst));
+        let stored = crate::data::repositories::transactions::sync_transactions(
+            &database,
+            address,
+            &[],
+            false,
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(stored.stored, 0);
+    }
+    #[tokio::test]
+    async fn duplicate_import_is_rejected_before_fetching_stats_or_mutating_the_row() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let mempool = mock_mempool_server().await;
+        let service = service_with_mempool(database.clone(), &mempool.base_url);
+        let address = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: address.to_string(),
+                description: Some("Existing".to_string()),
+                chain_tx_count: 9,
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let result = service
+            .import_address_with_indexing(
+                address,
+                Some("Replacement"),
+                None,
+                None,
+                AddressIndexingMode::Skip,
+            )
+            .await;
+        assert!(matches!(result, Err(AddressServiceError::AlreadyExists)));
+        let stored = address_repository::get_address(&database, address)
+            .unwrap() // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(stored.description.as_deref(), Some("Existing"));
+        assert_eq!(stored.chain_tx_count, 9);
+        assert_eq!(mempool.stats_requests.load(Ordering::SeqCst), 0);
+        assert!(!mempool.txs_requested.load(Ordering::SeqCst));
+    }
+    #[tokio::test]
+    async fn create_only_store_rejects_repository_conflict_without_updating_the_row() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let mempool = mock_mempool_server().await;
+        let service = service_with_mempool(database.clone(), &mempool.base_url);
+        let address = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: address.to_string(),
+                description: Some("Existing".to_string()),
+                chain_tx_count: 9,
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let result = service
+            .import_address(address, Some("Replacement"), None, None)
+            .await;
+        assert!(matches!(result, Err(AddressServiceError::AlreadyExists)));
+        let stored = address_repository::get_address(&database, address)
+            .unwrap() // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(stored.description.as_deref(), Some("Existing"));
+        assert_eq!(stored.chain_tx_count, 9);
+        assert_eq!(mempool.stats_requests.load(Ordering::SeqCst), 1);
+    }
+    #[tokio::test]
+    async fn index_mode_import_runs_provider_sync_and_skip_mode_leaves_the_provider_flag_untouched()
+    {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let mempool = mock_mempool_server().await;
+        let service = service_with_mempool(database.clone(), &mempool.base_url);
+        let existing = "bc1qexistingexchangeprovider";
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: existing.to_string(),
+                exchange_id: Some(1),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        address_repository::set_tx_index_rate_limited(&database, existing, true).unwrap(); // allow-unwrap: test setup.
+        let address = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+        let result = service
+            .import_address_with_indexing(address, None, Some(1), None, AddressIndexingMode::Index)
+            .await
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(result.indexing, AddressIndexingMode::Index);
+        assert_eq!(result.sync_error, None);
+        assert_eq!(mempool.stats_requests.load(Ordering::SeqCst), 1);
+        assert!(!mempool.txs_requested.load(Ordering::SeqCst));
+        let existing_after = address_repository::get_address(&database, existing)
+            .unwrap() // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert!(!existing_after.tx_index_rate_limited);
+        address_repository::set_tx_index_rate_limited(&database, existing, true).unwrap(); // allow-unwrap: test setup.
+        let skipped = service
+            .import_address_with_indexing(
+                "1BoatSLRHtKNngkdXEeobR76b53LETtpyT",
+                None,
+                Some(1),
+                None,
+                AddressIndexingMode::Skip,
+            )
+            .await
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(skipped.indexing, AddressIndexingMode::Skip);
+        assert_eq!(skipped.sync_error, None);
+        let existing_after_skip = address_repository::get_address(&database, existing)
+            .unwrap() // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert!(existing_after_skip.tx_index_rate_limited);
+        assert!(!mempool.txs_requested.load(Ordering::SeqCst));
     }
     #[test]
     fn activity_window_clamps_at_now_and_falls_back_to_the_current_year() {

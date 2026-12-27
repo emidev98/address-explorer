@@ -67,8 +67,15 @@ pub async fn dispatch(
             let description: Option<String> = arg(&payload, "description")?;
             let exchange_id: Option<i64> = arg(&payload, "exchange_id")?;
             let wallet_id: Option<i64> = arg(&payload, "wallet_id")?;
+            let indexing: domain::address::AddressIndexingMode = arg(&payload, "indexing")?;
             let result = application::addresses::AddressService::connect(database.clone())
-                .import_address_and_sync(&address, description.as_deref(), exchange_id, wallet_id)
+                .import_address_with_indexing(
+                    &address,
+                    description.as_deref(),
+                    exchange_id,
+                    wallet_id,
+                    indexing,
+                )
                 .await;
             match result {
                 Ok(imported) => encode(domain::address::AddressSaveOutcome::Imported(Box::new(

@@ -470,6 +470,7 @@ pub fn delete_addresses(database: &Database, addresses: &[String]) -> Result<usi
 /// the schema default, and a stats refresh must never clear the marker of
 /// an interrupted indexing walk. Only
 /// [`set_tx_index_rate_limited`] changes it.
+#[allow(dead_code)] // Retained for callers that intentionally refresh an address.
 pub fn insert_address(database: &Database, value: &StoredAddress) -> Result<(), DatabaseError> {
     let mut connection = database.connection()?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -539,6 +540,53 @@ pub fn insert_address(database: &Database, value: &StoredAddress) -> Result<(), 
     }
     transaction.commit()?;
     Ok(())
+}
+/// Insert a new address without updating a row that already exists.
+///
+/// Used by create-only imports so a concurrent save that passes an earlier
+/// existence check still cannot refresh statistics, description, or owner.
+/// `tx_index_rate_limited` stays at the schema default, like
+/// [`insert_address`]. On a successful insert with an exchange owner, the
+/// provider ledger balance is refreshed in the same transaction.
+pub fn insert_address_if_new(
+    database: &Database,
+    value: &StoredAddress,
+) -> Result<bool, DatabaseError> {
+    let mut connection = database.connection()?;
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let inserted = transaction.execute(
+        "INSERT INTO addresses (
+            address, description, exchange_id, wallet_id,
+            chain_funded_txo_count, chain_funded_txo_sum, chain_spent_txo_count,
+            chain_spent_txo_sum, chain_tx_count,
+            mempool_funded_txo_count, mempool_funded_txo_sum, mempool_spent_txo_count,
+            mempool_spent_txo_sum, mempool_tx_count
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+        ON CONFLICT(address) DO NOTHING",
+        params![
+            value.address,
+            value.description,
+            value.exchange_id,
+            value.wallet_id,
+            value.chain_funded_txo_count,
+            value.chain_funded_txo_sum,
+            value.chain_spent_txo_count,
+            value.chain_spent_txo_sum,
+            value.chain_tx_count,
+            value.mempool_funded_txo_count,
+            value.mempool_funded_txo_sum,
+            value.mempool_spent_txo_count,
+            value.mempool_spent_txo_sum,
+            value.mempool_tx_count,
+        ],
+    )?;
+    if inserted == 1 {
+        if let Some(exchange_id) = value.exchange_id {
+            exchange_repository::refresh_provider_balance_tx(&transaction, exchange_id)?;
+        }
+    }
+    transaction.commit()?;
+    Ok(inserted == 1)
 }
 /// Shared row mapping for the entity list and the joined item list.
 ///
@@ -760,6 +808,72 @@ mod tests {
         assert_eq!(unchanged.chain_funded_txo_sum, 1_000);
         assert!(insert_address_if_missing(&database, "bc1qnew").unwrap()); // allow-unwrap: test setup.
         assert!(get_address(&database, "bc1qnew").unwrap().is_some()); // allow-unwrap: test setup.
+    }
+    #[test]
+    fn create_only_insert_stores_full_row_and_refreshes_exchange_balance() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        exchange_account(&database, 1);
+        ledger_buy(&database, 1, 300);
+        let mut value = address("bc1qnew");
+        value.description = Some("Cold storage".to_string());
+        value.exchange_id = Some(1);
+        value.chain_funded_txo_sum = 1_500;
+        value.chain_tx_count = 3;
+        assert!(insert_address_if_new(&database, &value).unwrap()); // allow-unwrap: test setup.
+        let stored = get_address(&database, "bc1qnew")
+            .unwrap() // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(stored.description.as_deref(), Some("Cold storage"));
+        assert_eq!(stored.exchange_id, Some(1));
+        assert_eq!(stored.chain_funded_txo_sum, 1_500);
+        assert_eq!(stored.chain_tx_count, 3);
+        assert!(!stored.tx_index_rate_limited);
+        let balance: i64 = database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .query_row(
+                "SELECT exchange_balance_sats FROM addresses WHERE address = ?1",
+                ["bc1qnew"],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(balance, 10_000);
+    }
+    #[test]
+    fn create_only_insert_rejects_conflict_without_mutating_row_or_balance() {
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        exchange_account(&database, 1);
+        ledger_buy(&database, 1, 300);
+        let mut existing = address("bc1qexisting");
+        existing.description = Some("Existing".to_string());
+        existing.exchange_id = Some(1);
+        existing.chain_funded_txo_sum = 1_000;
+        existing.chain_tx_count = 7;
+        assert!(insert_address_if_new(&database, &existing).unwrap()); // allow-unwrap: test setup.
+        ledger_buy(&database, 1, 400);
+        let mut replacement = address("bc1qexisting");
+        replacement.description = Some("Replacement".to_string());
+        replacement.exchange_id = Some(1);
+        replacement.chain_funded_txo_sum = 9_999;
+        replacement.chain_tx_count = 99;
+        assert!(!insert_address_if_new(&database, &replacement).unwrap()); // allow-unwrap: test setup.
+        let stored = get_address(&database, "bc1qexisting")
+            .unwrap() // allow-unwrap: test setup.
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(stored.description.as_deref(), Some("Existing"));
+        assert_eq!(stored.exchange_id, Some(1));
+        assert_eq!(stored.chain_funded_txo_sum, 1_000);
+        assert_eq!(stored.chain_tx_count, 7);
+        let balance: i64 = database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .query_row(
+                "SELECT exchange_balance_sats FROM addresses WHERE address = ?1",
+                ["bc1qexisting"],
+                |row| row.get(0),
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(balance, 10_000);
     }
     #[test]
     fn rate_limited_marker_round_trips_and_survives_stats_refreshes() {
