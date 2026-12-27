@@ -39,11 +39,22 @@ pub enum TransactionSyncError {
     Mempool(#[from] MempoolError),
 }
 const MAX_ADDRESS_SYNC_PAGES: usize = 100;
-const MAX_LINK_GAP_PAGES: usize = 100;
+/// Allowance for block timestamps that are not strictly monotonic across
+/// adjacent blocks when deciding that a page crossed below a time window.
+const GAP_BLOCK_TIME_SKEW_SECONDS: i64 = 2 * 60 * 60;
 /// Facade over the transactions repository and the mempool client.
 pub struct TransactionService {
     database: Database,
     mempool: Mempool,
+}
+/// Outcome of walking one address history for a time window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AddressWindowSync {
+    pub(crate) fetched: usize,
+    pub(crate) inserted: usize,
+    pub(crate) pages_used: usize,
+    pub(crate) truncated: bool,
+    pub(crate) rate_limited: bool,
 }
 impl TransactionService {
     /// Connect the mempool client with the timeout used for sync walks.
@@ -134,90 +145,43 @@ impl TransactionService {
         )
         .map_err(Into::into)
     }
-    /// Height of the best-chain block nearest to `timestamp`.
+    /// Fetch the history of `address` and cache confirmed transactions while
+    /// scanning the inclusive `[from_time, to_time]` window.
     ///
-    /// Ties choose the lower height. The search reads fifteen-block pages
-    /// newest-first and never probes above the current tip.
-    pub async fn nearest_block_height(&self, timestamp: i64) -> Result<i64, TransactionSyncError> {
-        let tip = self.mempool.bitcoin.blocks.get_blocks_tip_height().await?;
-        nearest_block_height_with(timestamp, tip, |height| async move {
-            let page = self.mempool.bitcoin.blocks.get_blocks(Some(height)).await?;
-            Ok(page
-                .into_iter()
-                .map(|block| (block.height, block.timestamp))
-                .collect())
-        })
-        .await
-    }
-    /// Fetch the history of `address` and store the confirmed transactions
-    /// whose block height falls inside the inclusive window.
-    ///
-    /// Walks newest-first and stops after a page whose oldest confirmed height
-    /// precedes the window. Empty results insert no anchor address.
-    pub async fn sync_address_window(
+    /// The first cursor comes from already cached transactions involving the
+    /// address, so an interrupted walk resumes below the checked prefix
+    /// instead of re-reading pages from the chain tip. Every confirmed
+    /// transaction on each fetched page is persisted before the next request
+    /// is issued; this makes every page a durable cache checkpoint. Pending
+    /// rows are ignored.
+    pub(crate) async fn sync_address_window(
         &self,
         address: &str,
-        from_height: i64,
-        to_height: i64,
-    ) -> Result<TransactionSyncSummary, TransactionSyncError> {
-        let mut selected = Vec::new();
-        let mut seen_txids = HashSet::new();
-        let mut after_txid: Option<String> = None;
-        let mut rate_limited = false;
-        let mut more_may_exist = false;
-        for _ in 0..MAX_LINK_GAP_PAGES {
-            let page = match self
-                .mempool
-                .bitcoin
-                .addresses
-                .get_address_txs(address, after_txid.as_deref())
-                .await
-            {
-                Ok(page) => page,
-                Err(MempoolError::RateLimited) => {
-                    rate_limited = true;
-                    break;
-                }
-                Err(error) => return Err(error.into()),
-            };
-            if page.is_empty() {
-                more_may_exist = false;
-                break;
-            }
-            let next_after_txid = page.last().map(|transaction| transaction.txid.clone());
-            let oldest = collect_window_page(
-                &page,
-                from_height,
-                to_height,
-                &mut seen_txids,
-                &mut selected,
-            );
-            if oldest.is_some_and(|height| height < from_height) || next_after_txid == after_txid {
-                more_may_exist = false;
-                break;
-            }
-            after_txid = next_after_txid;
-            more_may_exist = true;
-        }
-        let truncated = more_may_exist && !rate_limited;
-        if selected.is_empty() {
-            return Ok(empty_window_summary(address));
-        }
-        let anchor = selected
-            .iter()
-            .find_map(transaction_anchor)
-            .ok_or(TransactionSyncError::NoAddress)?;
-        address_repository::insert_address_if_missing(&self.database, &anchor)?;
-        let records = selected.iter().map(transaction_record).collect::<Vec<_>>();
-        let mut summary = transaction_repository::sync_transactions(
+        from_time: i64,
+        to_time: i64,
+        max_pages: usize,
+    ) -> Result<AddressWindowSync, TransactionSyncError> {
+        let mempool = self.mempool.clone();
+        let address_owned = address.to_string();
+        sync_address_window_with(
             &self.database,
-            &anchor,
-            &records,
-            truncated,
-        )?;
-        summary.address = address.to_string();
-        summary.rate_limited = rate_limited;
-        Ok(summary)
+            address,
+            from_time,
+            to_time,
+            max_pages,
+            move |cursor| {
+                let mempool = mempool.clone();
+                let address = address_owned.clone();
+                async move {
+                    mempool
+                        .bitcoin
+                        .addresses
+                        .get_address_txs(&address, cursor.as_deref())
+                        .await
+                }
+            },
+        )
+        .await
     }
     /// Sync the transaction histories of several stored addresses.
     ///
@@ -321,6 +285,119 @@ impl TransactionService {
         Ok((transactions, FetchStop::PageLimit))
     }
 }
+async fn sync_address_window_with<F, Fut>(
+    database: &Database,
+    address: &str,
+    from_time: i64,
+    to_time: i64,
+    max_pages: usize,
+    mut fetch_page: F,
+) -> Result<AddressWindowSync, TransactionSyncError>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: Future<Output = Result<Vec<Tx>, MempoolError>>,
+{
+    let mut outcome = AddressWindowSync {
+        fetched: 0,
+        inserted: 0,
+        pages_used: 0,
+        truncated: false,
+        rate_limited: false,
+    };
+    if max_pages == 0 {
+        return Ok(outcome);
+    }
+    let mut cursor =
+        transaction_repository::gap_window_cursor_txid(database, address, from_time, to_time)?;
+    let mut seen_txids = HashSet::new();
+    let mut reached_end = false;
+    for _ in 0..max_pages {
+        outcome.pages_used += 1;
+        let page = match fetch_page(cursor.clone()).await {
+            Ok(page) => page,
+            Err(MempoolError::RateLimited) => {
+                outcome.rate_limited = true;
+                break;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        if page.is_empty() {
+            reached_end = true;
+            break;
+        }
+        let next_after_txid = page.last().map(|transaction| transaction.txid.clone());
+        let fresh_confirmed = page
+            .iter()
+            .filter(|transaction| transaction.status.confirmed)
+            .filter(|transaction| seen_txids.insert(transaction.txid.clone()))
+            .cloned()
+            .collect::<Vec<_>>();
+        if !fresh_confirmed.is_empty() {
+            address_repository::insert_address_if_missing(database, address)?;
+            let records = fresh_confirmed
+                .iter()
+                .map(transaction_record)
+                .collect::<Vec<_>>();
+            let summary =
+                transaction_repository::sync_transactions(database, address, &records, false)?;
+            outcome.fetched += summary.fetched;
+            outcome.inserted += summary.inserted;
+            let mut discovered = HashSet::new();
+            for transaction in &fresh_confirmed {
+                let Some(block_time) = transaction.status.block_time else {
+                    continue;
+                };
+                if block_time < from_time || block_time > to_time {
+                    continue;
+                }
+                for input in &transaction.vin {
+                    let address = input
+                        .prevout
+                        .as_ref()
+                        .and_then(|prevout| prevout.scriptpubkey_address.as_deref())
+                        .and_then(validate_address);
+                    if let Some(address) = address {
+                        discovered.insert(address);
+                    }
+                }
+                for output in &transaction.vout {
+                    if output.scriptpubkey_type == "op_return" {
+                        continue;
+                    }
+                    let address = output
+                        .scriptpubkey_address
+                        .as_deref()
+                        .and_then(validate_address);
+                    if let Some(address) = address {
+                        discovered.insert(address);
+                    }
+                }
+            }
+            for address in discovered {
+                address_repository::insert_address_if_missing(database, &address)?;
+            }
+        }
+        let oldest = oldest_confirmed_block_time(&page);
+        let repeated_cursor =
+            next_after_txid.is_some() && next_after_txid.as_deref() == cursor.as_deref();
+        if oldest.is_some_and(|time| time < from_time.saturating_sub(GAP_BLOCK_TIME_SKEW_SECONDS))
+            || repeated_cursor
+            || next_after_txid.is_none()
+        {
+            reached_end = true;
+            break;
+        }
+        cursor = next_after_txid;
+    }
+    outcome.truncated = !reached_end && !outcome.rate_limited;
+    Ok(outcome)
+}
+fn oldest_confirmed_block_time(page: &[Tx]) -> Option<i64> {
+    page.iter()
+        .filter(|transaction| transaction.status.confirmed)
+        .filter_map(|transaction| transaction.status.block_time)
+        .min()
+}
 /// Map one mempool transaction into the persisted domain record.
 pub(crate) fn transaction_record(transaction: &Tx) -> TransactionRecord {
     fn output(value: &crate::clients::mempool::bitcoin::types::Vout) -> TransactionOutput {
@@ -380,129 +457,6 @@ fn transaction_anchor(transaction: &Tx) -> Option<String> {
 fn validate_address(address: &str) -> Option<String> {
     crate::domain::address::validate_bitcoin_address(address).ok()
 }
-/// The block before and after `center`, clamped at genesis.
-///
-/// The upper side needs no tip clamp: one past the tip simply matches no
-/// indexed transaction.
-pub(crate) fn block_window(center: i64) -> (i64, i64) {
-    (center.saturating_sub(1).max(0), center.saturating_add(1))
-}
-/// Highest best-chain height whose block time is at or before `timestamp`.
-///
-/// `page_at` returns a newest-first page of `(height, timestamp)` pairs. The
-/// search never leaves `0..=tip`; a timestamp before genesis resolves to `0`.
-async fn block_at_or_before_with<F, Fut>(
-    timestamp: i64,
-    tip: i64,
-    mut page_at: F,
-) -> Result<i64, TransactionSyncError>
-where
-    F: FnMut(i64) -> Fut,
-    Fut: Future<Output = Result<Vec<(i64, i64)>, TransactionSyncError>>,
-{
-    let mut low = 0;
-    let mut high = tip;
-    while low < high {
-        let mid = low + (high - low + 1) / 2;
-        let mut page = page_at(mid)
-            .await?
-            .into_iter()
-            .filter(|(height, _)| *height >= low && *height <= high)
-            .collect::<Vec<_>>();
-        page.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-        let Some(&(newest_height, newest_time)) = page.first() else {
-            high = mid.saturating_sub(1);
-            continue;
-        };
-        let oldest_time = page.last().map_or(newest_time, |(_, time)| *time);
-        if timestamp >= newest_time {
-            low = newest_height;
-        } else if timestamp < oldest_time {
-            let oldest_height = page.last().map_or(newest_height, |(height, _)| *height);
-            high = oldest_height.saturating_sub(1);
-        } else if let Some((height, _)) = page.iter().find(|(_, time)| *time <= timestamp) {
-            return Ok(*height);
-        } else {
-            high = mid.saturating_sub(1);
-        }
-    }
-    Ok(low)
-}
-/// Best-chain block nearest to `timestamp`; ties choose the lower height.
-async fn nearest_block_height_with<F, Fut>(
-    timestamp: i64,
-    tip: i64,
-    mut page_at: F,
-) -> Result<i64, TransactionSyncError>
-where
-    F: FnMut(i64) -> Fut,
-    Fut: Future<Output = Result<Vec<(i64, i64)>, TransactionSyncError>>,
-{
-    let floor = block_at_or_before_with(timestamp, tip, &mut page_at).await?;
-    if floor >= tip {
-        return Ok(floor);
-    }
-    let floor_time = page_at(floor)
-        .await?
-        .iter()
-        .find(|(height, _)| *height == floor)
-        .map(|(_, time)| *time);
-    let Some(floor_time) = floor_time else {
-        return Ok(floor);
-    };
-    let Some(&(after_height, after_time)) = page_at(floor.saturating_add(1))
-        .await?
-        .iter()
-        .find(|(height, _)| *height > floor)
-    else {
-        return Ok(floor);
-    };
-    if timestamp.saturating_sub(floor_time) <= after_time.saturating_sub(timestamp) {
-        Ok(floor)
-    } else {
-        Ok(after_height)
-    }
-}
-/// Add the confirmed page rows inside the inclusive height window to
-/// `selected`, once per txid, and return the page's oldest confirmed height.
-///
-/// The oldest height drives the backward walk: a page below the window means
-/// later pages cannot contain an in-window row.
-fn collect_window_page(
-    page: &[Tx],
-    from_height: i64,
-    to_height: i64,
-    seen: &mut HashSet<String>,
-    selected: &mut Vec<Tx>,
-) -> Option<i64> {
-    let mut oldest = None;
-    for transaction in page {
-        let Some(block_height) = transaction.status.block_height else {
-            continue;
-        };
-        if !transaction.status.confirmed {
-            continue;
-        }
-        oldest = Some(oldest.map_or(block_height, |current: i64| current.min(block_height)));
-        if block_height >= from_height
-            && block_height <= to_height
-            && seen.insert(transaction.txid.clone())
-        {
-            selected.push(transaction.clone());
-        }
-    }
-    oldest
-}
-fn empty_window_summary(address: &str) -> TransactionSyncSummary {
-    TransactionSyncSummary {
-        address: address.to_string(),
-        fetched: 0,
-        inserted: 0,
-        stored: 0,
-        truncated: false,
-        rate_limited: false,
-    }
-}
 /// Normalize a bulk selection: duplicate addresses collapse to one sync and
 /// sorting makes the order deterministic even though the UI selection set
 /// has no order.
@@ -560,8 +514,10 @@ enum FetchStop {
 mod tests {
     use super::*;
     use crate::domain::address::StoredAddress;
-    /// Drive a future to completion without an async runtime. The empty
-    /// selection resolves before any network request is started.
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    /// Drive a future to completion without an async runtime when the test
+    /// stub resolves immediately.
     fn block_on<F: std::future::Future>(future: F) -> F::Output {
         use std::task::{Context, RawWaker, RawWakerVTable, Waker};
         fn raw_waker() -> RawWaker {
@@ -581,146 +537,216 @@ mod tests {
             std::task::Poll::Pending => panic!("test future unexpectedly yielded"),
         }
     }
-    fn page_tx(txid: &str, block_height: Option<i64>, confirmed: bool) -> Tx {
+    const WALKED_ADDRESS: &str = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
+    const UNKNOWN_ADDRESS: &str = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+    const UNKNOWN_ADDRESS_OUTSIDE: &str = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
+    fn open_test_database() -> Database {
+        Database::open_in_memory().unwrap() // allow-unwrap: test setup.
+    }
+    fn lookup_address(database: &Database, address: &str) -> Option<StoredAddress> {
+        address_repository::get_address(database, address).unwrap() // allow-unwrap: test setup.
+    }
+    fn test_vout(
+        address: Option<&str>,
+        value: i64,
+    ) -> crate::clients::mempool::bitcoin::types::Vout {
+        crate::clients::mempool::bitcoin::types::Vout {
+            scriptpubkey: "0014abcd".to_string(),
+            scriptpubkey_asm: "OP_0 OP_PUSHBYTES_20 abcd".to_string(),
+            scriptpubkey_type: "v0_p2wpkh".to_string(),
+            scriptpubkey_address: address.map(str::to_string),
+            value,
+        }
+    }
+    fn window_tx(
+        txid: &str,
+        block_time: Option<i64>,
+        confirmed: bool,
+        input_address: Option<&str>,
+        output_address: Option<&str>,
+    ) -> Tx {
         Tx {
             txid: txid.to_string(),
             version: 2,
             locktime: 0,
-            vin: Vec::new(),
-            vout: Vec::new(),
+            vin: vec![crate::clients::mempool::bitcoin::types::TxVin {
+                txid: "previous-txid".to_string(),
+                vout: 0,
+                prevout: input_address.map(|address| test_vout(Some(address), 1_000)),
+                scriptsig: String::new(),
+                scriptsig_asm: String::new(),
+                is_coinbase: false,
+                sequence: 0xffff_ffff,
+            }],
+            vout: output_address
+                .map(|address| vec![test_vout(Some(address), 600), test_vout(None, 300)])
+                .unwrap_or_default(),
             size: 100,
             weight: 400,
-            fee: 250,
+            fee: 100,
             status: crate::clients::mempool::bitcoin::types::TxStatus {
                 confirmed,
-                block_height,
-                block_hash: block_height.map(|height| format!("block-{height}")),
-                block_time: block_height.map(|height| height * 600),
+                block_height: block_time.map(|time| time / 600),
+                block_hash: block_time.map(|time| format!("block-{time}")),
+                block_time,
             },
         }
     }
-    fn selected_txids(page: &[Tx], from: i64, to: i64) -> (Vec<String>, Option<i64>) {
-        let mut seen = HashSet::new();
-        let mut selected = Vec::new();
-        let oldest = collect_window_page(page, from, to, &mut seen, &mut selected);
-        (
-            selected
-                .iter()
-                .map(|transaction| transaction.txid.clone())
-                .collect(),
-            oldest,
+    #[test]
+    fn window_walk_persists_pages_and_resumes_from_the_cached_cursor() {
+        let database = open_test_database();
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: WALKED_ADDRESS.to_string(),
+                chain_tx_count: 7,
+                ..StoredAddress::default()
+            },
         )
-    }
-    #[test]
-    fn window_selection_is_inclusive_and_ignores_unconfirmed_rows() {
-        let page = vec![
-            page_tx("before", Some(99), true),
-            page_tx("lower", Some(100), true),
-            page_tx("upper", Some(102), true),
-            page_tx("pending", None, false),
-            page_tx("no-height", None, true),
-            page_tx("after", Some(103), true),
-        ];
-        assert_eq!(
-            selected_txids(&page, 100, 102).0,
-            ["lower".to_string(), "upper".to_string()],
+        .unwrap(); // allow-unwrap: test setup.
+        let first = window_tx(
+            "tx-first",
+            Some(150_000),
+            true,
+            Some(UNKNOWN_ADDRESS),
+            Some(WALKED_ADDRESS),
         );
+        let pending = window_tx(
+            "tx-pending",
+            None,
+            false,
+            None,
+            Some(UNKNOWN_ADDRESS_OUTSIDE),
+        );
+        let second = window_tx(
+            "tx-second",
+            Some(140_000),
+            true,
+            Some(WALKED_ADDRESS),
+            Some(UNKNOWN_ADDRESS),
+        );
+        let below = window_tx(
+            "tx-below",
+            Some(90_000),
+            true,
+            None,
+            Some(UNKNOWN_ADDRESS_OUTSIDE),
+        );
+        let received = Rc::new(RefCell::new(Vec::<Option<String>>::new()));
+        let received_first = Rc::clone(&received);
+        let first_page = vec![pending, first.clone()];
+        let mut call = 0;
+        let outcome = block_on(sync_address_window_with(
+            &database,
+            WALKED_ADDRESS,
+            100_000,
+            200_000,
+            5,
+            move |cursor| {
+                received_first.borrow_mut().push(cursor.clone());
+                call += 1;
+                let response = if call == 1 {
+                    Ok(first_page.clone())
+                } else {
+                    Err(MempoolError::RateLimited)
+                };
+                async move { response }
+            },
+        ))
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            received.borrow().as_slice(),
+            [None, Some("tx-first".to_string())]
+        );
+        assert_eq!(outcome.pages_used, 2);
+        assert!(outcome.rate_limited);
+        assert!(!outcome.truncated);
+        assert_eq!(outcome.fetched, 1);
+        assert_eq!(outcome.inserted, 1);
+        assert_eq!(stored_txids_for(&database, WALKED_ADDRESS), ["tx-first"]);
+        assert_eq!(
+            lookup_address(&database, UNKNOWN_ADDRESS).map(|address| address.chain_tx_count),
+            Some(0),
+        );
+        assert_eq!(
+            lookup_address(&database, WALKED_ADDRESS).map(|address| address.chain_tx_count),
+            Some(7),
+        );
+        assert!(lookup_address(&database, UNKNOWN_ADDRESS_OUTSIDE).is_none());
+
+        let received_second = Rc::new(RefCell::new(Vec::<Option<String>>::new()));
+        let received_second_clone = Rc::clone(&received_second);
+        let outcome = block_on(sync_address_window_with(
+            &database,
+            WALKED_ADDRESS,
+            100_000,
+            200_000,
+            5,
+            move |cursor| {
+                received_second_clone.borrow_mut().push(cursor.clone());
+                let response = match cursor.as_deref() {
+                    Some("tx-first") => Ok(vec![second.clone()]),
+                    Some("tx-second") => Ok(vec![below.clone()]),
+                    other => panic!("unexpected cursor: {other:?}"),
+                };
+                async move { response }
+            },
+        ))
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            received_second.borrow().as_slice(),
+            [Some("tx-first".to_string()), Some("tx-second".to_string())]
+        );
+        assert_eq!(outcome.pages_used, 2);
+        assert!(!outcome.rate_limited);
+        assert!(!outcome.truncated);
+        assert_eq!(outcome.fetched, 2);
+        assert_eq!(outcome.inserted, 2);
+        assert_eq!(
+            stored_txids_for(&database, WALKED_ADDRESS),
+            ["tx-first", "tx-second", "tx-below"]
+        );
+        assert!(lookup_address(&database, UNKNOWN_ADDRESS_OUTSIDE).is_none());
     }
     #[test]
-    fn window_selection_reports_the_oldest_confirmed_height_and_dedupes() {
-        let page = vec![
-            page_tx("newer", Some(101), true),
-            page_tx("older", Some(99), true),
-            page_tx("newer", Some(101), true),
-        ];
-        let (selected, oldest) = selected_txids(&page, 100, 102);
-        assert_eq!(selected, ["newer".to_string()]);
-        assert_eq!(oldest, Some(99));
-    }
-    #[test]
-    fn pending_only_pages_do_not_close_the_window_walk() {
-        let page = vec![page_tx("pending", None, false)];
-        assert_eq!(selected_txids(&page, 100, 102), (Vec::new(), None));
-    }
-    #[test]
-    fn block_window_clamps_only_at_genesis() {
-        assert_eq!(block_window(0), (0, 1));
-        assert_eq!(block_window(1), (0, 2));
-        assert_eq!(block_window(100), (99, 101));
-    }
-    fn chain_page(chain: &[(i64, i64)], height: i64) -> Vec<(i64, i64)> {
-        let mut page = chain
-            .iter()
-            .copied()
-            .filter(|(candidate, _)| {
-                *candidate <= height && *candidate >= height.saturating_sub(14)
-            })
-            .collect::<Vec<_>>();
-        page.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-        page
-    }
-    fn uniform_chain(tip: i64) -> Vec<(i64, i64)> {
-        (0..=tip).map(|height| (height, height * 600)).collect()
-    }
-    #[test]
-    fn block_search_finds_the_floor_with_bounded_probes() {
-        let chain = uniform_chain(100);
-        let calls = std::cell::Cell::new(0);
-        let floor = block_on(block_at_or_before_with(55 * 600 + 300, 100, |height| {
-            calls.set(calls.get() + 1);
-            let page = chain_page(&chain, height);
-            async move { Ok(page) }
-        }));
-        assert_eq!(floor.unwrap(), 55); // allow-unwrap: test setup.
-        assert!(calls.get() <= 9);
-    }
-    #[test]
-    fn block_search_clamps_at_genesis_and_the_tip() {
-        let chain = uniform_chain(100);
-        let before = block_on(block_at_or_before_with(-600, 100, |height| {
-            let page = chain_page(&chain, height);
-            async move { Ok(page) }
-        }));
-        assert_eq!(before.unwrap(), 0); // allow-unwrap: test setup.
-        let after = block_on(block_at_or_before_with(200 * 600, 100, |height| {
-            let page = chain_page(&chain, height);
-            async move { Ok(page) }
-        }));
-        assert_eq!(after.unwrap(), 100); // allow-unwrap: test setup.
-    }
-    #[test]
-    fn nearest_block_prefers_the_lower_height_on_a_tie() {
-        let chain = uniform_chain(100);
-        let tie = block_on(nearest_block_height_with(55 * 600 + 300, 100, |height| {
-            let page = chain_page(&chain, height);
-            async move { Ok(page) }
-        }));
-        assert_eq!(tie.unwrap(), 55); // allow-unwrap: test setup.
-        let later = block_on(nearest_block_height_with(55 * 600 + 301, 100, |height| {
-            let page = chain_page(&chain, height);
-            async move { Ok(page) }
-        }));
-        assert_eq!(later.unwrap(), 56); // allow-unwrap: test setup.
-        let before = block_on(nearest_block_height_with(-600, 100, |height| {
-            let page = chain_page(&chain, height);
-            async move { Ok(page) }
-        }));
-        assert_eq!(before.unwrap(), 0); // allow-unwrap: test setup.
-        let after = block_on(nearest_block_height_with(200 * 600, 100, |height| {
-            let page = chain_page(&chain, height);
-            async move { Ok(page) }
-        }));
-        assert_eq!(after.unwrap(), 100); // allow-unwrap: test setup.
-    }
-    #[test]
-    fn nearest_block_search_propagates_a_rate_limit() {
-        let result = block_on(nearest_block_height_with(1_000, 100, |_| async {
-            Err(TransactionSyncError::Mempool(MempoolError::RateLimited))
-        }));
-        assert!(matches!(
-            result,
-            Err(TransactionSyncError::Mempool(MempoolError::RateLimited))
-        ));
+    fn window_walk_reports_truncation_when_the_page_budget_is_exhausted() {
+        let database = open_test_database();
+        address_repository::insert_address(
+            &database,
+            &StoredAddress {
+                address: WALKED_ADDRESS.to_string(),
+                ..StoredAddress::default()
+            },
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        let transaction = window_tx(
+            "tx-page",
+            Some(150_000),
+            true,
+            Some(WALKED_ADDRESS),
+            Some(WALKED_ADDRESS),
+        );
+        let calls = Rc::new(RefCell::new(0usize));
+        let calls_clone = Rc::clone(&calls);
+        let outcome = block_on(sync_address_window_with(
+            &database,
+            WALKED_ADDRESS,
+            100_000,
+            200_000,
+            1,
+            move |_cursor| {
+                *calls_clone.borrow_mut() += 1;
+                let response = Ok(vec![transaction.clone()]);
+                async move { response }
+            },
+        ))
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(*calls.borrow(), 1);
+        assert_eq!(outcome.pages_used, 1);
+        assert!(outcome.truncated);
+        assert!(!outcome.rate_limited);
+        assert_eq!(outcome.fetched, 1);
+        assert_eq!(outcome.inserted, 1);
     }
     #[test]
     fn bulk_selection_is_sorted_and_deduplicated() {
