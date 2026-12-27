@@ -1,7 +1,8 @@
 //! Browser wrappers for the address endpoints.
 
 use crate::domain::address::{
-    AddressBulkTarget, AddressOverview, AddressOverviewQuery, AddressSaveOutcome, StoredAddress,
+    AddressBulkTarget, AddressIndexingMode, AddressOverview, AddressOverviewQuery,
+    AddressSaveOutcome, StoredAddress,
 };
 use crate::domain::cost_basis::{AddressCostBasis, AddressCostBasisQuery};
 use dioxus_fullstack_core::ServerFnError;
@@ -31,6 +32,7 @@ pub async fn save_address_api(
     description: Option<String>,
     exchange_id: Option<i64>,
     wallet_id: Option<i64>,
+    indexing: AddressIndexingMode,
 ) -> Result<AddressSaveOutcome, ServerFnError> {
     crate::web_post_body!(
         "addresses.save",
@@ -39,7 +41,8 @@ pub async fn save_address_api(
             "address": address,
             "description": description,
             "exchange_id": exchange_id,
-            "wallet_id": wallet_id
+            "wallet_id": wallet_id,
+            "indexing": indexing
         }
     )
 }

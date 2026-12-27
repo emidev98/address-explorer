@@ -1,7 +1,7 @@
 use crate::components::format::format_address;
 use crate::components::{use_toast, CatalogSelect, Modal, Toast, ToastKind};
 use crate::domain::address::{
-    AddressImportResult, AddressSaveOutcome, AddressScope, StoredAddress,
+    AddressImportResult, AddressIndexingMode, AddressSaveOutcome, AddressScope, StoredAddress,
 };
 use crate::domain::catalog::CatalogKind;
 use dioxus::prelude::*;
@@ -62,10 +62,12 @@ struct ImportDraft {
 ///
 /// In **import** mode `clipboard_text` (set only after the page validates it
 /// with rust-bitcoin) pastes into the input; nothing is imported until the
-/// user reviews the options and confirms. Confirming stores the address and
-/// indexes its transaction history through `save_address_api`, which
-/// validates the input on the server. An address that is already stored is
-/// reported as a duplicate: nothing is saved and the dialog stays open.
+/// user reviews the options and confirms. Both confirm actions store the
+/// address through `save_address_api`, which validates the input on the
+/// server: **Import and index** also indexes the transaction history, while
+/// **Import** stores the address and its statistics without indexing so it can
+/// be synced later. An address that is already stored is reported as a
+/// duplicate: nothing is saved and the dialog stays open.
 ///
 /// In **modify** mode the form is prefilled from the stored row, the
 /// address input is read-only (it is the identity of the row), and
@@ -104,7 +106,7 @@ pub fn ImportAddressDialog(
         None => (None, None, None),
     };
     let mut address = use_signal(|| edit.clone().map(|edit| edit.address).unwrap_or_default());
-    let loading = use_signal(|| false);
+    let loading = use_signal(|| Option::<AddressIndexingMode>::None);
     let mut handled_clipboard = use_signal(|| Option::<String>::None);
     let mut description = use_signal(|| edit.and_then(|edit| edit.description).unwrap_or_default());
     let mut selected_owner = use_signal(|| if modifying { edit_owner } else { preset_owner });
@@ -136,7 +138,7 @@ pub fn ImportAddressDialog(
         handled_clipboard.set(Some(clipboard_address.clone()));
         address.set(clipboard_address);
     });
-    let submit = move |_| {
+    let mut submit = move |indexing: Option<AddressIndexingMode>| {
         let mut toast = toast;
         let current = address().trim().to_string();
         if current.is_empty() {
@@ -162,18 +164,28 @@ pub fn ImportAddressDialog(
         }
         if modifying {
             update_address(draft, loading, toast, on_updated, current);
-        } else {
-            import_address(address, draft, loading, toast, on_imported, current);
+        } else if let Some(indexing) = indexing {
+            import_address(
+                address,
+                draft,
+                loading,
+                toast,
+                on_imported,
+                current,
+                indexing,
+            );
         }
     };
     let title = dialog_title(modifying, locked);
     let guidance = dialog_guidance(modifying, locking);
+    let loading_value = *loading.read();
+    let busy = loading_value.is_some();
     rsx! {
         Modal {
             title,
             title_id: "import-address-title".to_string(),
             on_close: move | _
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | on_close.call(()),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | on_close.call(()),
             p { class: "text-body-medium text-on-surface-variant", "{guidance}" }
             label {
                 class: "text-body-medium text-on-surface-variant",
@@ -188,8 +200,8 @@ pub fn ImportAddressDialog(
                     placeholder: "Bitcoin address",
                     autofocus: true,
                     oninput: move | event |
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    address.set(event.value()),
-                    disabled: modifying || *loading.read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        address.set(event.value()),
+                    disabled: modifying || busy,
                 }
             }
             label {
@@ -204,7 +216,7 @@ pub fn ImportAddressDialog(
                     value: "{description}",
                     placeholder: "e.g. Savings, cold storage",
                     oninput: move |event| description.set(event.value()),
-                    disabled: *loading.read(),
+                    disabled: busy,
                 }
             }
             if let Some(preset) = locked {
@@ -236,7 +248,7 @@ pub fn ImportAddressDialog(
                     r#type: "button",
                     class: if selected_owner().is_none() { "md3-chip md3-chip-selected" } else { "md3-chip" },
                     aria_pressed: selected_owner().is_none().to_string(),
-                    disabled: *loading.read(),
+                    disabled: busy,
                     onclick: move |_| {
                         selected_owner.set(None);
                         exchange_id.set(None);
@@ -248,8 +260,8 @@ pub fn ImportAddressDialog(
                     r#type: "button",
                     class: if selected_owner() == Some(OwnerKind::Wallet) { "md3-chip md3-chip-selected" } else { "md3-chip" },
                     aria_pressed: (selected_owner() == Some(OwnerKind::Wallet))
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .to_string(),
-                    disabled: *loading.read(),
+                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .to_string(),
+                    disabled: busy,
                     onclick: move |_| {
                         selected_owner.set(Some(OwnerKind::Wallet));
                         exchange_id.set(None);
@@ -260,8 +272,7 @@ pub fn ImportAddressDialog(
                     r#type: "button",
                     class: if selected_owner() == Some(OwnerKind::Exchange) { "md3-chip md3-chip-selected" } else { "md3-chip" },
                     aria_pressed: (selected_owner() == Some(OwnerKind::Exchange)).to_string(),
-                    disabled: * loading
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                .read(),
+                    disabled: busy,
                     onclick: move |_| {
                         selected_owner.set(Some(OwnerKind::Exchange));
                         wallet_id.set(None);
@@ -275,8 +286,7 @@ pub fn ImportAddressDialog(
                         kind: CatalogKind::Wallet,
                         value: wallet_id(),
                         on_change: move |selected| wallet_id.set(selected),
-                        disabled: *
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                loading.read(),
+                        disabled: busy,
                         id: "import-address-wallet".to_string(),
                         placeholder: "Select a wallet provider".to_string(),
                     }
@@ -286,7 +296,7 @@ pub fn ImportAddressDialog(
                         kind: CatalogKind::Exchange,
                         value: exchange_id(),
                         on_change: move |selected| exchange_id.set(selected),
-                        disabled: *loading.read(),
+                        disabled: busy,
                         id: "import-address-exchange".to_string(),
                         placeholder: "Select an exchange".to_string(),
                     }
@@ -304,25 +314,31 @@ pub fn ImportAddressDialog(
                     r#type: "button",
                     class: "md3-button-text",
                     onclick: move |_| on_close.call(()),
-                    disabled: * loading
-                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    .read(),
+                    disabled: busy,
                     "Cancel"
                 }
-                button {
-                    r#type: "button",
-                    class: "md3-button-filled",
-                    onclick: submit,
-                    disabled: *loading.read(),
-                    if *loading.read() {
-                        if modifying {
-                            "Saving..."
-                        } else {
-                            "Importing and indexing..."
-                        }
-                    } else if modifying {
-                        "Save changes"
-                    } else {
-                        "Import and index"
+                if modifying {
+                    button {
+                        r#type: "button",
+                        class: "md3-button-filled",
+                        onclick: move |_| submit(None),
+                        disabled: busy,
+                        "{save_button_label(loading_value)}"
+                    }
+                } else {
+                    button {
+                        r#type: "button",
+                        class: "md3-button-outlined",
+                        onclick: move |_| submit(Some(AddressIndexingMode::Skip)),
+                        disabled: busy,
+                        "{skip_button_label(loading_value)}"
+                    }
+                    button {
+                        r#type: "button",
+                        class: "md3-button-filled",
+                        onclick: move |_| submit(Some(AddressIndexingMode::Index)),
+                        disabled: busy,
+                        "{index_button_label(loading_value)}"
                     }
                 }
             }
@@ -338,7 +354,7 @@ fn dialog_guidance(modifying: bool, locking: bool) -> &'static str {
     } else if modifying {
         "Update the description or the owner of this address. Statistics are untouched. Changing the owner to an exchange clears the previously indexed on-chain transactions; use Find related transactions afterwards to rebuild only the related set."
     } else {
-        "Enter a Bitcoin address or paste one from your clipboard. Confirming imports the address and indexes its transactions, which can take a moment for long histories."
+        "Enter a Bitcoin address or paste one from your clipboard. Import and index imports the address and indexes its transactions, which can take a moment for long histories. Import stores the address and its statistics without indexing transactions; use Sync transactions or Find related transactions later to index it."
     }
 }
 fn preset_owner(preset: &ImportAddressOwner) -> (Option<OwnerKind>, Option<i64>, Option<i64>) {
@@ -362,9 +378,44 @@ fn owner_field_label(kind: CatalogKind) -> &'static str {
         CatalogKind::Wallet => "Wallet",
     }
 }
+fn skip_button_label(loading: Option<AddressIndexingMode>) -> &'static str {
+    if loading == Some(AddressIndexingMode::Skip) {
+        "Importing..."
+    } else {
+        "Import"
+    }
+}
+fn index_button_label(loading: Option<AddressIndexingMode>) -> &'static str {
+    if loading == Some(AddressIndexingMode::Index) {
+        "Importing and indexing..."
+    } else {
+        "Import and index"
+    }
+}
+fn save_button_label(loading: Option<AddressIndexingMode>) -> &'static str {
+    if loading.is_some() {
+        "Saving..."
+    } else {
+        "Save changes"
+    }
+}
 /// Toast for a finished import, including the indexing outcome.
 pub(crate) fn import_result_toast(result: &AddressImportResult) -> (ToastKind, String) {
     let imported = format_address(&result.address.address);
+    if result.indexing == AddressIndexingMode::Skip {
+        let message = if result.address.exchange_id.is_some() {
+            format!(
+                "Imported {imported} without indexing transactions. \
+                 Use Find related transactions to build related history later."
+            )
+        } else {
+            format!(
+                "Imported {imported} without indexing transactions. \
+                 Use Sync transactions to index them later."
+            )
+        };
+        return (ToastKind::Success, message);
+    }
     if let Some(error) = &result.sync_error {
         (
             ToastKind::Error,
@@ -388,15 +439,16 @@ pub(crate) fn import_result_toast(result: &AddressImportResult) -> (ToastKind, S
 fn import_address(
     mut address: Signal<String>,
     draft: ImportDraft,
-    mut loading: Signal<bool>,
+    mut loading: Signal<Option<AddressIndexingMode>>,
     mut toast: Toast,
     on_imported: EventHandler<AddressImportResult>,
     address_value: String,
+    indexing: AddressIndexingMode,
 ) {
-    if *loading.read() {
+    if loading.read().is_some() {
         return;
     }
-    loading.set(true);
+    loading.set(Some(indexing));
     address.set(address_value.clone());
     spawn(async move {
         match crate::api::addresses::save_address_api(
@@ -404,19 +456,20 @@ fn import_address(
             Some(draft.description),
             draft.exchange_id,
             draft.wallet_id,
+            indexing,
         )
         .await
         {
             Ok(AddressSaveOutcome::Imported(result)) => {
-                loading.set(false);
+                loading.set(None);
                 on_imported.call(*result);
             }
             Ok(AddressSaveOutcome::Duplicate) => {
-                loading.set(false);
+                loading.set(None);
                 toast.error("This address is already stored. Use its edit action to modify it.");
             }
             Err(error) => {
-                loading.set(false);
+                loading.set(None);
                 toast.error(format!("Could not import address: {error}"));
             }
         }
@@ -424,15 +477,15 @@ fn import_address(
 }
 fn update_address(
     draft: ImportDraft,
-    mut loading: Signal<bool>,
+    mut loading: Signal<Option<AddressIndexingMode>>,
     mut toast: Toast,
     on_updated: EventHandler<StoredAddress>,
     address_value: String,
 ) {
-    if *loading.read() {
+    if loading.read().is_some() {
         return;
     }
-    loading.set(true);
+    loading.set(Some(AddressIndexingMode::Index));
     spawn(async move {
         match crate::api::addresses::update_address_api(
             address_value,
@@ -443,11 +496,11 @@ fn update_address(
         .await
         {
             Ok(updated) => {
-                loading.set(false);
+                loading.set(None);
                 on_updated.call(updated);
             }
             Err(error) => {
-                loading.set(false);
+                loading.set(None);
                 toast.error(format!("Could not update the address: {error}"));
             }
         }
@@ -471,6 +524,18 @@ mod tests {
                 ..StoredAddress::default()
             },
             sync_error: sync_error.map(str::to_string),
+            indexing: AddressIndexingMode::Index,
+        }
+    }
+    fn skipped_result(exchange_id: Option<i64>) -> AddressImportResult {
+        AddressImportResult {
+            address: StoredAddress {
+                address: "bc1qtestaddress".to_string(),
+                exchange_id,
+                ..StoredAddress::default()
+            },
+            sync_error: None,
+            indexing: AddressIndexingMode::Skip,
         }
     }
     #[test]
@@ -506,8 +571,53 @@ mod tests {
         let editable = dialog_guidance(true, false);
         assert!(editable.contains("description or the owner"));
         assert!(editable.contains("indexed on-chain transactions"));
-        assert!(dialog_guidance(false, false)
-            .contains("imports the address and indexes its transactions"));
+        let import_copy = dialog_guidance(false, false);
+        assert!(import_copy.contains("imports the address and indexes its transactions"));
+        assert!(import_copy.contains("without indexing transactions"));
+        assert!(import_copy.contains("Sync transactions"));
+    }
+    #[test]
+    fn import_actions_show_distinct_labels_and_loading_states() {
+        assert_eq!(skip_button_label(None), "Import");
+        assert_eq!(
+            skip_button_label(Some(AddressIndexingMode::Skip)),
+            "Importing..."
+        );
+        assert_eq!(
+            skip_button_label(Some(AddressIndexingMode::Index)),
+            "Import"
+        );
+        assert_eq!(index_button_label(None), "Import and index");
+        assert_eq!(
+            index_button_label(Some(AddressIndexingMode::Index)),
+            "Importing and indexing..."
+        );
+        assert_eq!(
+            index_button_label(Some(AddressIndexingMode::Skip)),
+            "Import and index"
+        );
+        assert_eq!(save_button_label(None), "Save changes");
+        assert_eq!(
+            save_button_label(Some(AddressIndexingMode::Index)),
+            "Saving..."
+        );
+        assert_eq!(
+            save_button_label(Some(AddressIndexingMode::Skip)),
+            "Saving..."
+        );
+    }
+    #[test]
+    fn skipped_import_toast_points_to_the_row_sync_action() {
+        let (kind, message) = import_result_toast(&skipped_result(None));
+        assert_eq!(kind, ToastKind::Success);
+        assert!(message.contains("without indexing transactions"));
+        assert!(message.contains("Sync transactions"));
+        assert!(!message.contains("Find related transactions"));
+        let (kind, message) = import_result_toast(&skipped_result(Some(7)));
+        assert_eq!(kind, ToastKind::Success);
+        assert!(message.contains("without indexing transactions"));
+        assert!(message.contains("Find related transactions"));
+        assert!(!message.contains("Sync transactions"));
     }
     #[test]
     fn import_toast_covers_every_indexing_outcome() {

@@ -6,7 +6,8 @@ use crate::application::addresses::{self, AddressService, AddressServiceError};
 #[cfg(feature = "server")]
 use crate::application::cost_basis::AddressCostBasisService;
 use crate::domain::address::{
-    AddressBulkTarget, AddressOverview, AddressOverviewQuery, AddressSaveOutcome, StoredAddress,
+    AddressBulkTarget, AddressIndexingMode, AddressOverview, AddressOverviewQuery,
+    AddressSaveOutcome, StoredAddress,
 };
 use crate::domain::cost_basis::{AddressCostBasis, AddressCostBasisQuery};
 use dioxus::prelude::*;
@@ -48,12 +49,12 @@ pub async fn validate_address_api(address: String) -> Result<String, ServerFnErr
     remote_post!("/api/addresses/validate", [], [], [address]);
     addresses::validate_address(&address).map_err(|error| ServerFnError::new(error.to_string()))
 }
-/// Import an address and index its transaction history.
+/// Import an address and optionally index its transaction history.
 ///
 /// The import is create-only: an address that is already stored yields
 /// [`AddressSaveOutcome::Duplicate`] and is left untouched. Indexing never
 /// fails the import: its outcome (complete, paused on a mempool rate limit,
-/// or failed) rides along in the result.
+/// failed, or skipped) rides along in the result.
 #[server]
 #[post("/api/addresses")]
 pub async fn save_address_api(
@@ -61,15 +62,22 @@ pub async fn save_address_api(
     description: Option<String>,
     exchange_id: Option<i64>,
     wallet_id: Option<i64>,
+    indexing: AddressIndexingMode,
 ) -> Result<AddressSaveOutcome, ServerFnError> {
     remote_post!(
         "/api/addresses",
         [],
         [],
-        [address, description, exchange_id, wallet_id]
+        [address, description, exchange_id, wallet_id, indexing]
     );
     let result = AddressService::connect(open_database()?)
-        .import_address_and_sync(&address, description.as_deref(), exchange_id, wallet_id)
+        .import_address_with_indexing(
+            &address,
+            description.as_deref(),
+            exchange_id,
+            wallet_id,
+            indexing,
+        )
         .await;
     match result {
         Ok(imported) => Ok(AddressSaveOutcome::Imported(Box::new(imported))),
