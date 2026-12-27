@@ -1,17 +1,17 @@
 //! Exchange ledger service: CSV import, account/transaction workflows,
 //! reconciliation, and manual on-chain linking.
+use crate::application::addresses::listed_addresses_for_scope;
 use crate::application::exchange_fiat::{ExchangeFiatService, FiatValue};
 use crate::application::prices::PriceService;
-use crate::application::transactions::{block_window, TransactionService, TransactionSyncError};
+use crate::application::transactions::{TransactionService, TransactionSyncError};
 use crate::application::ProgressReporter;
 use crate::clients::mempool::error::MempoolError;
 use crate::data::repositories::{
     addresses as address_repository, catalogs as catalog_repository,
     exchanges as exchange_repository, settings as settings_repository,
-    transactions as transaction_repository,
 };
 use crate::data::{Database, DatabaseError};
-use crate::domain::address::validate_bitcoin_address;
+use crate::domain::address::{validate_bitcoin_address, AddressScopeFilter};
 use crate::domain::civil_time;
 use crate::domain::csv::CsvError;
 use crate::domain::exchange::{
@@ -29,12 +29,19 @@ use crate::domain::exchange::{
 };
 use crate::domain::price::{fiat_to_sats, sats_to_fiat, USD_SYMBOL};
 use crate::domain::table::{SortDirection, TablePage};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 const MAX_CSV_BYTES: usize = 25 * 1024 * 1024;
 const MAX_CSV_ROWS: usize = 200_000;
 const MAX_PAGE_SIZE: u32 = 500;
 /// Provider addresses visited by one gap index run at most.
 const MAX_LINK_GAP_PROVIDER_ADDRESSES: usize = 20;
+/// Address-history pages one gap index click may request across all bands
+/// and addresses.
+const MAX_LINK_GAP_TOTAL_PAGES: usize = 100;
+const SECONDS_PER_HOUR: i64 = 60 * 60;
+/// Narrow-to-wide radii tried around the ledger timestamp before the full
+/// candidate window.
+const GAP_SEARCH_BAND_HOURS: &[i64] = &[6, 24, 7 * 24];
 #[derive(Debug, thiserror::Error)]
 pub enum ExchangeServiceError {
     #[error("{0}")]
@@ -823,7 +830,7 @@ impl ExchangeService {
         self.progress.indeterminate();
         let transactions = TransactionService::connect(self.database.clone());
         let mut summary = ExchangeGapIndexSummary {
-            source: ExchangeGapIndexSource::Exact,
+            source: ExchangeGapIndexSource::Window,
             addresses: 0,
             fetched: 0,
             inserted: 0,
@@ -831,144 +838,128 @@ impl ExchangeService {
             truncated: false,
             failures: Vec::new(),
         };
-        let mut exact_source = false;
         if let Some(txid) = matching::exact_txid(&transaction).or_else(|| {
             transaction_link_txid(&transaction).and_then(|txid| matching::normalize_txid(&txid))
         }) {
-            let height = if exchange_repository::load_on_chain_transaction(&self.database, &txid)?
-                .is_some()
-            {
+            if exchange_repository::load_on_chain_transaction(&self.database, &txid)?.is_some() {
+                summary.source = ExchangeGapIndexSource::Exact;
+                summary.addresses = 1;
                 summary.fetched = 1;
-                exact_source = true;
-                transaction_repository::load_transaction_block_height(&self.database, &txid)?
-            } else {
-                match transactions.sync_exact_transaction(&txid).await {
+                return Ok(summary);
+            }
+            match transactions.sync_exact_transaction(&txid).await {
+                Ok(result) => {
+                    summary.source = ExchangeGapIndexSource::Exact;
+                    summary.addresses = 1;
+                    summary.fetched = result.fetched;
+                    summary.inserted = result.inserted;
+                    summary.rate_limited = result.rate_limited;
+                    summary.truncated = result.truncated;
+                    return Ok(summary);
+                }
+                Err(TransactionSyncError::Mempool(MempoolError::RateLimited)) => {
+                    summary.rate_limited = true;
+                    return Ok(summary);
+                }
+                Err(_) => {}
+            }
+        }
+        let scoring = settings_repository::load_on_chain_link_scoring(&self.database)?.normalized();
+        let bands = gap_search_bands(transaction.timestamp, &scoring);
+        let addresses = self.link_gap_addresses(&transaction)?;
+        let total_steps = (bands.len() * addresses.len()) as u64;
+        self.progress.determinate(0, total_steps);
+        let mut pages_remaining = MAX_LINK_GAP_TOTAL_PAGES;
+        let mut failed = HashSet::new();
+        let mut visited = HashSet::new();
+        let mut completed_steps = 0u64;
+        let mut stopped = false;
+        for band in &bands {
+            for address in &addresses {
+                if stopped || pages_remaining == 0 {
+                    stopped = true;
+                    break;
+                }
+                if failed.contains(address) {
+                    continue;
+                }
+                visited.insert(address.clone());
+                match transactions
+                    .sync_address_window(address, band.0, band.1, pages_remaining)
+                    .await
+                {
                     Ok(result) => {
                         summary.fetched += result.fetched;
                         summary.inserted += result.inserted;
                         summary.rate_limited |= result.rate_limited;
                         summary.truncated |= result.truncated;
-                        exact_source = true;
-                        transaction_repository::load_transaction_block_height(
-                            &self.database,
-                            &txid,
-                        )?
+                        pages_remaining = pages_remaining.saturating_sub(result.pages_used);
+                        if result.rate_limited {
+                            stopped = true;
+                        }
                     }
-                    Err(TransactionSyncError::Mempool(MempoolError::RateLimited)) => {
-                        summary.rate_limited = true;
-                        None
-                    }
-                    Err(_) => None,
-                }
-            };
-            if exact_source {
-                if let Some(height) = height {
-                    let (from_height, to_height) = block_window(height);
-                    if let Ok(addresses) = self.link_gap_addresses(&transaction) {
-                        self.walk_gap_addresses(
-                            &transactions,
-                            addresses,
-                            from_height,
-                            to_height,
-                            &mut summary,
-                        )
-                        .await;
+                    Err(error) => {
+                        failed.insert(address.clone());
+                        summary.failures.push(ExchangeGapIndexFailure {
+                            address: address.clone(),
+                            error: error.to_string(),
+                        });
                     }
                 }
-                if summary.addresses == 0 {
-                    summary.addresses = 1;
-                }
-                return Ok(summary);
+                completed_steps += 1;
+                self.progress
+                    .determinate(completed_steps.min(total_steps), total_steps);
+            }
+            if stopped || pages_remaining == 0 {
+                break;
+            }
+            let strong_candidate =
+                self.candidates(transaction_id, "")?
+                    .into_iter()
+                    .any(|candidate| {
+                        candidate.source == OnChainLinkSource::Hash
+                            || candidate.likeliness >= scoring.min_match_score
+                    });
+            if strong_candidate {
+                break;
             }
         }
-        summary.source = ExchangeGapIndexSource::Window;
-        let center = match transactions
-            .nearest_block_height(transaction.timestamp)
-            .await
-        {
-            Ok(center) => center,
-            Err(TransactionSyncError::Mempool(MempoolError::RateLimited)) => {
-                summary.rate_limited = true;
-                return Ok(summary);
-            }
-            Err(error) => return Err(error.into()),
-        };
-        let (from_height, to_height) = block_window(center);
-        let addresses = self.link_gap_addresses(&transaction)?;
-        self.walk_gap_addresses(
-            &transactions,
-            addresses,
-            from_height,
-            to_height,
-            &mut summary,
-        )
-        .await;
+        if pages_remaining == 0 && completed_steps < total_steps && !summary.rate_limited {
+            summary.truncated = true;
+        }
+        summary.addresses = visited.len();
         Ok(summary)
     }
-    /// Walk the resolved addresses over one height window, recording each
-    /// address failure instead of stopping the remaining walks.
-    async fn walk_gap_addresses(
-        &self,
-        transactions: &TransactionService,
-        addresses: Vec<String>,
-        from_height: i64,
-        to_height: i64,
-        summary: &mut ExchangeGapIndexSummary,
-    ) {
-        let total = addresses.len() as u64;
-        if total == 0 {
-            return;
-        }
-        self.progress.determinate(0, total);
-        for (index, address) in addresses.into_iter().enumerate() {
-            summary.addresses += 1;
-            match transactions
-                .sync_address_window(&address, from_height, to_height)
-                .await
-            {
-                Ok(result) => {
-                    summary.fetched += result.fetched;
-                    summary.inserted += result.inserted;
-                    summary.rate_limited |= result.rate_limited;
-                    summary.truncated |= result.truncated;
-                }
-                Err(error) => summary.failures.push(ExchangeGapIndexFailure {
-                    address,
-                    error: error.to_string(),
-                }),
-            }
-            self.progress.determinate((index + 1) as u64, total);
-        }
-    }
-    /// Addresses a gap walk may visit: the validated counterparty first,
-    /// otherwise the provider's stored addresses capped at twenty.
+    /// Addresses a gap walk may visit: the validated counterparty first, then
+    /// the provider's stored addresses capped at twenty, then stored wallets.
     fn link_gap_addresses(
         &self,
         transaction: &ExchangeTransaction,
     ) -> Result<Vec<String>, ExchangeServiceError> {
         let context = exchange_repository::load_match_context(&self.database, transaction.id)?;
+        let mut addresses = Vec::new();
         if let Some(counterparty) = context
             .counterparty
             .as_deref()
             .and_then(|address| validate_bitcoin_address(address).ok())
         {
-            return Ok(vec![counterparty]);
+            push_unique_address(&mut addresses, counterparty);
         }
-        let mut addresses = context
-            .provider_id
-            .map(|provider_id| {
-                exchange_repository::list_provider_addresses(
-                    &self.database,
-                    provider_id,
-                    MAX_LINK_GAP_PROVIDER_ADDRESSES,
-                )
-            })
-            .transpose()?
-            .unwrap_or_default();
-        addresses.truncate(MAX_LINK_GAP_PROVIDER_ADDRESSES);
+        if let Some(provider_id) = context.provider_id {
+            for address in exchange_repository::list_provider_addresses(
+                &self.database,
+                provider_id,
+                MAX_LINK_GAP_PROVIDER_ADDRESSES,
+            )? {
+                push_unique_address(&mut addresses, address);
+            }
+        }
+        for address in listed_addresses_for_scope(&self.database, AddressScopeFilter::Wallets)? {
+            push_unique_address(&mut addresses, address);
+        }
         if addresses.is_empty() {
             return Err(ExchangeServiceError::Validation(
-                "This row has no counterparty address and no stored provider address to index."
+                "This row has no counterparty address, stored provider address, or wallet address to index."
                     .to_string(),
             ));
         }
@@ -1070,6 +1061,29 @@ fn validate_name(name: &str) -> Result<String, ExchangeServiceError> {
         ));
     }
     Ok(name.to_string())
+}
+/// Time bands around the ledger timestamp, narrowed to the candidate window
+/// and ordered from narrowest to widest.
+fn gap_search_bands(timestamp: i64, scoring: &OnChainLinkScoringSettings) -> Vec<(i64, i64)> {
+    let (window_from, window_to) = matching::candidate_window(timestamp, scoring);
+    let mut bands = Vec::new();
+    for hours in GAP_SEARCH_BAND_HOURS {
+        let radius = hours.saturating_mul(SECONDS_PER_HOUR);
+        let from = timestamp.saturating_sub(radius).max(window_from);
+        let to = timestamp.saturating_add(radius).min(window_to);
+        if from <= to && !bands.contains(&(from, to)) {
+            bands.push((from, to));
+        }
+    }
+    if window_from <= window_to && !bands.contains(&(window_from, window_to)) {
+        bands.push((window_from, window_to));
+    }
+    bands
+}
+fn push_unique_address(addresses: &mut Vec<String>, address: String) {
+    if !addresses.contains(&address) {
+        addresses.push(address);
+    }
 }
 /// Deduplicate and validate a batch selection before it reaches the
 /// repository. Sorting also gives the SQL parameters a deterministic order.
@@ -1507,6 +1521,9 @@ mod tests {
     use crate::domain::address::StoredAddress;
     const TEST_ADDRESS: &str = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq";
     const TEST_BLOCK_TIME: i64 = 1_700_000_000;
+    fn insert_stored_address(database: &Database, entity: &StoredAddress) {
+        address_repository::insert_address(database, entity).unwrap(); // allow-unwrap: test setup.
+    }
     fn on_chain_tx(txid: &str, output_value: i64, block_time: i64) -> Tx {
         Tx {
             txid: txid.into(),
@@ -2515,7 +2532,76 @@ mod tests {
             .unwrap(); // allow-unwrap: test setup.
         assert_eq!(
             service.link_gap_addresses(&transaction).unwrap(), // allow-unwrap: test setup.
-            [TEST_ADDRESS.to_string()],
+            [TEST_ADDRESS.to_string(), "bc1qprovider".to_string()],
+        );
+    }
+    #[test]
+    fn gap_addresses_include_wallets_after_provider_and_dedupe() {
+        const WALLET_ADDRESS: &str = "1BoatSLRHtKNngkdXEeobR76b53LETtpyT";
+        let database = Database::open_in_memory().unwrap(); // allow-unwrap: test setup.
+        let service = ExchangeService::connect(database);
+        let account = service.create_account("Test", Some(1)).unwrap(); // allow-unwrap: test setup.
+        for entity in [
+            StoredAddress {
+                address: "bc1qprovider".to_string(),
+                exchange_id: Some(1),
+                ..StoredAddress::default()
+            },
+            StoredAddress {
+                address: WALLET_ADDRESS.to_string(),
+                wallet_id: Some(1),
+                ..StoredAddress::default()
+            },
+            StoredAddress {
+                address: TEST_ADDRESS.to_string(),
+                wallet_id: Some(1),
+                ..StoredAddress::default()
+            },
+        ] {
+            insert_stored_address(&service.database, &entity);
+        }
+        let transaction = save_withdrawal(&service, account.id, TEST_BLOCK_TIME);
+        service
+            .database
+            .connection()
+            .unwrap() // allow-unwrap: test setup.
+            .execute(
+                "UPDATE exchange_transactions SET raw_data = ?1 WHERE id = ?2",
+                rusqlite::params![
+                    serde_json::json!({ "Address": TEST_ADDRESS }).to_string(),
+                    transaction.id
+                ],
+            )
+            .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            service.link_gap_addresses(&transaction).unwrap(), // allow-unwrap: test setup.
+            [
+                TEST_ADDRESS.to_string(),
+                "bc1qprovider".to_string(),
+                WALLET_ADDRESS.to_string(),
+            ],
+        );
+    }
+    #[test]
+    fn gap_bands_are_narrow_to_wide_and_clipped_to_the_candidate_window() {
+        let timestamp = 1_700_000_000;
+        let scoring = OnChainLinkScoringSettings::default();
+        assert_eq!(
+            gap_search_bands(timestamp, &scoring),
+            [
+                (timestamp - 6 * 3_600, timestamp + 6 * 3_600),
+                (timestamp - 24 * 3_600, timestamp + 24 * 3_600),
+                (timestamp - 168 * 3_600, timestamp + 168 * 3_600),
+                (timestamp - 504 * 3_600, timestamp + 504 * 3_600),
+            ],
+        );
+        let narrow = OnChainLinkScoringSettings {
+            timestamp_tolerance_hours: 1.0,
+            ..scoring
+        };
+        assert_eq!(
+            gap_search_bands(timestamp, &narrow),
+            [(timestamp - 3 * 3_600, timestamp + 3 * 3_600)],
         );
     }
     #[test]

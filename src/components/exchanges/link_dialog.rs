@@ -449,25 +449,25 @@ fn gap_index_toast(summary: &ExchangeGapIndexSummary) -> (ToastKind, String) {
         ),
         ExchangeGapIndexSource::Window if summary.rate_limited && summary.fetched == 0 => (
             ToastKind::Info,
-            "The rate limit stopped the block lookup.".to_string(),
+            "The rate limit stopped the address scan.".to_string(),
         ),
         ExchangeGapIndexSource::Window if summary.inserted > 0 => (
             ToastKind::Success,
             format!(
-                "Indexed {} confirmed transaction(s) in the surrounding blocks, {} newly stored.",
+                "Indexed {} confirmed transaction(s) while scanning the lookup window, {} newly stored.",
                 summary.fetched, summary.inserted,
             ),
         ),
         ExchangeGapIndexSource::Window if summary.fetched > 0 => (
             ToastKind::Info,
             format!(
-                "All {} confirmed transactions in the surrounding blocks are already cached.",
+                "All {} confirmed transactions in the lookup window are already cached.",
                 summary.fetched,
             ),
         ),
         ExchangeGapIndexSource::Window => (
             ToastKind::Info,
-            "No confirmed transaction was found in the surrounding blocks.".to_string(),
+            "No confirmed transaction was found in the lookup window.".to_string(),
         ),
     };
     if !summary.failures.is_empty() {
@@ -487,7 +487,7 @@ fn gap_index_toast(summary: &ExchangeGapIndexSummary) -> (ToastKind, String) {
     }
     if summary.truncated {
         kind = ToastKind::Info;
-        message.push_str(" The 100-page cap was reached; the block window may be partial.");
+        message.push_str(" The 100-page cap was reached; the lookup window may be partial.");
     }
     (kind, message)
 }
@@ -529,14 +529,14 @@ mod gap_index_tests {
         let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 2, 1));
         assert_eq!(kind, ToastKind::Success);
         assert!(text.contains("2 confirmed"));
-        assert!(text.contains("surrounding blocks"));
+        assert!(text.contains("lookup window"));
         let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 2, 0));
         assert_eq!(kind, ToastKind::Info);
         assert!(text.contains("already cached"));
         let (kind, text) = gap_index_toast(&summary(ExchangeGapIndexSource::Window, 1, 0, 0));
         assert_eq!(kind, ToastKind::Info);
         assert!(text.contains("No confirmed transaction"));
-        assert!(text.contains("surrounding blocks"));
+        assert!(text.contains("lookup window"));
     }
 
     #[test]
@@ -555,7 +555,7 @@ mod gap_index_tests {
         let (kind, text) = gap_index_toast(&limited);
         assert_eq!(kind, ToastKind::Info);
         assert!(text.contains("rate limit"));
-        assert!(text.contains("block lookup"));
+        assert!(text.contains("address scan"));
 
         let mut cut = summary(ExchangeGapIndexSource::Window, 1, 0, 0);
         cut.truncated = true;

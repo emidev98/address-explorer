@@ -158,24 +158,30 @@ When a deposit or withdrawal has no cached candidates, the link dialog offers
 **Index surrounding blocks**. It never links or reconciles automatically and
 never changes ledger amounts, fees, dates, or the match state.
 
-- A valid `tx_hash` is loaded from the cache, or fetched exactly when absent,
-  and its real `block_height` becomes the centre.
-- Otherwise the nearest best-chain block to the row timestamp becomes the
-  centre; a tie chooses the lower height.
-- The validated counterparty is walked; without one, up to twenty stored
-  provider addresses are walked in order.
-- Only confirmed transactions with `block_height` in the inclusive
-  `[centre - 1, centre + 1]` window are persisted, at most 100 pages per
-  address. The lower edge clamps at genesis; one past the tip matches nothing.
-- Pending transactions and rows without a block height are not persisted.
-- A missing transaction anchor is stored as an unclassified address; existing
-  address statistics are untouched.
-- A rate limit during the block lookup returns a retryable warning without
-  walking addresses. A rate limit or the page cap during a walk keeps the
-  pages fetched so far and reports a warning. One failing address does not
-  stop the others.
-- Empty windows insert no address. The dialog refreshes its candidates only
-  when something was fetched.
+- A valid `tx_hash` is loaded from the cache, or fetched exactly when absent;
+  a resolved exact transaction is cached and returned as the exact source.
+- Otherwise widening time bands around the row timestamp are scanned inside
+  the candidate window (six hours, one day, one week, then the full cutoff).
+- Addresses probed are the validated counterparty first, then up to twenty
+  stored provider addresses, then stored wallet addresses, deduplicated in
+  that order.
+- Each address walk starts from the oldest cached confirmed transaction
+  involving the address inside the band, or the oldest cached one newer than
+  the band, passed as `after_txid`; without a cached cursor it starts at the
+  tip.
+- Every confirmed transaction on a fetched history page is persisted with its
+  inputs and outputs under the walked address before the next page request.
+  Pending transactions are not persisted.
+- Missing valid input/output addresses from confirmed in-band transactions are
+  inserted as unclassified addresses with zero statistics; existing address
+  statistics and ownership are untouched.
+- One click spends at most 100 address-history pages across all addresses and
+  bands. A rate limit or page cap keeps the pages already stored and reports a
+  warning; the next click resumes from the cached cursor instead of re-walking
+  checked pages. One failing address does not stop the others.
+- Once the cached candidates include one at or above the configured minimum
+  match score, wider bands are not fetched. Empty windows insert no address.
+  The dialog refreshes its candidates only when something was fetched.
 
 ## 7. Failures and limits
 
@@ -200,8 +206,8 @@ never changes ledger amounts, fees, dates, or the match state.
 | --- | --- |
 | Minimum, weights, scoring, gates, selection | `src/domain/exchange/matching.rs` |
 | Orchestration, import validation, claims | `src/application/exchanges.rs` |
-| Gap block selection and height-filtered walk | `src/application/transactions.rs` |
-| Mempool block pages | `src/clients/mempool/bitcoin/blocks.rs` |
+| Gap time-band page walk and cached cursor | `src/application/transactions.rs` |
+| Gap window cursor query and transaction cache writes | `src/data/repositories/transactions.rs` |
 | Candidate/context loaders | `src/data/repositories/exchanges.rs` |
 | Read-only views | `src/data/migrations/0023_reconciliation_views.sql` |
 | Persistence | `src/data/repositories/exchanges.rs` (`set_link`, `update_match_states`) |

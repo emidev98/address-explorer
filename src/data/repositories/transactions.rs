@@ -114,21 +114,45 @@ pub fn oldest_confirmed_txid(
         .optional()
         .map_err(Into::into)
 }
-/// Block height of one confirmed transaction, wherever it is stored.
+/// Resume cursor for a time-window address walk.
 ///
-/// A txid can appear under several addresses, but every copy carries the
-/// same confirmation metadata, so the first confirmed row is enough.
-pub fn load_transaction_block_height(
+/// The oldest cached confirmed transaction involving the address inside the
+/// window resumes an interrupted in-window walk; otherwise the oldest cached
+/// transaction above the window skips history newer than the window. Rows
+/// below the window or without confirmation never qualify as cursors.
+pub fn gap_window_cursor_txid(
     database: &Database,
-    txid: &str,
-) -> Result<Option<i64>, DatabaseError> {
+    address: &str,
+    from_time: i64,
+    to_time: i64,
+) -> Result<Option<String>, DatabaseError> {
     let connection = database.connection()?;
     connection
         .query_row(
-            "SELECT block_height FROM transactions
-             WHERE txid = ?1 AND confirmed = 1 AND block_height IS NOT NULL
+            "SELECT txid FROM (
+                SELECT t.id, t.txid, t.block_time
+                FROM transactions t
+                WHERE t.address = ?1 AND t.confirmed = 1
+                  AND t.block_time IS NOT NULL AND t.block_time >= ?2
+                UNION
+                SELECT t.id, t.txid, t.block_time
+                FROM transaction_inputs i
+                JOIN transactions t ON t.id = i.transaction_id
+                WHERE i.prevout_scriptpubkey_address = ?1
+                  AND t.confirmed = 1
+                  AND t.block_time IS NOT NULL AND t.block_time >= ?2
+                UNION
+                SELECT t.id, t.txid, t.block_time
+                FROM transaction_outputs o
+                JOIN transactions t ON t.id = o.transaction_id
+                WHERE o.scriptpubkey_address = ?1
+                  AND t.confirmed = 1
+                  AND t.block_time IS NOT NULL AND t.block_time >= ?2
+             )
+             ORDER BY CASE WHEN block_time <= ?3 THEN 0 ELSE 1 END,
+                      block_time ASC, id ASC
              LIMIT 1",
-            [txid],
+            params![address, from_time, to_time],
             |row| row.get(0),
         )
         .optional()
@@ -565,32 +589,6 @@ mod tests {
         assert_eq!(time, 1_700_000_100);
     }
     #[test]
-    fn block_height_is_loaded_only_for_confirmed_rows() {
-        let database = database_with_address(ADDRESS);
-        let mut confirmed = sample_tx("tx-confirmed");
-        confirmed.status.block_height = Some(800_123);
-        let mut pending = sample_tx("tx-pending");
-        pending.status = TxStatus {
-            confirmed: false,
-            block_height: None,
-            block_hash: None,
-            block_time: None,
-        };
-        sync(&database, ADDRESS, &[confirmed, pending], false).unwrap(); // allow-unwrap: test setup.
-        assert_eq!(
-            load_transaction_block_height(&database, "tx-confirmed").unwrap(), // allow-unwrap: test setup.
-            Some(800_123),
-        );
-        assert_eq!(
-            load_transaction_block_height(&database, "tx-pending").unwrap(), // allow-unwrap: test setup.
-            None,
-        );
-        assert_eq!(
-            load_transaction_block_height(&database, "tx-unknown").unwrap(), // allow-unwrap: test setup.
-            None,
-        );
-    }
-    #[test]
     fn deleting_an_address_cascades_to_its_transactions() {
         let database = database_with_address(ADDRESS);
         sync(&database, ADDRESS, &[sample_tx("tx-one")], false).unwrap(); // allow-unwrap: test setup.
@@ -618,6 +616,101 @@ mod tests {
         assert_eq!(
             oldest_confirmed_txid(&database, ADDRESS).unwrap(),
             Some("tx-old".to_string()),
+        );
+    }
+    fn timed_tx(txid: &str, block_time: i64) -> Tx {
+        let mut transaction = sample_tx(txid);
+        transaction.status.block_time = Some(block_time);
+        transaction
+    }
+    #[test]
+    fn gap_cursor_prefers_oldest_in_band_then_oldest_above() {
+        let database = database_with_address(ADDRESS);
+        let pending = Tx {
+            txid: "tx-pending".to_string(),
+            status: TxStatus {
+                confirmed: false,
+                block_height: None,
+                block_hash: None,
+                block_time: None,
+            },
+            ..sample_tx("tx-pending")
+        };
+        sync(
+            &database,
+            ADDRESS,
+            &[
+                timed_tx("tx-below", 500),
+                timed_tx("tx-in-old", 1_500),
+                timed_tx("tx-in-new", 1_800),
+                timed_tx("tx-above-1", 3_000),
+                timed_tx("tx-above-2", 5_000),
+                pending,
+            ],
+            false,
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            gap_window_cursor_txid(&database, ADDRESS, 1_000, 2_000).unwrap(), // allow-unwrap: test setup.
+            Some("tx-in-old".to_string()),
+        );
+        assert_eq!(
+            gap_window_cursor_txid(&database, ADDRESS, 1_000, 1_400).unwrap(), // allow-unwrap: test setup.
+            Some("tx-in-old".to_string()),
+        );
+        assert_eq!(
+            gap_window_cursor_txid(&database, ADDRESS, 6_000, 7_000).unwrap(), // allow-unwrap: test setup.
+            None,
+        );
+    }
+    #[test]
+    fn gap_cursor_finds_addresses_in_inputs_and_outputs() {
+        const ANCHOR: &str = "bc1qanchored";
+        let database = database_with_address(ANCHOR);
+        let mut input_tx = timed_tx("tx-input", 1_500);
+        input_tx.vin[0].prevout = Some(sample_vout(Some("bc1qinputowner"), 1_000));
+        let mut output_tx = timed_tx("tx-output", 1_600);
+        output_tx.vout = vec![
+            sample_vout(Some("bc1qoutputowner"), 600),
+            sample_vout(None, 300),
+        ];
+        sync(&database, ANCHOR, &[input_tx, output_tx], false).unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            gap_window_cursor_txid(&database, "bc1qinputowner", 1_000, 2_000).unwrap(), // allow-unwrap: test setup.
+            Some("tx-input".to_string()),
+        );
+        assert_eq!(
+            gap_window_cursor_txid(&database, "bc1qoutputowner", 1_000, 2_000).unwrap(), // allow-unwrap: test setup.
+            Some("tx-output".to_string()),
+        );
+    }
+    #[test]
+    fn gap_cursor_ignores_unconfirmed_rows_and_breaks_time_ties_by_id() {
+        let database = database_with_address(ADDRESS);
+        let pending = Tx {
+            txid: "tx-pending".to_string(),
+            status: TxStatus {
+                confirmed: false,
+                block_height: None,
+                block_hash: None,
+                block_time: None,
+            },
+            ..sample_tx("tx-pending")
+        };
+        sync(
+            &database,
+            ADDRESS,
+            &[
+                pending,
+                timed_tx("tx-tie-first", 1_500),
+                timed_tx("tx-tie-second", 1_500),
+            ],
+            false,
+        )
+        .unwrap(); // allow-unwrap: test setup.
+        assert_eq!(
+            gap_window_cursor_txid(&database, ADDRESS, 1_000, 2_000).unwrap(), // allow-unwrap: test setup.
+            Some("tx-tie-first".to_string()),
         );
     }
     const EXCHANGE_ADDRESS: &str = "bc1qexchange";
